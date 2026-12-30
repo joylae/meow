@@ -16,6 +16,10 @@ const liveDanmakuMod = require('./bili-live-danmaku')
 
 const liveDanmaku = liveDanmakuMod.createLiveDanmakuManager()
 const EMPTY_DANMAKU_XML = '<?xml version="1.0" encoding="UTF-8"?><i></i>'
+/** B 站分类第一页短缓存：切换/冷启动少打上游，避免重复 0.2–0.6s 解析；_fresh 手动刷新绕过 */
+const CATEGORY_CACHE_TTL_MS = 60_000
+const CATEGORY_CACHE_MAX = 64
+const categoryCache = new Map()
 
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj)
@@ -67,7 +71,23 @@ async function handle(id, action, body) {
     case 'category': {
       const tid = String(b.tid || b.id || b.cate || '')
       const page = b.pg || b.page || '1'
-      return api.category(tid, page, b.filters || {})
+      const filters = b.filters && typeof b.filters === 'object' ? b.filters : {}
+      const pg = Math.max(1, parseInt(String(page), 10) || 1)
+      const useCache = pg === 1 && !Number(filters._fresh)
+      const fk = useCache
+        ? Object.keys(filters).sort().map((k) => k + '=' + String(filters[k] == null ? '' : filters[k])).join('&')
+        : ''
+      const ck = useCache ? tid + '\u0001' + fk : ''
+      if (ck) {
+        const hit = categoryCache.get(ck)
+        if (hit && Date.now() - hit.at < CATEGORY_CACHE_TTL_MS) return hit.value
+      }
+      const value = await api.category(tid, page, filters)
+      if (ck && value && Array.isArray(value.list) && value.list.length) {
+        if (categoryCache.size >= CATEGORY_CACHE_MAX) categoryCache.delete(categoryCache.keys().next().value)
+        categoryCache.set(ck, { at: Date.now(), value })
+      }
+      return value
     }
     case 'search': {
       const wd = String(b.wd || b.key || b.q || '').trim()

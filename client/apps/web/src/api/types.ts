@@ -97,6 +97,8 @@ export interface VodItem {
   /** B 站源附加字段：UP 主 UID/头像、历史删除标识、稍后再看/历史 aid */
   bili_mid?: string
   bili_face?: string
+  /** B 站 UGC 分 P 数（后端 mapUgcItem 透传；1 = 单 P） */
+  bili_videos?: string
   bili_kid?: string
   bili_aid?: string
   bili_biz?: string

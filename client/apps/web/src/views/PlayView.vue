@@ -201,6 +201,10 @@ let lastWatched = 0
 
 const route = useRoute()
 const router = useRouter()
+/** 本实例挂载时的 fullPath：B 站相关推荐换片用 bili_related 换 key 重建，旧实例不能再响应新路由 */
+const fullPathAtMount = route.fullPath
+// 新实例已接管（旧 VideoPlayer 卸载时已消费 __meowBiliRelatedNav）
+if (route.query.bili_related) delete (window as unknown as { __meowBiliRelatedNav?: boolean }).__meowBiliRelatedNav
 const store = useAppStore()
 /**
  * 站点 key → 当前站点表里的中文名（历史写盘用）。
@@ -2512,6 +2516,85 @@ function closeBiliRelated(): void {
   biliRelatedOpen.value = false
   focusAfterBiliRelatedClose()
 }
+const BILI_UGC_PLAY_FLAG = 'B站视频'
+const biliRelatedPrefetchInflight = new Set<string>()
+const biliSeasonPrefetchInflight = new Set<string>()
+
+/** 相关推荐单 P 自动连播：提前解析下一视频的 play 地址（只预取地址，不预拉分片） */
+function prefetchBiliRelatedItem(v?: VodItem | null): void {
+  const id = String(v?.vod_id || '').trim()
+  if (!/^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(id)) return
+  const epUrl = safeDecode(id)
+  const key = prefetchKey(site, BILI_UGC_PLAY_FLAG, epUrl)
+  if (hasPlayPrefetch(key) || biliRelatedPrefetchInflight.has(key)) return
+  biliRelatedPrefetchInflight.add(key)
+  notePrefetch('start:bili-related')
+  void fetchPlay(site, BILI_UGC_PLAY_FLAG, epUrl)
+    .then((r) => {
+      if (!r?.url || needsParse(r)) {
+        notePrefetch('skip:bili-related')
+        return
+      }
+      putPlayPrefetch(key, {
+        url: r.url,
+        header: r.header,
+        parse: r.parse,
+        danmaku: typeof r.danmaku === 'string' ? r.danmaku : undefined,
+        width: r.width,
+        height: r.height,
+      })
+      notePrefetch('ok:bili-related')
+    })
+    .catch(() => {
+      notePrefetch('fail:bili-related')
+    })
+    .finally(() => {
+      biliRelatedPrefetchInflight.delete(key)
+    })
+}
+
+/** 番剧下一季第一集：倒计时/末集预取时提前解析 play 地址 */
+function prefetchBiliNextSeason(): void {
+  const target = nextSeasonOf(seriesInfo.value, vodId)
+  if (!target) return
+  const targetSite = target.site || site
+  const idKey = `${targetSite}\u0001${target.vod_id}`
+  if (biliSeasonPrefetchInflight.has(idKey)) return
+  biliSeasonPrefetchInflight.add(idKey)
+  void (async () => {
+    try {
+      const r = await fetchDetail(targetSite, target.vod_id)
+      const v = r.list?.[0]
+      if (!v) return
+      const nextLines = sortLinesByHealth(
+        targetSite,
+        parsePlayLines(v.vod_play_from || '', v.vod_play_url || ''),
+      )
+      const line = nextLines.find((l) => l.name === flag.value) || nextLines[0]
+      const first = line?.episodes?.[0]
+      if (!line || !first?.url) return
+      const epUrl = safeDecode(first.url)
+      const key = prefetchKey(targetSite, line.name, epUrl)
+      if (hasPlayPrefetch(key)) return
+      const pr = await fetchPlay(targetSite, line.name, epUrl)
+      if (!pr?.url || needsParse(pr)) return
+      putPlayPrefetch(key, {
+        url: pr.url,
+        header: pr.header,
+        parse: pr.parse,
+        danmaku: typeof pr.danmaku === 'string' ? pr.danmaku : undefined,
+        width: pr.width,
+        height: pr.height,
+      })
+      notePrefetch('ok:bili-next-season')
+    } catch {
+      /* 预取失败不打扰，正式切季仍会正常取地址 */
+    } finally {
+      biliSeasonPrefetchInflight.delete(idKey)
+    }
+  })()
+}
+
 function playBiliRelated(v: VodItem): void {
   const id = String(v.vod_id || '').trim()
   if (!id) return
@@ -2521,28 +2604,25 @@ function playBiliRelated(v: VodItem): void {
     void router.push({ name: 'detail', params: { site, id } })
     return
   }
-  const href = router.resolve({
+  biliRelatedOpen.value = false
+  // 站内换片时通知旧 VideoPlayer 卸载保留横屏归属（旧 pagehide 路径的 SPA 版）
+  ;(window as unknown as { __meowBiliRelatedNav?: boolean }).__meowBiliRelatedNav = true
+  // 相关推荐/自动连播是同一个播放页切换到下一个视频，不是新开一层历史。
+  // 站内 replace + App.vue 用 bili_related 换 PlayView key，既让标题/元数据按新视频
+  // 重新初始化，又不整页重载（不再闪首页，也不清掉内存预取缓存）。
+  void router.replace({
     name: 'play',
     params: { site },
     query: {
-      flag: 'B站视频',
+      flag: BILI_UGC_PLAY_FLAG,
       id,
       name: v.vod_name || '',
       ep: 'P1',
       vod: id,
       list: JSON.stringify([{ name: 'P1', url: id }]),
+      bili_related: String(Date.now()),
     },
-  }).href
-  // hash 路由只改 # 不会重载文档，PlayView 的标题/影片信息是初始化时读的，
-  // 加一个真实查询参数强制整页重载，避免相关推荐跳转后标题/状态残留上一部。
-  const url = href.startsWith('#')
-    ? `${window.location.pathname}?bili_related=${Date.now()}${href}`
-    : href
-  // 相关推荐/自动连播是同一个播放页切换到下一个视频，不是新开一层历史。
-  // 用 replace 整页重载：既保持播放页状态新鲜，也避免连播多个视频后
-  // 左上角返回逐个退回上一个视频。
-  ;(window as unknown as { __meowBiliRelatedNav?: boolean }).__meowBiliRelatedNav = true
-  window.location.replace(url)
+  })
 }
 function openBiliDmSettings(): void {
   biliMenuOpen.value = false
@@ -2599,6 +2679,14 @@ watch(
   },
   { immediate: true },
 )
+// 单 P / 最后一 P 的相关推荐在列表回来后立刻预取第一条 play 地址：
+// 这样不管用户开的是倒计时还是立即连播，切过去都能命中内存预取。
+watch(biliRelated, (list) => {
+  if (!list.length || !isBiliPlay.value || prefs.autoNextMode === 'off') return
+  const i = currentIndex.value
+  if (playlist.value.length > 1 && i >= 0 && i + 1 < playlist.value.length) return
+  prefetchBiliRelatedItem(list[0])
+})
 
 function focusTvSelector(selector: string, delay = 0): void {
   const apply = () => {
@@ -3285,6 +3373,7 @@ function startCountdown(nextIndex: number) {
 
 function startSeasonCountdown() {
   cancelCountdown()
+  prefetchBiliNextSeason()
   countdown.value = { next: -1, left: prefs.autoNextDelay || 5, season: true }
   countdownTimer = window.setInterval(() => {
     const c = countdown.value
@@ -3298,6 +3387,8 @@ function startSeasonCountdown() {
 
 function startBiliCountdown(item: VodItem) {
   cancelCountdown()
+  // 倒计时一出现就开始预取下一个相关视频的地址，5 秒倒计时足够命中缓存
+  prefetchBiliRelatedItem(item)
   countdown.value = { next: -1, left: prefs.autoNextDelay || 5, bili: item }
   countdownTimer = window.setInterval(() => {
     const c = countdown.value
@@ -6934,6 +7025,20 @@ function maybePrefetchNextPlay(pos: number) {
   if (prefetchArmed) return
   prefetchArmed = true
   notePrefetch(`armed@${pos.toFixed(0)}s`)
+  if (isBiliPlay.value) {
+    const i = currentIndex.value
+    if (i >= 0 && i + 1 >= playlist.value.length) {
+      if (nextSeasonOf(seriesInfo.value, vodId)) {
+        prefetchBiliNextSeason()
+        return
+      }
+      const rel = biliRelated.value[0]
+      if (rel) {
+        prefetchBiliRelatedItem(rel)
+        return
+      }
+    }
+  }
   void prefetchNextPlay()
 }
 
@@ -7448,6 +7553,9 @@ watch(hopError, (v) => {
 watch(
   () => route.fullPath,
   () => {
+    // 相关推荐站内换片：App.vue 用 bili_related 换 key 重建 PlayView，旧实例在
+    // 卸载前也会收到这次路由变化，不能替新视频再拉一遍 detail/play（重复请求）。
+    if (route.query.bili_related && fullPathAtMount !== route.fullPath) return
     // 立即作废旧集的转码等待：ensurePlaylist→load 之间还有网络往返，
     // 不能等 load() 才失效（旧等待可能在这几秒里回写）。
     playEpoch++

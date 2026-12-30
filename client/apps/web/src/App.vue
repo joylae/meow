@@ -42,6 +42,16 @@ const store = useAppStore()
 const route = useRoute()
 const router = useRouter()
 const desktop = isDesktop()
+/**
+ * RouterView 的 key：ext-play 换会话要整组重建；B 站相关推荐用 bili_related
+ * 时间戳换 key 做站内重建（不整页重载），普通切集仍复用 /play/:site。
+ */
+const viewKey = computed(() => {
+  const base = route.name === 'extPlay' ? route.fullPath : route.path
+  return route.name === 'play' && route.query.bili_related
+    ? `${base}#bili_related=${route.query.bili_related}`
+    : base
+})
 
 /**
  * 外观：主题风格 + 背景图。
@@ -1318,7 +1328,7 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
         -->
         <component
           :is="Component"
-          :key="route.name === 'extPlay' ? route.fullPath : route.path"
+          :key="viewKey"
           class="page-fade"
         />
       </RouterView>

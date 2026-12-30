@@ -59,6 +59,7 @@ import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { currentSeasonNo, hasMultipleSeasons, sortedSeasons } from '@/utils/seriesQueue'
 import { isFnosAppWebView } from '@/compat/shell'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
+import { prefetchKey, putPlayPrefetch } from '@/utils/playPrefetch'
 import { useAmbient } from '@/composables/useAmbient'
 import { useSiteName } from '@/composables/useSiteName'
 import { useReturnRestore } from '@/composables/useReturnRestore'
@@ -121,6 +122,7 @@ function evalCompact() {
     compactRaf = 0
     const el = titleEl.value
     showCompact.value = !!el && el.getBoundingClientRect().bottom < 72
+    checkBiliLazy()
   })
 }
 function scrollTop() {
@@ -1098,10 +1100,77 @@ async function maybeLoadBiliSpace(v: VodItem | null): Promise<void> {
     if (seq === spaceSeq) spaceLoading.value = false
   }
 }
+const biliLazySentinel = ref<HTMLElement | null>(null)
+let biliLazyPendingFor = ''
+let biliSecondaryStartedFor = ''
+let biliSecondaryStartSeq = 0
+let biliLazyCheckTimer: number | undefined
+let biliSecondaryTimers: number[] = []
+function clearBiliSecondaryTimers(): void {
+  for (const t of biliSecondaryTimers) window.clearTimeout(t)
+  biliSecondaryTimers = []
+}
+function biliSecondaryKey(v: VodItem): string {
+  return `${site}|${v.vod_id || id}`
+}
+/**
+ * 评论区/相关推荐/UP 主视频在滚动到附近后再加载：
+ * 详情首屏只保留详情本身 + 互动状态，避免三四个大接口并发抢 TV 端 Node/网络。
+ */
+function startBiliSecondary(v: VodItem, withComments = true): void {
+  if (!v || !isBiliSite.value) return
+  const key = biliSecondaryKey(v)
+  if (biliSecondaryStartedFor === key) return
+  biliSecondaryStartedFor = key
+  biliLazyPendingFor = ''
+  if (biliLazyCheckTimer) {
+    window.clearTimeout(biliLazyCheckTimer)
+    biliLazyCheckTimer = undefined
+  }
+  clearBiliSecondaryTimers()
+  const seq = ++biliSecondaryStartSeq
+  const same = () =>
+    !detailUnmounted
+    && seq === biliSecondaryStartSeq
+    && String(item.value?.vod_id || id) === String(v.vod_id || id)
+  if (withComments) void loadComments(true, true)
+  biliSecondaryTimers.push(window.setTimeout(() => {
+    if (same()) void maybeLoadBiliRelated(v)
+  }, 180))
+  biliSecondaryTimers.push(window.setTimeout(() => {
+    if (same()) void maybeLoadBiliSpace(v)
+  }, 360))
+}
+function checkBiliLazy(): void {
+  if (!isBiliSite.value || !item.value) return
+  if (!biliLazySentinel.value) {
+    // 详情 DOM 还没落完（慢 TV 首次挂载）：稍后再看一次，别让懒加载永远卡住
+    if (biliLazyPendingFor && !detailUnmounted) {
+      biliLazyCheckTimer = window.setTimeout(() => {
+        biliLazyCheckTimer = undefined
+        checkBiliLazy()
+      }, 400)
+    }
+    return
+  }
+  const key = biliSecondaryKey(item.value)
+  if (biliSecondaryStartedFor === key) return
+  if (biliLazyPendingFor && biliLazyPendingFor !== key) return
+  const rect = biliLazySentinel.value.getBoundingClientRect()
+  if (rect.top <= window.innerHeight + 280) startBiliSecondary(item.value)
+}
 function maybeLoadBiliComments(v: VodItem | null): void {
   if (!v || !isBiliSite.value) return
   // 直播动态没有 B 站视频评论区（动态正文也没有评论接口对象）
   if (/^(?:dyn|live):/i.test(String(v.vod_id || ''))) {
+    clearBiliSecondaryTimers()
+    biliSecondaryStartSeq++
+    biliSecondaryStartedFor = ''
+    biliLazyPendingFor = ''
+    if (biliLazyCheckTimer) {
+      window.clearTimeout(biliLazyCheckTimer)
+      biliLazyCheckTimer = undefined
+    }
     commentsRef.value = []
     commentsTotal.value = 0
     commentsDisabled.value = true
@@ -1113,17 +1182,23 @@ function maybeLoadBiliComments(v: VodItem | null): void {
   resetBiliInteract()
   void ensureBiliMyMid()
   void loadBiliInteractState(v)
-  void maybeLoadBiliRelated(v)
-  void maybeLoadBiliSpace(v)
-  const key = `${site}|${v.vod_id || id}`
-  if (commentsLoadedFor === key) return
-  commentsLoadedFor = key
-  commentsSortTouched.value = false
-  void loadComments(true, true)
+  const key = biliSecondaryKey(v)
+  if (biliSecondaryStartedFor === key) return
+  if (biliLazyPendingFor !== key) {
+    clearBiliSecondaryTimers()
+    biliSecondaryStartSeq++
+    biliLazyPendingFor = key
+  }
+  if (biliLazyCheckTimer) window.clearTimeout(biliLazyCheckTimer)
+  biliLazyCheckTimer = window.setTimeout(() => {
+    biliLazyCheckTimer = undefined
+    checkBiliLazy()
+  }, 300)
 }
 
 function changeCommentsSort(v: number): void {
   if (commentsSortTouched.value && commentsSort.value === v && !commentsLoading.value) return
+  if (isBiliSite.value && item.value) startBiliSecondary(item.value, false)
   commentsSortTouched.value = true
   commentsSort.value = v
   commentsLoadedFor = `${site}|${item.value?.vod_id || id}`
@@ -1389,6 +1464,31 @@ function isNewEp(index: number): boolean {
  * <p>失败一律沉默：预取是纯优化，不该在详情页弹任何错误。
  * 后端自己判定（开关关闭回 disabled，已缓存回 cached）。
  */
+function detailSafeDecode(s: string): string {
+  if (!s.includes('%')) return s
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+/** 首集探 play 的结果同时写进 PlayView 同款预取缓存，点播放少一次 fetchPlay */
+function storeFirstPlayPrefetch(lineName: string, epUrl: string, pr: Awaited<ReturnType<typeof fetchPlay>>): void {
+  if (!pr?.url) return
+  const prUrl = typeof pr.url === 'string' ? pr.url : ''
+  const prNeedsParse =
+    Number(pr?.parse) === 1
+    || (!!prUrl && !prUrl.startsWith('/api/') && !/^https?:/i.test(prUrl))
+  if (prNeedsParse) return
+  putPlayPrefetch(prefetchKey(site, lineName, detailSafeDecode(epUrl)), {
+    url: pr.url,
+    header: pr.header,
+    parse: pr.parse,
+    danmaku: typeof pr.danmaku === 'string' ? pr.danmaku : undefined,
+    width: pr.width,
+    height: pr.height,
+  })
+}
 function maybePrefetchFirstDanmaku(name: string) {
   if (!name) return
   // 看过这部片（哪怕只看到 1 分钟）→ 不预取第 1 集
@@ -1416,6 +1516,7 @@ function maybePrefetchFirstDanmaku(name: string) {
       try {
         const pr = await fetchPlay(site, line.name, first.url)
         if (detailUnmounted || mySeq !== prefetchFirstSeq) return
+        storeFirstPlayPrefetch(line.name, first.url, pr)
         const directDm = resolveDirectDanmakuTarget(pr, window.location.href)
         if (directDm) {
           prefetchDanmaku(name, first.name, year, {
@@ -2044,6 +2145,14 @@ onBeforeUnmount(() => {
   otherTaskId = ''
   otherOwnsTask = false
   commentsSeq++
+  relatedSeq++
+  spaceSeq++
+  biliSecondaryStartSeq++
+  clearBiliSecondaryTimers()
+  if (biliLazyCheckTimer) {
+    window.clearTimeout(biliLazyCheckTimer)
+    biliLazyCheckTimer = undefined
+  }
   if (owns && taskId) void cancelSearch(taskId)
 })
 </script>
@@ -2259,7 +2368,7 @@ onBeforeUnmount(() => {
               class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent/20 text-xs font-medium text-accent"
             >{{ (biliUpName || 'U').slice(0, 1) }}</span>
             <span class="min-w-0 truncate">
-              UP主：<span class="text-ink-2">{{ cleanLine(biliUpName || '未知') }}</span>
+              UP主：<span class="text-ink-2">{{ biliUpName || '未知' }}</span>
             </span>
           </div>
 
@@ -2578,6 +2687,8 @@ onBeforeUnmount(() => {
       </div><!-- /右栏 -->
       </div><!-- /两栏容器 -->
 
+      <!-- 懒加载哨兵：滚到评论区附近才拉评论/相关推荐/UP 主投稿，首屏不并发打满 TV 端运行时 -->
+      <div v-if="isBiliSite && item" ref="biliLazySentinel" data-bili-lazy-sentinel class="h-px w-full"></div>
       <!-- B 站源评论区：按需懒加载，支持最热/最新切换与加载更多 -->
       <section
         v-if="isBiliSite && item"

@@ -10395,27 +10395,31 @@ onMounted(() => {
     })
     failPlay(failure.userMessage, failure.kind, failure)
   })
-  window.addEventListener('keydown', onKey)
-  window.addEventListener('meow-remote-media', onRemoteMedia)
-  ;(window as unknown as { __meowTvDownFocused?: (() => boolean) | null }).__meowTvDownFocused =
-    onTvDownFocused
-  // TV 壳把遥控器方向键全拦下来交给 tv-nav 做焦点移动，播放器就再也收不到
-  // ArrowLeft/Right（实测：电视上按左右只移动焦点、视频纹丝不动）。
-  // 播放页声明独占方向键，tv-nav 会把按键改派成 DOM keydown 送回来。
-  ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = true
-  // TV 壳的 BACK 键会先问这里。**按嵌套深度从内往外退**：
-  // 全屏 → 面板 → 都关掉才把返回交还给壳（退出播放页）。
-  // 不注册的话壳直接 goBack()，面板开着按返回会退掉整集（实测踩过）。
-  /*
-   * ★ 包裹而不是覆盖（2026-11-04 与 App.vue 的包裹改造配套）。
-   *
-   * 原来这里直接 `__meowTvConsumeBack = () => {...}`，把上一任（App.vue 的
-   * 「关模态 / 问 pageBack / 两次退出」）**顶掉**了 —— 播放页上那两个分支
-   * 永远不可达，每加一个页面级浮层都得自己再抢一次。
-   * 现在：先把上一任存起来，自己的链条处理不了时才交回去。
-   * 顺序 = 播放器内部层（弹幕面板/全屏/控制栏…）→ App 的兜底。
-   */
-  prevConsumeBack = (window as any).__meowTvConsumeBack as (() => boolean) | null
+  // 海报聚焦预览（feedMode）不是播放页：不能抢 tv-nav 的 __meowTvKeyOwner，
+  // 否则预览挂载期间首页方向键移动后不滚窗，卸载又把 owner 清掉，表现出来
+  // 就是“按一次没反应、再按一次跳到下下一行”（2026-12-30 实测）。
+  if (!props.feedMode) {
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('meow-remote-media', onRemoteMedia)
+    ;(window as unknown as { __meowTvDownFocused?: (() => boolean) | null }).__meowTvDownFocused =
+      onTvDownFocused
+    // TV 壳把遥控器方向键全拦下来交给 tv-nav 做焦点移动，播放器就再也收不到
+    // ArrowLeft/Right（实测：电视上按左右只移动焦点、视频纹丝不动）。
+    // 播放页声明独占方向键，tv-nav 会把按键改派成 DOM keydown 送回来。
+    ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = true
+    // TV 壳的 BACK 键会先问这里。**按嵌套深度从内往外退**：
+    // 全屏 → 面板 → 都关掉才把返回交还给壳（退出播放页）。
+    // 不注册的话壳直接 goBack()，面板开着按返回会退掉整集（实测踩过）。
+    /*
+     * ★ 包裹而不是覆盖（2026-11-04 与 App.vue 的包裹改造配套）。
+     *
+     * 原来这里直接 `__meowTvConsumeBack = () => {...}`，把上一任（App.vue 的
+     * 「关模态 / 问 pageBack / 两次退出」）**顶掉**了 —— 播放页上那两个分支
+     * 永远不可达，每加一个页面级浮层都得自己再抢一次。
+     * 现在：先把上一任存起来，自己的链条处理不了时才交回去。
+     * 顺序 = 播放器内部层（弹幕面板/全屏/控制栏…）→ App 的兜底。
+     */
+    prevConsumeBack = (window as any).__meowTvConsumeBack as (() => boolean) | null
   ownConsumeBack = () => {
     /*
      * 跳时间弹框最顶层：返回只关弹框，不能穿透到全屏/面板/退出。
@@ -10586,19 +10590,34 @@ onMounted(() => {
     ;(wrappedConsumeBack as any).__meowOwn = ownConsumeBack
     ;(window as any).__meowTvConsumeBack = wrappedConsumeBack
   }
-  // 按住方向键的"松手"信号。keyup 只绑 keydown 不够——
-  // 切窗口/失焦时 keyup 可能永远不来，所以 blur 也兜一刀。
-  window.addEventListener('keyup', onKeyUp)
-  // tv-nav 移焦点后广播：左右选按钮时控制栏不能提前收（见 onTvFocusMoved）
-  window.addEventListener('meow:tv-focus', onTvFocusMoved)
-  window.addEventListener('blur', stopKeyScan)
+  }
+  if (!props.feedMode) {
+    // 按住方向键的"松手"信号。keyup 只绑 keydown 不够——
+    // 切窗口/失焦时 keyup 可能永远不来，所以 blur 也兜一刀。
+    window.addEventListener('keyup', onKeyUp)
+    // tv-nav 移焦点后广播：左右选按钮时控制栏不能提前收（见 onTvFocusMoved）
+    window.addEventListener('meow:tv-focus', onTvFocusMoved)
+    window.addEventListener('blur', stopKeyScan)
+    /*
+     * iOS：播放页关掉原生边缘返回手势（左边缘右滑会跟横滑 seek/全屏手势打架），
+     * 离开时在 onUnmounted 里恢复。
+     */
+    setIosNavGesture(false)
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    // 关页面/切走前补一次，避免最后几秒丢掉
+    window.addEventListener('pagehide', onPageHide)
+    // 隐藏到托盘/最小化不会触发 pagehide，音频会继续播；用 visibilitychange 兜住
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    // iOS 壳回前台的可靠信号（原生 scenePhase == .active 时 eval）
+    window.addEventListener('meow:ios-active', onIosActive)
+    ;(window as unknown as { __meowIosActive?: () => void }).__meowIosActive = iosActiveBridge
+    // TV 壳从原生播放器（ExoPlayer）返回时的恢复广播（mediaExclusive.ts 发出）
+    window.addEventListener('meow:webview-resume', onWebviewResume)
+    // ★ 实测 WebView2 在窗口被 Tauri hide() 后仍报 visibilityState='visible'，
+    // 单靠上面的 visibilitychange 不会触发。Rust 隐藏窗口前会 eval 这个钩子。
+    ;(window as unknown as { __meowPauseMedia?: () => void }).__meowPauseMedia = pauseMediaOnHide
+  }
   window.addEventListener('meow:prefs', onPrefs)
-  /*
-   * iOS：播放页关掉原生边缘返回手势（左边缘右滑会跟横滑 seek/全屏手势打架），
-   * 离开时在 onUnmounted 里恢复。
-   */
-  setIosNavGesture(false)
-  document.addEventListener('fullscreenchange', onFullscreenChange)
   window.addEventListener('resize', () => {
     dm.value?.resize()
     checkOrientation()
@@ -10607,39 +10626,27 @@ onMounted(() => {
   })
   syncCompactViewport()
   syncLandscapeViewport()
-  // 关页面/切走前补一次，避免最后几秒丢掉
-  window.addEventListener('pagehide', onPageHide)
-  // 隐藏到托盘/最小化不会触发 pagehide，音频会继续播；用 visibilitychange 兜住
-  document.addEventListener('visibilitychange', onVisibilityChange)
-  // iOS 壳回前台的可靠信号（原生 scenePhase == .active 时 eval）
-  window.addEventListener('meow:ios-active', onIosActive)
-  ;(window as unknown as { __meowIosActive?: () => void }).__meowIosActive = iosActiveBridge
-  // TV 壳从原生播放器（ExoPlayer）返回时的恢复广播（mediaExclusive.ts 发出）
-  window.addEventListener('meow:webview-resume', onWebviewResume)
-  // ★ 实测 WebView2 在窗口被 Tauri hide() 后仍报 visibilityState='visible'，
-  // 单靠上面的 visibilitychange 不会触发。Rust 隐藏窗口前会 eval 这个钩子。
-  ;(window as unknown as { __meowPauseMedia?: () => void }).__meowPauseMedia = pauseMediaOnHide
   // 触屏设备进播放页先尝试横屏；不支持就显示竖屏提示
   // 竖屏源例外：手机形态若当前恰好是横屏，直接归回竖屏（真电视横屏不强行扭竖）
-  let carriedLandscape = false
-  try {
-    carriedLandscape = sessionStorage.getItem(CARRY_LANDSCAPE_KEY) === '1'
-    if (carriedLandscape) sessionStorage.removeItem(CARRY_LANDSCAPE_KEY)
-  } catch {
-    /* 隐私模式忽略 */
-  }
-  if (
-    carriedLandscape &&
-    !isPortraitPlayback.value &&
-    isTouch.value &&
-    isMobileForm() &&
-    isLandscapeViewport()
-  ) {
-    // 相关推荐从横屏视频整页 replace 过来：方向仍是横屏，要继承「自动横屏」归属，
-    // 否则新文档里 pageLandscape=false，下次退出播放页就不会还原竖屏。
-    pageLandscape = true
-  }
   if (!props.feedMode) {
+    let carriedLandscape = false
+    try {
+      carriedLandscape = sessionStorage.getItem(CARRY_LANDSCAPE_KEY) === '1'
+      if (carriedLandscape) sessionStorage.removeItem(CARRY_LANDSCAPE_KEY)
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    if (
+      carriedLandscape &&
+      !isPortraitPlayback.value &&
+      isTouch.value &&
+      isMobileForm() &&
+      isLandscapeViewport()
+    ) {
+      // 相关推荐从横屏视频整页 replace 过来：方向仍是横屏，要继承「自动横屏」归属，
+      // 否则新文档里 pageLandscape=false，下次退出播放页就不会还原竖屏。
+      pageLandscape = true
+    }
     if (isPortraitPlayback.value && isTouch.value && isMobileForm() && isLandscapeViewport()) {
       shellSetOrientation('portrait')
     }
@@ -10698,33 +10705,6 @@ onBeforeUnmount(() => {
   // 只摘自己挂的：播放页可能和直播页交接，别把别人的处理器删了
   const win = window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }
   if (win.__meowVolumeChanged === onSystemVolumeChanged) delete win.__meowVolumeChanged
-  // 走到卸载就是真的离开播放页（或进了错误页）——换集已经不会重建了。
-  // 清掉「想全屏」的意图，否则下次进播放页会莫名自动全屏；错误页本身
-  // 就是整页重来，重试时保持窗口态也更符合直觉。
-  rememberFsIntent(false)
-  /*
-   * 离开播放器时把壳的方向还原成竖屏。
-   *
-   * 三条路径都要还原，缺一条就会"退出播放页后整个应用还是横的"：
-   *   ① 全屏自己转的横屏（rotatedByFs）
-   *   ② 进播放页自动转的横屏（pageLandscape）
-   * 换集时本组件也会卸载重建，但那是同一个播放页、马上会再转一次横屏，
-   * 所以先还原再转一次没有副作用（间隔极短，肉眼不可见）。
-   */
-  if (rotatedByFs || pageLandscape) restorePlaybackShellOrientation()
-  // 卸载前补一次（切集时 App.vue 会重建整页，这是最后一次机会）
-  flushProgress(true)
-  clearStartupWatchdog()
-  clearNoAudioWatch()
-  clearNoVideoWatch()
-  // 锁定提示的 1.6s 定时器跟着组件走，别在卸载后再写 ref
-  clearTimeout(lockHintTimer)
-  // WebAudio 探测通道随组件销毁（不关的话每进一次播放页泄漏一个 AudioContext）
-  void noAudioCtx?.close()
-  noAudioCtx = undefined
-  noAudioTapEl = undefined
-  noAudioAnalyser = undefined
-  destroyHls()
   /*
    * ★ 必须显式停掉媒体元素，不能只靠"节点被移除"
    *   （2026-11-02，用户报「切下一集/换线路/返回重播后，原视频声音还在响，
@@ -10737,6 +10717,47 @@ onBeforeUnmount(() => {
    * 新页面已经渲染出新的 `<video>` —— 两路音轨叠加。
    */
   stopMedia()
+  if (!props.feedMode) {
+    // 走到卸载就是真的离开播放页（或进了错误页）——换集已经不会重建了。
+    // 清掉「想全屏」的意图，否则下次进播放页会莫名自动全屏；错误页本身
+    // 就是整页重来，重试时保持窗口态也更符合直觉。
+    rememberFsIntent(false)
+    /*
+     * 离开播放器时把壳的方向还原成竖屏。
+     *
+     * 三条路径都要还原，缺一条就会"退出播放页后整个应用还是横的"：
+     *   ① 全屏自己转的横屏（rotatedByFs）
+     *   ② 进播放页自动转的横屏（pageLandscape）
+     * 换集时本组件也会卸载重建，但那是同一个播放页、马上会再转一次横屏，
+     * 所以先还原再转一次没有副作用（间隔极短，肉眼不可见）。
+     */
+    if (rotatedByFs || pageLandscape) {
+      // 相关推荐站内换片会卸载/重建 PlayView：把横屏归属带到下一部，
+      // 否则手机会先被还原成竖屏再重新转横屏，画面闪一下。
+      if ((window as unknown as { __meowBiliRelatedNav?: boolean }).__meowBiliRelatedNav) {
+        try {
+          sessionStorage.setItem(CARRY_LANDSCAPE_KEY, '1')
+        } catch {
+          restorePlaybackShellOrientation()
+        }
+      } else {
+        restorePlaybackShellOrientation()
+      }
+    }
+    // 卸载前补一次（切集时 App.vue 会重建整页，这是最后一次机会）
+    flushProgress(true)
+  }
+  clearStartupWatchdog()
+  clearNoAudioWatch()
+  clearNoVideoWatch()
+  // 锁定提示的 1.6s 定时器跟着组件走，别在卸载后再写 ref
+  clearTimeout(lockHintTimer)
+  // WebAudio 探测通道随组件销毁（不关的话每进一次播放页泄漏一个 AudioContext）
+  void noAudioCtx?.close()
+  noAudioCtx = undefined
+  noAudioTapEl = undefined
+  noAudioAnalyser = undefined
+  destroyHls()
   // 延后的系统音量回推跟着组件走，别在卸载后再写 ref
   if (pendingSystemVolumeTimer) {
     clearTimeout(pendingSystemVolumeTimer)
@@ -10767,77 +10788,82 @@ onBeforeUnmount(() => {
   dmLoadingUrl = ''
   revokeSub()
   // 清掉诊断引用：否则 pc_danmaku 会读到已销毁的实例，报错信息很误导
-  ;(window as any).__meowDm = null
+  // 预览卸载不能清整页诊断（跳转播放页时预览可能比新播放器晚卸载）
+  if (!props.feedMode) (window as any).__meowDm = null
   // 调试面板的轮询定时器和全局快照也要清，否则切集后仍在跑
   if (debugTimer) clearInterval(debugTimer)
   debugTimer = undefined
-  ;(window as any).__playerDebug = null
+  if (!props.feedMode) (window as any).__playerDebug = null
   // 电源定时器：PC/Web 的前端计时必须清；TV 的原生定时器**保留**（跨页面语义，
   // 用户在播放页设的定时不该因为切页就消失）。全局回推函数也保留，只注销处理器。
   if (sleepTimer) window.clearInterval(sleepTimer)
   sleepTimer = undefined
   uninstallPowerBridge()
-  // 离开播放页必须交还方向键，否则详情/设置页上按左右会被派发成
-  // 播放器的 seek 事件（页面已卸载，白按）
-  ;(window as any).__meowTvKeyOwner = false
-  /*
-   * 只撤自己那一层：把上一任还回去（App 的兜底 handler）。
-   * 直接清 null 会把 App 的「关模态 / pageBack」也一起抹掉。
-   */
-  {
+  if (!props.feedMode) {
+    // 离开播放页必须交还方向键，否则详情/设置页上按左右会被派发成
+    // 播放器的 seek 事件（页面已卸载，白按）。预览从未占用，不能在这里清掉。
+    ;(window as any).__meowTvKeyOwner = false
     /*
-     * 带弹框离开时先关掉：showDmSearch 若留 true，卸载后这个闭包仍可能被
-     * 全局返回链调用（见下面 App 包裹的情形），一次返回会被静默吃掉。
+     * 只撤自己那一层：把上一任还回去（App 的兜底 handler）。
+     * 直接清 null 会把 App 的「关模态 / pageBack」也一起抹掉。
      */
-    if (showDmSearch.value) closeDmSearch()
-    const w = window as any
-    const top = w.__meowTvConsumeBack
-    if (top && (top as any).__meowOwn === ownConsumeBack) {
-      w.__meowTvConsumeBack = prevConsumeBack
-    } else if (
-      top &&
-      (top as any).__meowInner &&
-      ((top as any).__meowInner as any).__meowOwn === ownConsumeBack
-    ) {
+    {
       /*
-       * App 的 wrapper 在我们上面（弹框打开时它会接管返回键）。
-       * 它现在每次调用都读 `__meowInner`，把它换回我们下面那一任即可；
-       * 否则卸载后链里还挂着本组件的死闭包 —— 详情页第一次返回会被它吃掉，
-       * 播放页则表现为"第二次返回退不出去，要按三次"（2026-12-06 实报）。
+       * 带弹框离开时先关掉：showDmSearch 若留 true，卸载后这个闭包仍可能被
+       * 全局返回链调用（见下面 App 包裹的情形），一次返回会被静默吃掉。
        */
-      ;(top as any).__meowInner = prevConsumeBack
+      if (showDmSearch.value) closeDmSearch()
+      const w = window as any
+      const top = w.__meowTvConsumeBack
+      if (top && (top as any).__meowOwn === ownConsumeBack) {
+        w.__meowTvConsumeBack = prevConsumeBack
+      } else if (
+        top &&
+        (top as any).__meowInner &&
+        ((top as any).__meowInner as any).__meowOwn === ownConsumeBack
+      ) {
+        /*
+         * App 的 wrapper 在我们上面（弹框打开时它会接管返回键）。
+         * 它现在每次调用都读 `__meowInner`，把它换回我们下面那一任即可；
+         * 否则卸载后链里还挂着本组件的死闭包 —— 详情页第一次返回会被它吃掉，
+         * 播放页则表现为"第二次返回退不出去，要按三次"（2026-12-06 实报）。
+         */
+        ;(top as any).__meowInner = prevConsumeBack
+      }
     }
+    window.removeEventListener('keydown', onKey)
+    {
+      const w = window as unknown as { __meowTvDownFocused?: (() => boolean) | null }
+      if (w.__meowTvDownFocused === onTvDownFocused) w.__meowTvDownFocused = null
+    }
+    window.removeEventListener('keyup', onKeyUp)
+    // 监听留在全局会在每次切集（重建页面）后累积，一次按键续期 N 次
+    offTvFocusListener()
+    window.removeEventListener('blur', stopKeyScan)
+    stopKeyScan()
   }
-  window.removeEventListener('keydown', onKey)
-  {
-    const w = window as unknown as { __meowTvDownFocused?: (() => boolean) | null }
-    if (w.__meowTvDownFocused === onTvDownFocused) w.__meowTvDownFocused = null
-  }
-  window.removeEventListener('keyup', onKeyUp)
-  // 监听留在全局会在每次切集（重建页面）后累积，一次按键续期 N 次
-  offTvFocusListener()
-  window.removeEventListener('blur', stopKeyScan)
-  stopKeyScan()
   window.removeEventListener('meow:prefs', onPrefs)
-  document.removeEventListener('fullscreenchange', onFullscreenChange)
-  window.removeEventListener('pagehide', onPageHide)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('meow:ios-active', onIosActive)
+  if (!props.feedMode) {
+    document.removeEventListener('fullscreenchange', onFullscreenChange)
+    window.removeEventListener('pagehide', onPageHide)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('meow:ios-active', onIosActive)
+    // 恢复原生边缘返回手势（播放页里是关掉的）
+    setIosNavGesture(true)
+    {
+      const w = window as unknown as { __meowIosActive?: () => void }
+      if (w.__meowIosActive === iosActiveBridge) w.__meowIosActive = undefined
+    }
+    window.removeEventListener('meow:webview-resume', onWebviewResume)
+  }
   // 组件销毁后补播定时器仍会触发 → 用户已经离开播放页还被拉起来
   cancelResumeTimers()
   notifyIosPlaying(false)
   // iOS 竖滑改的是真实屏幕亮度：离开播放页还原，别把用户手机亮度留在那
   restoreSystemBrightness()
-  // 恢复原生边缘返回手势（播放页里是关掉的）
-  setIosNavGesture(true)
   // 摘掉 MPVolumeView，把系统音量 HUD 还给其它页面
   if (volHudTimer) clearTimeout(volHudTimer)
   setIosVolumeHud(false)
-  {
-    const w = window as unknown as { __meowIosActive?: () => void }
-    if (w.__meowIosActive === iosActiveBridge) w.__meowIosActive = undefined
-  }
-  window.removeEventListener('meow:webview-resume', onWebviewResume)
   if (mediaSessionTimer) {
     window.clearInterval(mediaSessionTimer)
     mediaSessionTimer = 0
@@ -10852,8 +10878,10 @@ onBeforeUnmount(() => {
     delete w.__meowVlcEnded
     delete (window as unknown as { __meowVlcStalled?: () => void }).__meowVlcStalled
   }
-  const w = window as unknown as { __meowPauseMedia?: () => void }
-  if (w.__meowPauseMedia === pauseMediaOnHide) w.__meowPauseMedia = undefined
+  if (!props.feedMode) {
+    const w = window as unknown as { __meowPauseMedia?: () => void }
+    if (w.__meowPauseMedia === pauseMediaOnHide) w.__meowPauseMedia = undefined
+  }
   // 所有一次性定时器都要清：组件销毁后它们仍会触发 ref 写入
   cursorIdle.stop()
   clearTimeout(hideTimer)

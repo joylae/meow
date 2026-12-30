@@ -26,7 +26,7 @@ import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport, isTvLargeLandscape } from '@/compat/deviceForm'
 import { cleanIntro } from '@/utils/introText'
-import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { cacheDrop, cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
 import { listBiliDisliked } from '@/utils/biliInteract'
 
@@ -105,6 +105,13 @@ function isHongguoKey(key: string): boolean {
   if (key === '红果') return true
   const s = store.sites.find((x) => x.key === key)
   return String(s?.api || '') === 'builtin:hongguo'
+}
+/** 首页 B 站单 P UGC：兜底没给分 P 数时仍走详情页，避免把多 P 当单 P 直达播错 */
+function isBiliSingleP(item: VodItem): boolean {
+  if (!isBiliSite.value) return false
+  const id = String(item.vod_id || '').trim()
+  if (!/^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(id)) return false
+  return Number(item.bili_videos) === 1
 }
 /** 红果 Node 门面未就绪时的单标签兜底（不是正常分类）。 */
 function isHongguoFallbackHome(h: { class?: HomeClass[] }): boolean {
@@ -588,6 +595,7 @@ function reset() {
   page.value = 1
   pagecount.value = 0
   error.value = ''
+  listCategoryKey = ''
 }
 
 /**
@@ -606,9 +614,131 @@ interface HomeSnap {
   pagecount: number
 }
 const HOME_CACHE_TTL = 30 * 60_000
+/** 冷启动/重启后仍先显示上次快照，最多容忍 24 小时，后台会静默刷新 */
+const HOME_PERSIST_TTL = 24 * 60 * 60_000
+/** 分类第一页内存缓存：切回看过的胶囊先秒开，过期再静默刷新 */
+const HOME_CAT_TTL = 5 * 60_000
+interface CategorySnap {
+  list: VodItem[]
+  page: number
+  pagecount: number
+}
+/** 当前 list 对应的分类缓存 key；切分类加载失败时据此判断旧列表是不是另一个分类 */
+let listCategoryKey = ''
+let categorySeq = 0
+let categoryPrefetchTimer: number | undefined
+let categoryPrefetchSeq = 0
+const categoryPrefetchInflight = new Set<string>()
 
 function homeCacheKey(s: string): string {
   return `home:${s}`
+}
+function homePersistKey(s: string): string {
+  return `meow.home.snap:${s}`
+}
+function filtersCacheKey(f: Record<string, string>): string {
+  const keys = Object.keys(f || {}).sort()
+  return keys.map((k) => `${k}=${f[k] ?? ''}`).join('&')
+}
+function homeCategoryCacheKey(s: string, tid: string, filters: Record<string, string>): string {
+  return `home-cat:${s}:${tid}:${filtersCacheKey(filters)}`
+}
+function readPersistedHomeSnap(s: string): HomeSnap | null {
+  try {
+    const raw = localStorage.getItem(homePersistKey(s))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { at?: number; snap?: HomeSnap }
+    if (!parsed || Date.now() - Number(parsed.at || 0) > HOME_PERSIST_TTL) return null
+    const snap = parsed.snap
+    if (!snap || !Array.isArray(snap.list) || !snap.list.length) return null
+    return snap
+  } catch {
+    return null
+  }
+}
+function persistHomeSnap(s: string, snap: HomeSnap): void {
+  try {
+    localStorage.setItem(homePersistKey(s), JSON.stringify({ at: Date.now(), snap }))
+  } catch {
+    /* 配额满/隐私模式：下次冷启动没快照可恢复，不影响正常加载 */
+  }
+}
+function restoreCategorySnap(
+  s: string,
+  tid: string,
+  filters: Record<string, string>,
+): 'fresh' | 'stale' | null {
+  if (!s || !tid) return null
+  const key = homeCategoryCacheKey(s, tid, filters)
+  const hit = cacheGet<CategorySnap>(key, HOME_CAT_TTL)
+  if (!hit?.data?.list?.length) return null
+  list.value = filterBiliDisliked(hit.data.list)
+  eagerFrom.value = Number.MAX_SAFE_INTEGER
+  page.value = hit.data.page || 1
+  pagecount.value = hit.data.pagecount || 0
+  error.value = ''
+  listCategoryKey = key
+  return hit.fresh ? 'fresh' : 'stale'
+}
+function saveCategorySnap(): void {
+  const s = site.value
+  const tid = activeTid.value
+  if (!s || !tid || !list.value.length) return
+  const key = homeCategoryCacheKey(s, tid, activeFilters.value)
+  listCategoryKey = key
+  cacheSet<CategorySnap>(key, {
+    list: list.value,
+    page: page.value,
+    pagecount: pagecount.value,
+  })
+}
+function cancelCategoryPrefetch(): void {
+  categoryPrefetchSeq++
+  if (categoryPrefetchTimer !== undefined) {
+    window.clearTimeout(categoryPrefetchTimer)
+    categoryPrefetchTimer = undefined
+  }
+}
+/** 当前分类稳定后，空闲预取左右相邻胶囊的第一页，切胶囊时直接命中缓存 */
+function scheduleAdjacentCategoryPrefetch(): void {
+  cancelCategoryPrefetch()
+  const s = site.value
+  const tid = activeTid.value
+  if (!s || !tid) return
+  const seq = categoryPrefetchSeq
+  const run = () => {
+    categoryPrefetchTimer = undefined
+    if (seq !== categoryPrefetchSeq || site.value !== s || document.visibilityState === 'hidden') return
+    if (isBiliManageList.value) return
+    const nav = classes.value.filter((c) => !isBiliPseudo(c.type_id))
+    const i = nav.findIndex((c) => c.type_id === tid)
+    if (i < 0) return
+    // 只预取下一颗胶囊一个请求：同时预取两个会跟首屏海报/播放抢 TV 端网络与 Node
+    const neighbors = [nav[i + 1]].filter(Boolean)
+    for (const c of neighbors) {
+      const key = homeCategoryCacheKey(s, c.type_id, {})
+      if (cacheGet(key, HOME_CAT_TTL)?.fresh || categoryPrefetchInflight.has(key)) continue
+      categoryPrefetchInflight.add(key)
+      void fetchCategory(s, c.type_id, 1, {})
+        .then((r) => {
+          if (seq !== categoryPrefetchSeq || site.value !== s) return
+          const got = r?.list || []
+          if (!got.length) return
+          cacheSet<CategorySnap>(key, {
+            list: got,
+            page: Number(r.page || 1),
+            pagecount: Number(r.pagecount || 0),
+          })
+        })
+        .catch(() => {
+          /* 预取失败静默；用户真正切过去时照常请求 */
+        })
+        .finally(() => {
+          categoryPrefetchInflight.delete(key)
+        })
+    }
+  }
+  categoryPrefetchTimer = window.setTimeout(run, 1200)
 }
 
 /** 当前分类按站点记住：缓存过期也不该把用户从第 5 个分类踢回第 1 个 */
@@ -637,30 +767,61 @@ function restoreHomeSnap(): boolean {
   const s = site.value
   allFilters.value = {}
   if (!s) return false
-  const hit = cacheGet<HomeSnap>(homeCacheKey(s))
+  let hit = cacheGet<HomeSnap>(homeCacheKey(s))
+  if (!hit?.data?.list?.length) {
+    const persisted = readPersistedHomeSnap(s)
+    if (persisted) {
+      cacheSet(homeCacheKey(s), persisted)
+      hit = { data: persisted, at: Date.now(), fresh: true }
+    }
+  }
   if (!hit || !hit.data?.list?.length) return false
   const snap = hit.data
   classes.value = snap.classes || []
   allFilters.value = normalizeFilterMap(snap.allFilters)
-  list.value = snap.list
-  page.value = snap.page || 1
-  pagecount.value = snap.pagecount || 0
   const want = savedTid(s)
   const chosenTid =
-    snap.tid && !isBiliPseudo(snap.tid) && snap.classes?.some((c) => c.type_id === snap.tid)
-      ? snap.tid
-      : want && !isBiliPseudo(want) && snap.classes?.some((c) => c.type_id === want)
-        ? want
+    want && !isBiliPseudo(want) && snap.classes?.some((c) => c.type_id === want)
+      ? want
+      : snap.tid && !isBiliPseudo(snap.tid) && snap.classes?.some((c) => c.type_id === snap.tid)
+        ? snap.tid
         : firstRealTid(snap.classes || [])
   activeTid.value = chosenTid
   activeFilters.value = chosenTid === snap.tid ? (snap.filters || {}) : {}
+  list.value = snap.list
+  page.value = snap.page || 1
+  pagecount.value = snap.pagecount || 0
+  listCategoryKey = homeCategoryCacheKey(s, snap.tid || chosenTid, snap.filters || {})
+  // 同分类的独立缓存可能比整站快照更新（切换过再回来）；有就优先显示
+  const catKey = homeCategoryCacheKey(s, chosenTid, activeFilters.value)
+  const cat = cacheGet<CategorySnap>(catKey)
+  if (cat?.data?.list?.length) {
+    list.value = filterBiliDisliked(cat.data.list)
+    page.value = cat.data.page || 1
+    pagecount.value = cat.data.pagecount || 0
+    listCategoryKey = catKey
+  }
   return true
 }
 
 function saveHomeSnap(): void {
   const s = site.value
-  if (!s || !list.value.length) return
-  cacheSet<HomeSnap>(homeCacheKey(s), {
+  if (!s) return
+  // 保留旧片墙过渡期间（list 还是上一个分类）不要把它写进新分类的缓存/站点快照
+  const activeKey = homeCategoryCacheKey(s, activeTid.value, activeFilters.value)
+  if (listCategoryKey && listCategoryKey !== activeKey) return
+  if (!list.value.length) {
+    // 清空历史/稍后再看后必须把分类缓存与站点快照一起清掉，否则切回/重启会恢复已删条目
+    if (activeTid.value) cacheDrop(activeKey)
+    cacheDrop(homeCacheKey(s))
+    try {
+      localStorage.removeItem(homePersistKey(s))
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    return
+  }
+  const snap: HomeSnap = {
     classes: classes.value,
     tid: activeTid.value,
     filters: activeFilters.value,
@@ -668,7 +829,10 @@ function saveHomeSnap(): void {
     list: list.value,
     page: page.value,
     pagecount: pagecount.value,
-  })
+  }
+  cacheSet<HomeSnap>(homeCacheKey(s), snap)
+  persistHomeSnap(s, snap)
+  saveCategorySnap()
 }
 
 /**
@@ -823,11 +987,14 @@ async function loadHome(retry = 0, silent = false) {
         return loadHome(retry + 1, silent)
       }
       list.value = h.list
+      listCategoryKey = homeCategoryCacheKey(siteAtStart, activeTid.value, activeFilters.value)
       saveHomeSnap()
+      scheduleAdjacentCategoryPrefetch()
     } else if (!silent && isBiliSite.value && retry < 5) {
       // 内置 B 站源随 APK 启动，Node 运行时尚未就绪时 /home 会先返回空对象（HTTP 200）；
       // 和 /category 的冷启动竞态一样短暂退避重拉，保持骨架屏而不是直接报“源失效”。
-      const wait = [600, 1000, 1500, 2000, 2500][retry] ?? 2500
+      // 退避总时长收紧到约 3.6s（原 7.6s），Node 就绪后通常 1s 内就能拿到真实响应。
+      const wait = [300, 500, 700, 900, 1200][retry] ?? 1200
       await sleep(wait)
       if (seq !== homeSeq || site.value !== siteAtStart) return
       return loadHome(retry + 1, silent)
@@ -883,12 +1050,25 @@ async function loadHome(retry = 0, silent = false) {
  *
  * @param silent 不清空已有列表、锁着不出骨架；结果攒齐后一次性替换
  */
-async function fillFirstScreen(silent = false, retry = 0) {
+async function fillFirstScreen(silent = false, retry = 0, opts: { keepList?: boolean } = {}) {
+  const sAtStart = site.value
+  const tidAtStart = activeTid.value
+  if (!sAtStart || !tidAtStart) {
+    if (!silent) loading.value = false
+    return
+  }
+  const filtersAtStart = { ...activeFilters.value }
+  const reqKey = homeCategoryCacheKey(sAtStart, tidAtStart, filtersAtStart)
+  const seq = ++categorySeq
+  // 换分类无缓存时保留旧片墙（压暗 + 轻提示），避免一按胶囊整屏闪成骨架
+  const keepOld = !silent && !!opts.keepList && list.value.length > 0
   if (!silent) {
     loading.value = true
-    list.value = []
-    eagerFrom.value = Number.MAX_SAFE_INTEGER
-    page.value = 0
+    if (!keepOld) {
+      list.value = []
+      eagerFrom.value = Number.MAX_SAFE_INTEGER
+      page.value = 0
+    }
     error.value = ''
   }
   const acc: VodItem[] = []
@@ -899,7 +1079,8 @@ async function fillFirstScreen(silent = false, retry = 0) {
   try {
     while (acc.length < target && (pc === 0 || pg < pc)) {
       const next = pg + 1
-      const r = await fetchCategory(site.value, activeTid.value, next, activeFilters.value)
+      const r = await fetchCategory(sAtStart, tidAtStart, next, filtersAtStart)
+      if (seq !== categorySeq || site.value !== sAtStart || activeTid.value !== tidAtStart) return
       contentOffline.value = false
       if (r && (r as { code?: number }).code !== undefined && Number((r as { code?: number }).code) < 0) {
         lastMsg = String(r.msg || 'B 站接口调用失败')
@@ -913,9 +1094,14 @@ async function fillFirstScreen(silent = false, retry = 0) {
       if (!got.length) break
       if (pg >= 20) break
     }
+    if (seq !== categorySeq || site.value !== sAtStart || activeTid.value !== tidAtStart) return
     if (!acc.length) {
       // 需要登录（历史/动态/稍后再看）或接口明确报错：直接展示原因，不做无意义重试
       if (lastMsg) {
+        if (!silent && keepOld && listCategoryKey !== reqKey) {
+          list.value = []
+          listCategoryKey = ''
+        }
         if (!silent) error.value = lastMsg
         return
       }
@@ -928,7 +1114,12 @@ async function fillFirstScreen(silent = false, retry = 0) {
        */
       if (!silent && retry < 3) {
         await sleep(retry === 0 ? 500 : retry === 1 ? 800 : 1200)
+        if (seq !== categorySeq) return
         return loadHome(retry + 1, silent)
+      }
+      if (!silent && keepOld && listCategoryKey !== reqKey) {
+        list.value = []
+        listCategoryKey = ''
       }
       if (!silent) error.value = '该分类暂无数据'
       return
@@ -937,23 +1128,37 @@ async function fillFirstScreen(silent = false, retry = 0) {
     page.value = pg
     pagecount.value = pc
     error.value = ''
+    listCategoryKey = reqKey
     saveHomeSnap()
+    scheduleAdjacentCategoryPrefetch()
   } catch (e: any) {
+    if (seq !== categorySeq) return
     // 源站返回空体/500 不是"My 设备离线"；否则源站抖一下整页会变成离线卡
     contentOffline.value = isNetworkFailure(e)
-    if (!silent) error.value = networkErrorText(e, '刷新')
+    if (!silent) {
+      if (keepOld && listCategoryKey !== reqKey) {
+        list.value = []
+        listCategoryKey = ''
+      }
+      error.value = networkErrorText(e, '刷新')
+    }
   } finally {
-    if (!silent) loading.value = false
+    if (seq === categorySeq && !silent) loading.value = false
   }
 }
 
 async function loadCategory(p: number) {
   if (!site.value || !activeTid.value) return
   if (p === 1) return fillFirstScreen()
-  if (loadingMore.value || !hasMore.value) return
+  if (loadingMore.value || loading.value || !hasMore.value) return
+  const sAtStart = site.value
+  const tidAtStart = activeTid.value
+  const keyAtStart = homeCategoryCacheKey(sAtStart, tidAtStart, activeFilters.value)
   loadingMore.value = true
   try {
-    const r = await fetchCategory(site.value, activeTid.value, p, activeFilters.value)
+    const r = await fetchCategory(sAtStart, tidAtStart, p, activeFilters.value)
+    // 翻页期间切了站点/分类：旧页不能追加到新列表
+    if (site.value !== sAtStart || activeTid.value !== tidAtStart || listCategoryKey !== keyAtStart) return
     if (r && (r as { code?: number }).code !== undefined && Number((r as { code?: number }).code) < 0) {
       error.value = String(r.msg || 'B 站接口调用失败')
       return
@@ -973,7 +1178,9 @@ async function loadCategory(p: number) {
     // 翻过的页也要记进缓存：返回首页时用户看到的是同一屏，不是回到第一页
     saveHomeSnap()
   } catch (e: any) {
-    error.value = networkErrorText(e, '重试')
+    if (site.value === sAtStart && activeTid.value === tidAtStart) {
+      error.value = networkErrorText(e, '重试')
+    }
   } finally {
     loadingMore.value = false
     // 内容不足一屏时继续补，否则用户看不到滚动条也就触发不了下次加载
@@ -1294,11 +1501,26 @@ function switchClass(tid: string) {
   activeFilters.value = {}
   // 记住这个分类：详情返回 / 冷启动都回到用户看的那一档
   saveTid(site.value, tid)
-  list.value = []
   error.value = ''
+  cancelCategoryPrefetch()
+  categorySeq++
   window.scrollTo({ top: 0 })
   void ensureFavFilters()
-  fillFirstScreen()
+  // 已看过的分类先直接铺列表（过期再后台静默刷新）；没缓存则保留旧片墙压暗加载
+  const hit = restoreCategorySnap(site.value, tid, {})
+  if (hit === 'fresh') {
+    loading.value = false
+    // 预取命中也要刷新站点快照的 tid/list，否则返回首页会退回上一颗胶囊
+    saveHomeSnap()
+    scheduleAdjacentCategoryPrefetch()
+  } else if (hit === 'stale') {
+    loading.value = false
+    saveHomeSnap()
+    void fillFirstScreen(true)
+  } else {
+    // 历史/稍后再看带管理工具条，不复用上一分类的片墙，避免管理条压在旧海报上
+    void fillFirstScreen(false, 0, { keepList: !isBiliManageList.value })
+  }
   // 旧快照没有 allFilters 且上次静默 /home 失败时，切分类顺手补一次筛选定义
   void refreshFiltersIfNeeded(tid)
   // 左右滑切换时新分类胶囊不一定在可视区，和焦点/转屏一样把它居中
@@ -1360,8 +1582,20 @@ function commitFilters(next: Record<string, string>): void {
   activeFilters.value = next
   if (!site.value || !activeTid.value) return
   window.scrollTo({ top: 0 })
+  cancelCategoryPrefetch()
+  categorySeq++
   void (async () => {
-    await fillFirstScreen()
+    const hit = restoreCategorySnap(site.value, activeTid.value, next)
+    if (hit === 'fresh') {
+      loading.value = false
+      saveHomeSnap()
+    } else if (hit === 'stale') {
+      loading.value = false
+      saveHomeSnap()
+      await fillFirstScreen(true)
+    } else {
+      await fillFirstScreen(false, 0, { keepList: true })
+    }
     await nextTick()
     // 拉取失败/空结果时不要续拉：否则源站抖一下会立刻重复打第二遍
     if (!error.value && list.value.length && needsMoreFill()) loadMore()
@@ -1542,6 +1776,8 @@ onMounted(() => {
   window.addEventListener('meow:refresh-home', onRefreshHome)
 })
 onBeforeUnmount(() => {
+  cancelCategoryPrefetch()
+  categorySeq++
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('meow:tv-focus', onTvFocus)
   window.removeEventListener('meow:refresh-home', onRefreshHome)
@@ -1655,6 +1891,8 @@ watch(
     clearSilentRetry()
     silentHomeFailed = false
     lastHomeOkAt = 0
+    cancelCategoryPrefetch()
+    categorySeq++
     homeSeq++
     homePending = false
     filterRefreshSeq++
@@ -1668,6 +1906,7 @@ watch(
      */
     const had = restoreHomeSnap()
     if (!had) reset()
+    else scheduleAdjacentCategoryPrefetch()
     void loadHome(0, had)
   },
   { immediate: true },
@@ -1954,8 +2193,8 @@ watch(
         </div>
       </div>
     </div>
-    <!-- 加载骨架：和真实网格同列数，避免加载完从 24 格缩成 12 格跳一下 -->
-    <template v-if="loading">
+    <!-- 加载骨架：有旧片墙时保留旧内容（压暗 + 轻提示），不再整屏闪骨架 -->
+    <template v-if="loading && !list.length">
       <div class="poster-grid" :style="colsStyle(cols)">
         <div v-for="i in firstRows * cols" :key="i">
           <div class="skeleton aspect-[2/3] rounded-lg" />
@@ -2181,14 +2420,18 @@ watch(
       <div v-if="isBiliManageList && list.length && !biliDisplayList.length" class="mb-4 rounded-lg border border-line bg-card/70 px-3 py-5 text-center text-xs text-ink-3">
         当前筛选条件下没有{{ biliManageLabel }}，可切换 UP / 时间筛选
       </div>
-      <div class="poster-grid" :style="colsStyle(cols)">
+      <div v-if="loading && list.length" data-category-loading class="mb-2 flex items-center gap-2 rounded-md border border-line bg-card/70 px-3 py-2 text-xs text-ink-3">
+        <span class="h-3 w-3 animate-spin rounded-full border-2 border-accent border-t-transparent" aria-hidden="true"></span>
+        <span>正在加载新分类…</span>
+      </div>
+      <div class="poster-grid" :class="loading && list.length ? 'pointer-events-none opacity-60' : ''" :style="colsStyle(cols)">
         <div
           v-for="(item, i) in biliDisplayList"
           :key="item.vod_id"
           class="fade-up relative"
           :class="isBiliManageList && biliSelectMode && isBiliSelected(item) ? 'rounded-lg ring-2 ring-accent/70' : ''"
         >
-          <PosterCard :item="item" :site="site" :priority="i < 12" :eager="isBiliSite || i >= eagerFrom" :preview-enabled="posterPreviewEnabled" @open="onPosterOpen" />
+          <PosterCard :item="item" :site="site" :priority="i < 12" :eager="isBiliSite || i >= eagerFrom" :preview-enabled="posterPreviewEnabled" :direct-play="!biliSelectMode && isBiliSingleP(item)" @open="onPosterOpen" />
           <button
             v-if="isBiliManageList && biliSelectMode"
             type="button"

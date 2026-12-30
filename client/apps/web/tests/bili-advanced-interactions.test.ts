@@ -97,8 +97,10 @@ it('B 站播放页用官方高能进度曲线替换弹幕热力', () => {
     expect(PLAYER).toContain('if (isTvEnv() && props.externalOverlayOpen) return')
   })
 
-  it('B 站相关推荐/自动连播切视频用 replace，不向历史压新的播放页', () => {
-    expect(PLAY).toContain('window.location.replace(url)')
+  it('B 站相关推荐/自动连播切视频用 router.replace 站内重建，不再整页重载闪首页', () => {
+    expect(PLAY).toContain("router.replace({\n    name: 'play'")
+    expect(PLAY).toContain('bili_related: String(Date.now())')
+    expect(PLAY).not.toContain('window.location.replace(url)')
     expect(PLAY).not.toContain('window.location.href = url')
   })
 
