@@ -2819,7 +2819,11 @@ html[data-legacy-css='1'] .glass-panel {
 .glass-dialog::before {
   content: '';
   position: absolute;
-  inset: 0;
+  /* Chromium 66（投影仪）不认 inset 简写，整条失效会让对话框背景变透明 */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: -1;
   border-radius: inherit;
   background: var(--color-elevated);

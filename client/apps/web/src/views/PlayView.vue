@@ -8067,7 +8067,7 @@ onBeforeUnmount(() => {
         <!-- 投屏中：遥控条（进度 / 暂停 / 停止）。离开播放页不停止投屏。 -->
         <div
           v-if="castSession"
-          class="pointer-events-auto absolute left-3 top-3 z-40 w-[min(22rem,calc(100%-1.5rem))] rounded-xl border border-white/10 bg-black/80 px-3 py-2 text-white shadow-2xl backdrop-blur-xl"
+          class="pointer-events-auto absolute left-3 top-3 z-40 w-[22rem] max-w-[calc(100%-1.5rem)] rounded-xl border border-white/10 bg-black/80 px-3 py-2 text-white shadow-2xl backdrop-blur-xl"
         >
           <div class="flex items-center gap-2 text-xs">
             <span class="min-w-0 flex-1 truncate">
@@ -8217,7 +8217,7 @@ onBeforeUnmount(() => {
         <div
           v-if="curBiliLiveRoom && biliLiveDmEnabled"
           data-bili-live-dm
-          class="pointer-events-none absolute left-3 top-14 z-[145] flex max-h-[58%] w-[min(20rem,42%)] flex-col gap-1 overflow-hidden rounded-lg bg-black/35 px-2.5 py-2 text-xs text-white shadow-lg backdrop-blur-sm"
+          class="pointer-events-none absolute left-3 top-14 z-[145] flex max-h-[58%] w-[20rem] max-w-[42%] flex-col gap-1 overflow-hidden rounded-lg bg-black/35 px-2.5 py-2 text-xs text-white shadow-lg backdrop-blur-sm"
         >
           <div class="flex shrink-0 items-center gap-2 text-[10px] text-white/65">
             <span class="h-1.5 w-1.5 rounded-full" :class="biliLiveDmStatus === 'connected' ? 'bg-emerald-400' : biliLiveDmStatus === 'error' ? 'bg-rose-400' : 'bg-amber-300'" />
@@ -8532,7 +8532,7 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-info-panel
-          class="pointer-events-auto absolute inset-y-0 right-0 z-[185] w-[min(34rem,100%)] overflow-y-auto border-l border-white/10 bg-black/80 p-4 text-ink shadow-2xl"
+          class="pointer-events-auto absolute inset-y-0 right-0 z-[185] w-full sm:w-1/3 sm:min-w-[16rem] sm:max-w-[34rem] overflow-y-auto border-l border-white/10 bg-black/80 p-4 text-ink shadow-2xl"
           @click.stop
         >
           <div class="mb-3 flex items-center gap-2">
@@ -8651,7 +8651,7 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-ai-panel
-          class="pointer-events-auto absolute inset-y-0 right-0 z-[186] w-[min(34rem,100%)] overflow-hidden border-l border-white/10 bg-black/80 shadow-2xl backdrop-blur-md"
+          class="pointer-events-auto absolute inset-y-0 right-0 z-[186] w-full sm:w-1/3 sm:min-w-[16rem] sm:max-w-[34rem] overflow-hidden border-l border-white/10 bg-black/80 shadow-2xl backdrop-blur-md"
           @click.stop
         >
           <BiliAiSummaryPanel
@@ -8674,7 +8674,7 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-comments-panel
-          class="pointer-events-auto absolute inset-y-0 right-0 z-[186] w-[min(30rem,100%)] overflow-hidden border-l border-white/10 bg-black/80 shadow-2xl backdrop-blur-md"
+          class="pointer-events-auto absolute inset-y-0 right-0 z-[186] w-full sm:w-1/3 sm:min-w-[16rem] sm:max-w-[34rem] overflow-hidden border-l border-white/10 bg-black/80 shadow-2xl backdrop-blur-md"
           @click.stop
         >
           <BiliCommentsPanel
@@ -8796,7 +8796,7 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-sub-panel
-          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[171] max-h-[calc(100%-5.5rem)] w-[min(22rem,calc(100%-1.5rem))] overflow-y-auto rounded-xl border border-white/10 bg-black/80 p-2 text-ink shadow-2xl"
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[171] max-h-[calc(100%-5.5rem)] w-[22rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-white/10 bg-black/80 p-2 text-ink shadow-2xl"
           @click.stop
         >
           <div class="mb-1.5 flex items-center gap-2 px-1.5 py-1">
@@ -8844,7 +8844,7 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-quality-panel
-          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[calc(100%-5.5rem)] w-[min(24rem,calc(100%-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl"
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[calc(100%-5.5rem)] w-[24rem] max-w-[calc(100%-1.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl"
           @click.stop
         >
           <div class="mb-2 flex items-center gap-2">
@@ -8887,7 +8887,7 @@ onBeforeUnmount(() => {
           v-if="biliDmOpen && curBiliUgc"
           data-tv-scope
           data-tv-keep-open
-          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[calc(100%-5.5rem)] w-[min(24rem,calc(100%-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl"
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[calc(100%-5.5rem)] w-[24rem] max-w-[calc(100%-1.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl"
           @click.stop
         >
           <div class="mb-2 flex items-center gap-2">
@@ -9004,7 +9004,7 @@ onBeforeUnmount(() => {
           data-tv-scope
           data-tv-keep-open
           data-bili-dm-manage-panel
-          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[min(28rem,calc(100vh-5.5rem))] w-[min(26rem,calc(100%-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl"
+          class="pointer-events-auto absolute bottom-[4.25rem] right-3 z-[170] max-h-[calc(100vh-5.5rem)] w-[26rem] max-w-[calc(100%-1.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl"
           @click.stop
         >
           <div class="mb-2 flex items-center gap-2">

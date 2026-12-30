@@ -74,6 +74,14 @@ html[data-legacy-css='1'] .inset-x-0 { left: 0; right: 0; }
 html[data-legacy-css='1'] .inset-y-0 { top: 0; bottom: 0; }
 html[data-legacy-css='1'] .inset-1 { top: .25rem; right: .25rem; bottom: .25rem; left: .25rem; }
 
+/* glass-dialog 的 ::before 在 tokens.css 里用 inset:0，老内核会丢掉 → 弹窗背景透明 */
+html[data-legacy-css='1'] .glass-dialog::before {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
 /* ── 5. min()/max()/clamp() 的直接使用者 ─────────────────────────
  * 逐个类补救：产物里 max() 有 22 处、min() 有 7 处。
  * 这些是任意值（如 max-w-[calc(...)]），无法枚举，

@@ -3660,7 +3660,7 @@ onBeforeUnmount(() => {
       <div v-else-if="favPickerError && !favPickerList.length" class="mt-3 rounded-lg bg-field/60 px-3 py-3 text-xs text-ink-2">
         {{ favPickerError }}
       </div>
-      <div v-else class="mt-2 max-h-[min(18rem,45vh)] space-y-1 overflow-y-auto pr-1">
+      <div v-else class="bili-fav-picker-list mt-2 space-y-1 overflow-y-auto pr-1" style="max-height: 18rem; max-height: min(18rem, 45vh)">
         <button
           v-for="(f, i) in favPickerList"
           :key="f.id"

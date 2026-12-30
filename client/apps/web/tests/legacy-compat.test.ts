@@ -421,6 +421,18 @@ describe('flex-wrap 与手写 gap 的兜底', () => {
  * - `aspect-square` 只在播放统计用了一次，此前手写层只覆盖了 [2/3] 和 [16/9]。
  */
 describe('inset 简写与 aspect-square 兜底', () => {
+  it('glass-dialog 伪元素用四边展开，背景不会在老内核变透明', () => {
+    const tokens = readFileSync(join(__dirname, '..', 'src', 'styles', 'tokens.css'), 'utf8')
+    const block = tokens.match(/\.glass-dialog::before\s*\{([\s\S]*?)\}/)?.[1] || ''
+    expect(block).not.toMatch(/(^|;)\s*inset\s*:/)
+    expect(block).toContain('top: 0')
+    expect(block).toContain('right: 0')
+    expect(block).toContain('bottom: 0')
+    expect(block).toContain('left: 0')
+    const hand = readFileSync(join(__dirname, '..', 'src', 'styles', 'legacy-css.css'), 'utf8')
+    expect(hand).toMatch(/\[data-legacy-css='1'\]\s*\.glass-dialog::before\s*\{[^}]*top:\s*0[^}]*right:\s*0[^}]*bottom:\s*0[^}]*left:\s*0/)
+  })
+
   it('inset-0 必须展开成四边（不能用 inset 简写打发）', () => {
     const css = readdirSync(DIST)
       .filter((f) => f.endsWith('.css'))

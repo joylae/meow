@@ -1940,7 +1940,7 @@ onBeforeUnmount(() => {
         <div
           v-if="cmdOpen"
           ref="cmdListEl"
-          class="ai-cmd-list absolute inset-x-0 bottom-full mb-1 max-h-[min(52vh,24rem)] overflow-y-auto overscroll-contain rounded-lg border border-line bg-elevated shadow-xl"
+          class="ai-cmd-list absolute inset-x-0 bottom-full mb-1 overflow-y-auto overscroll-contain rounded-lg border border-line bg-elevated shadow-xl"
           role="listbox"
           aria-label="可用命令"
         >
@@ -2090,7 +2090,9 @@ html[data-tv='1'] .ai-cmd-btn {
 }
 /* 候选最多 5 条，但字体被系统放大时也要能滚，不能顶穿面板 */
 .ai-cmd-list {
-  max-height: 60vh;
+  /* 老内核（Chromium 66）不认 min()，先给固定上限兜底，新内核再按视口收窄 */
+  max-height: 24rem;
+  max-height: min(52vh, 24rem);
   overflow-y: auto;
 }
 html[data-tv='1'] .ai-panel {

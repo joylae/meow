@@ -113,6 +113,17 @@ it('B 站播放页用官方高能进度曲线替换弹幕热力', () => {
     expect(DIALOG).toContain('当前设备不支持')
   })
 
+  it('B 站右侧面板在投影仪 Chromium 66 下仍保持右侧 1/3，不因 CSS min() 失效撑满', () => {
+    // Chromium 66 不认 CSS min()，w-[min(30rem,100%)] 会整条丢弃 → auto 宽度被内容撑到近全屏。
+    const panel = PLAY.match(/data-bili-comments-panel\s+class="([^"]+)"/)?.[1] || ''
+    expect(panel).toContain('w-full sm:w-1/3')
+    expect(panel).toContain('sm:min-w-[16rem]')
+    expect(panel).toContain('sm:max-w-[34rem]')
+    expect(PLAY).not.toContain('w-[min(')
+    expect(PLAY).toContain('w-[24rem] max-w-[calc(100%-1.5rem)]')
+    expect(PLAY).toContain('w-[26rem] max-w-[calc(100%-1.5rem)]')
+  })
+
   it('后端高能来自 pbp 曲线/player v2 view_points，画质带 codecs', () => {
     const API = read(ROOT, 'server', 'drpy', 'bili-api.js')
     expect(API).toContain('https://bvc.bilivideo.com')
