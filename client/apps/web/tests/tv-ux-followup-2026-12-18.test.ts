@@ -31,6 +31,17 @@ describe('TV 搜索输入：横屏页面键盘 + 其他端原生输入法', () =
   })
 })
 
+describe('TV 提示条原生统一走完整原生播放', () => {
+  it('switchToNativePlayer 直接走 tryNative，不再走没有弹幕层的 embedPlay', () => {
+    const i = PLAY.indexOf('function switchToNativePlayer')
+    expect(i).toBeGreaterThan(-1)
+    const seg = PLAY.slice(i, PLAY.indexOf('function tryNative', i))
+    expect(seg).not.toContain('embedPlay(')
+    expect(seg).not.toContain('hasEmbedPlayer(')
+    expect(seg).toContain('tryNative()')
+  })
+})
+
 describe('TV media 失败只提示不自动切原生', () => {
   it('onPlayerError 不再调用 embedPlay 自动切换，提示引导控制栏刷新/重新播放', () => {
     const i = PLAY.indexOf('async function onPlayerError')

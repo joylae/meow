@@ -70,7 +70,7 @@ import { filterBiliQualities, nextLowerBiliQuality } from '@/utils/biliCodec'
 import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { fmtSeekClock, transcodeRestartStart } from '@/utils/transcodeSeek'
 import type { CastEpisode, MediaProbeResult } from '@/api/library'
-import { embedPlay, hasEmbedPlayer, hasIosNativePlayer, hasNativePlayer, iosCopyText, isIosNativeLayer, iosNativeOpen, nativeCodecCaps, onIosNativeClosed, openIosNative, openNative, platformName, syncNativeDanmakuStats } from '@/api/nativeBridge'
+import { hasIosNativePlayer, hasNativePlayer, iosCopyText, isIosNativeLayer, iosNativeOpen, nativeCodecCaps, onIosNativeClosed, openIosNative, openNative, platformName, syncNativeDanmakuStats } from '@/api/nativeBridge'
 import { activeTrace, addSpan, beginTrace, currentTraceId, endTrace, hash8, lastFailHint } from '@/trace'
 import { registerAction, unregisterAction, waitPlaying } from '@/actions/registry'
 import { meowDiagnose } from '@/ai/tools'
@@ -3897,7 +3897,7 @@ function handoffPos(): number {
   return resumePos()
 }
 
-/** 原生播放的 meta（进度回传坐标 + 弹幕设置），openNative 与 embed 共用。 */
+/** 原生播放的 meta（进度回传坐标 + 弹幕设置），供 openNative 使用。 */
 function buildNativeMeta(): string {
   try {
     return JSON.stringify({
@@ -3924,12 +3924,6 @@ function buildNativeMeta(): string {
   }
 }
 
-/**
- * 「用原生播放」的统一入口（O3/O12）：TV 壳支持同页内嵌（embed 桥）时走
- * 同页接管 —— 视频由原生层渲染（设备解 AC3/DTS/H265），网页层被盖住、
- * 返回键收起回网页；老壳走 openNative（独立 Activity）。
- * 前置：调用方已停掉无声直连（libraryNoDirect/pause）。
- */
 /**
  * 交给原生播放器的地址。
  *
@@ -3963,18 +3957,12 @@ function isLocalPlaybackHost(h: string): boolean {
   return h.endsWith('.local') || h.endsWith('.lan')
 }
 
+/**
+ * 提示条/记住原生偏好的统一入口：和底栏「原生」一样走 NativePlayerActivity，
+ * 才带弹幕层、弹幕设置与进度回传。同页内嵌 EmbedPlayerHost 没有弹幕层（D1 未补），
+ * 不能再走 embedPlay，否则从提示条进入原生会丢弹幕。
+ */
 function switchToNativePlayer() {
-  const raw = play.value?.url
-  const u = typeof raw === 'string' ? raw : ''
-  if (!u) return
-  const meta = buildNativeMeta()
-  if (hasEmbedPlayer()) {
-    const ok = embedPlay(nativePlayUrl(u), String(play.value?.header || ''), Math.round(handoffPos() * 1000), meta)
-    if (ok) {
-      showSilentHint('已切到原生解码播放（返回键回到网页）', false)
-      return
-    }
-  }
   tryNative()
 }
 
