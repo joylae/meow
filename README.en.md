@@ -83,6 +83,8 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 6. 🗂️ **Cloud-drive & NAS library** — 10 cloud drives plus WebDAV / SMB / local, with poster scraping, on-demand transcoding and offline cache.
 7. 🧠 **AI assistant** — search, source health and diagnostics.
 
+> 🛠️ **In preparation**: Music (LX Music source ecosystem, etc.) and KTV. Not included in current releases yet.
+
 <details>
 <summary><strong>Known limitations (read before installing)</strong> (click to expand)</summary>
 
