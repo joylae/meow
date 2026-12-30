@@ -115,7 +115,11 @@ const statusExtra = computed(() => {
   if (s.hasRefreshToken) bits.push('含刷新令牌')
   if (s.expiresAt && s.expiresAt > Date.now()) {
     const d = new Date(s.expiresAt)
-    bits.push(`${d.getMonth() + 1}月${d.getDate()}日到期`)
+    const p = (n: number) => String(n).padStart(2, '0')
+    const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+    const today = new Date()
+    const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate()
+    bits.push(sameDay ? `今天 ${hm} 到期` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 到期`)
   } else if (s.savedAt && s.savedAt > 0) {
     const days = Math.floor((Date.now() - s.savedAt) / 86400000)
     bits.push(days >= 1 ? `保存于 ${days} 天前` : '刚刚保存')

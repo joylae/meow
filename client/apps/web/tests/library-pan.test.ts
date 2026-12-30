@@ -86,7 +86,7 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(panRoutes).toContain('private static final String FILE = core.PanAccounts.FILE;')
     expect(panRoutes).toContain('new Pan("pan115", "115 网盘"')
     expect(panRoutes).toContain('new Pan("mobile139", "中国移动云盘"')
-    expect(panRoutes).toContain('new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie"')
+    expect(panRoutes).toContain('new Pan("cloud189", "天翼云盘", ".cloud189.txt", "password"')
   })
 
   it('刮削只接受标题沾亲的候选，未命中不当限流', () => {
@@ -140,7 +140,8 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(pan).toContain('QUARK_UA')
     expect(pan).toContain('qjson(')
     expect(pan).toContain('ensureCookieFresh(lib)')
-    expect(pan).toContain('base() + "/file/v2/play?pr=ucpro&fr=pc"')
+    expect(pan).toContain('base() + "/file/v2/play?" + pr()')
+    expect(pan).toContain('pr=UCBrowser&fr=pc')
     expect(pan).toContain('use_right", "free_limit"')
     expect(panRoutes).toContain('pickCookies(resp, "__pus", "__puus")')
   })

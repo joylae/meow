@@ -72,7 +72,7 @@
   都限制为仅属主可读写；JVM stub 的外部存储映射到数据目录，不再往进程工作目录写明文副本。
   jar 兼容副本只在旧 jar 播放链路调用 `ensureInjected()` 前按需写入；启动、登录、刷新后会
   清理对应盘的旧副本，避免明文长期驻留。
-- **Token 自动刷新与失效标记**：阿里 / 百度 / 迅雷 / 光鸭 / 115（Token JSON 模式）的刷新协议
+- **Token 自动刷新与失效标记**：阿里 / 百度 / 123（Token JSON）/ 迅雷 / 光鸭 / 115（Token JSON 模式）的刷新协议
   统一在 `PanAccounts`，手动刷新与片库自动刷新共用同一套实现和 per-provider 单飞锁
   （`refresh_token` 会轮换，并发重复提交旧值会被上游拒绝）。片库 `PanLibrary.browse/link`
   前先经 `PanAccounts.apply()`：Token 临期（120s 内）、已过期或缺失 accessToken 时自动刷新
@@ -80,9 +80,21 @@
   重试一次，仍失败或 Cookie 盘直接鉴权失败则把失效原因写入 vault 的 `_invalid` 保留键，
   `/api/pan/status` 返回 `invalid/invalidReason/invalidAt`，前端提示「已失效，请重新登录」。
   登录、手动刷新成功或退出登录时清除失效标记；网络错误 / 5xx 不会误标失效。
-  115 的纯 Cookie 串仍走网页端接口，开放平台 Token JSON（含 accessToken/refreshToken）
-  走开放 API 并支持刷新；Cookie 类网盘（夸克 / UC / 123 / 移动 / 天翼）无 refresh_token，
-  只在请求明确鉴权失败时标记失效。
+  115 的纯 Cookie 串走网页端接口；开放平台 Token JSON（含 accessToken/refreshToken）
+  仍保留后端兼容并支持刷新，但登录弹层只提供网页 Cookie / 扫码入口；Cookie 类网盘
+  （夸克 / UC）与 123 手机号密码登录无 refresh_token，只在请求明确鉴权失败时标记失效。
+  阿里 / 百度 / 123 未填 client_id/client_secret 时按 OpenList 默认走
+  `api.oplist.org/<driver>/renewapi` 在线刷新，填了则走官方端点。
+- **登录方式**（`core.PanLogin` + `PanRoutes`；登录弹层只保留实际网页登录用得到的粘贴入口）：
+  - 天翼 189：账号密码（`newLogin` 同款 RSA 加密表单）/ Cookie；
+  - 移动 139：账号密码（`step1~3` 同款，`Authorization = base64(pc:account:authToken)`）/
+    Authorization（Basic）；触发 139 邮箱风控时自动发送短信验证码，前端补 `smsCode` 二次提交；
+  - 迅雷：账号密码（`xluser.core.login/v3/login` + captcha init + `auth/signin/token`）/
+    网页 Bearer JWT；旧 token JSON / access_token / refresh_token 仅保留后端兼容；
+  - 光鸭：两段式短信登录（必须提供 `client_id`，与 OpenList 一致）/ 网页 Bearer JWT；
+    旧 token JSON 仅保留后端兼容；
+  - 123：扫码 / 手机号密码 / 网页 JWT；阿里：网页 Bearer token；百度 / 115：扫码 / 网页 Cookie
+    （旧 OpenList token JSON 仅保留后端兼容，不再出现在登录弹层）。
 
 ### 1.2.1 网盘片库驱动与 OpenList 上游对照
 
@@ -98,23 +110,29 @@
 | `aliyun` | `AliyunDriver` | `drivers/aliyundrive_open` | `List` / `Link` / `getDriveInfo` | Token 刷新在 `PanAccounts`；仅 mock 刷新成功 + 真实失败验证，列表/直链待账号 |
 | `pan123` | `Pan123Driver` | `drivers/123_open` | `List` / `Link` / `getDownloadInfo` | OpenAPI 端点与上游一致；列表/直链待账号 |
 | `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；TV 真机目录已验证，播放待账号 |
-| `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`；列表/直链待账号 |
-| `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游；列表/直链待账号 |
-| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；列表/直链待账号 |
-| `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；列表/直链待账号 |
+| `tianyi` | `TianyiDriver` | `drivers/189` | `Cloud189.List` / `Link` | 网页 Cookie + `listFiles.action` / `getFileInfo.action`；登录密码换 Cookie 已按 `newLogin` 对齐，待账号真机验证 |
+| `mobile139` | `Mobile139Driver` | `drivers/139` | `Yun139.List` / `Link` / `getLink` / `requestRoute` | 签名头与路由策略对齐上游；账号密码 + 风控短信登录已对齐，待账号真机验证 |
+| `thunder` | `ThunderDriver` | `drivers/thunder` | `XunLeiCommon.List` / `Link` | `api-pan.xunlei.com/drive/v1`；账号密码 / token / 刷新已对齐，待账号真机验证 |
+| `guangya` | `GuangyaDriver` | `drivers/guangyapan` | `GuangYaPan.List` / `Link` / `requestVerificationID` | `api.guangyapan.com`；两段式短信 + token / 刷新已对齐，待账号真机验证 |
 
 **无账号对齐自测**：`server/host/test-fixtures/PanDriversSelfTest.java` 用本地 mock server 覆盖
 10 家 Provider 的列目录、直链解析、关键请求头/鉴权头与错误码映射。`PanLibrary` 只在设置
 `-Dmeow.test.panApiBase.<provider>=http://127.0.0.1:<port>/<provider>` 时把官方 host 重写到 mock，
-生产默认不生效。运行（先 `build.bat`）：
+生产默认不生效。登录链路另有无账号 fixture：`PanLoginSelfTest.java`（189/迅雷/139 密码+风控短信/
+光鸭短信 mock）与 `PanRoutesCredentialSelfTest.java`（OpenList token/refresh_token 规范化与 apply）。
+运行（先 `build.bat`）：
 
 ```bash
 cd server/host
-javac -encoding UTF-8 -cp "classes;libs/*" -d test-fixtures/classes test-fixtures/PanDriversSelfTest.java
+javac -encoding UTF-8 -cp "classes;libs/*" -d test-fixtures/classes \
+  test-fixtures/PanDriversSelfTest.java test-fixtures/PanLoginSelfTest.java \
+  test-fixtures/PanRoutesCredentialSelfTest.java
 java -cp "classes;test-fixtures/classes;libs/*" core.PanDriversSelfTest
+java -cp "classes;test-fixtures/classes;libs/*" core.PanLoginSelfTest
+java -cp "classes;test-fixtures/classes;libs/*" routes.PanRoutesCredentialSelfTest
 ```
 
-这层测试能拦住“字段改名、端点路径、请求头缺失、错误码映射、直链解析”这类对齐回归；
+这层测试能拦住“字段改名、端点路径、请求头缺失、错误码映射、直链解析、登录加密/签名格式”这类对齐回归；
 真实风控、账号权限、CDN 响应头仍需要对应网盘账号做真机冒烟。
 
 ### 1.3 WebDAV：PROPFIND + 手写切片

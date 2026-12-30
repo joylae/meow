@@ -18,6 +18,12 @@ describe('播放引擎选择', () => {
     expect(looksLikeHls(u, false)).toBe(true)
   })
 
+  it('片库流明确标了 type=m3u8：即使路径以 .mkv 结尾也走 HLS', () => {
+    const u = 'http://127.0.0.1:9979/api/library/stream?lib=ali&path=a%2F01.mkv&type=m3u8'
+    expect(looksLikeHls(u, false)).toBe(true)
+    expect(looksLikeHls(u, true)).toBe(true)
+  })
+
   it('没有扩展名的 .php 地址：PC 当清单试，Android 交回原生', () => {
     const u = 'http://103.236.72.182:2666/wmm.php?key=1&url=https://v.qq.com/x.html'
     expect(looksLikeHls(u, false), 'PC 无原生 HLS，要试 hls.js').toBe(true)

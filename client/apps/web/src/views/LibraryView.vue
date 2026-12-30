@@ -1450,8 +1450,8 @@ async function openReplace(lib: string, path: string, name: string) {
   }
 }
 
-function playUrl(filePath: string): string {
-  return libraryStream(currentLib.value, filePath)
+function playUrl(filePath: string, hls = false): string {
+  return libraryStream(currentLib.value, filePath, hls)
 }
 
 /**
@@ -1481,8 +1481,8 @@ function looksHeavy(name: string): boolean {
  * 直连成功 → 零等待；直连失败 → 播放页按 lib+path 请求转码。
  * 这样在没装 ffmpeg 的 TV 本地网关上也能播绝大多数文件。
  */
-async function playOrTranscode(f: { path: string; name: string }) {
-  play(f.path)
+async function playOrTranscode(f: { path: string; name: string; hls?: boolean }) {
+  play(f.path, !!f.hls)
 }
 
 /**
@@ -1508,8 +1508,8 @@ function absoluteApiUrl(p: string): string {
   return b ? b.replace(/\/$/, '') + p : p
 }
 
-function play(filePath: string) {
-  const u = playUrl(filePath)
+function play(filePath: string, hls = false) {
+  const u = playUrl(filePath, hls)
   const g = activeGroup.value
   /*
    * 交给播放页：片库地址是 http(s)，但**不能**让它被包成 /api/proxy/stream
@@ -1528,7 +1528,7 @@ function play(filePath: string) {
     query.name = showTitle
     const cur = g.files.find((x) => x.path === filePath)
     if (cur) query.ep = libraryEpisodeLabel(cur)
-    query.list = JSON.stringify(g.files.map((x) => ({ name: libraryEpisodeLabel(x), url: x.path })))
+    query.list = JSON.stringify(g.files.map((x) => ({ name: libraryEpisodeLabel(x), url: x.path, ...(x.hls ? { hls: true } : {}) })))
     /*
      * 片库也要进历史/续播（2026-11-23）：
      *   · vod = `库id|剧目录`，作为这部片稳定的历史键（file 只是单集坐标）

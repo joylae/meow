@@ -51,7 +51,7 @@ describe('片库播放：先直连，失败才转码', () => {
     expect(i).toBeGreaterThan(-1)
     const body = code.slice(i, i + 400)
     // 直接播，不再先走 waitLibraryTranscode
-    expect(body).toContain('play(f.path)')
+    expect(body).toContain('play(f.path, !!f.hls)')
     expect(body).not.toContain('waitLibraryTranscode')
     expect(body).not.toContain('needsTranscode')
   })

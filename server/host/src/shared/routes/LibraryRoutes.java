@@ -13,11 +13,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Base64;
 import java.util.Map;
 
@@ -767,6 +769,27 @@ public final class LibraryRoutes {
                 core.LogBuffer.warn("library", "pan stream link failed: " + raw);
                 Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":"
                         + JSONObject.quote(raw.isEmpty() ? core.Library.explain(e) : raw) + "}");
+                return;
+            }
+            /*
+             * 网盘返回 HLS 清单（目前是阿里网页 token 的 quick_video）：
+             * 不在这里直接 pipe，否则清单里的相对分片地址会落到 /api/library/stream 自己；
+             * 交给 /api/proxy/stream（它已具备 m3u8 改写、逐跳重定向、Referer/UA 注入）。
+             * 前端由 browse 的 hls 标记在流地址后加 type=m3u8，播放器才会走 hls.js。
+             */
+            String linkLower = link.url == null ? "" : link.url.toLowerCase(Locale.ROOT);
+            if (linkLower.contains(".m3u8")) {
+                String ref = link.headers.getOrDefault("Referer", "");
+                String ua = link.headers.getOrDefault("User-Agent", "");
+                String prefix = ex.getRequestHeaders().getFirst("X-Forwarded-Prefix");
+                if (prefix == null) prefix = "";
+                while (prefix.endsWith("/")) prefix = prefix.substring(0, prefix.length() - 1);
+                if (!prefix.isEmpty() && !prefix.startsWith("/")) prefix = "/" + prefix;
+                String loc = prefix + "/api/proxy/stream?url=" + urlEnc(link.url)
+                        + "&referer=" + urlEnc(ref) + "&ua=" + urlEnc(ua) + "&type=m3u8";
+                ex.getResponseHeaders().set("Location", loc);
+                ex.sendResponseHeaders(302, -1);
+                ex.close();
                 return;
             }
             okhttp3.Request.Builder rb;

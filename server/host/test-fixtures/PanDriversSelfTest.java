@@ -259,9 +259,12 @@ public final class PanDriversSelfTest {
             return;
         }
         if (rest.equals("/api/loginStatus")) {
-            sendJson(ex, 200, "{\"login_info\":{\"bdstoken\":\"bdt\"}}");
+            sendJson(ex, 200, "{\"login_info\":{\"bdstoken\":\"bdt\",\"uk\":123,\"vip_type\":0}}");
         } else if (rest.equals("/api/gettemplatevariable")) {
-            sendJson(ex, 200, "{\"result\":{\"bdstoken\":\"bdt\"}}");
+            sendJson(ex, 200, "{\"errno\":0,\"result\":{\"bdstoken\":\"bdt\","
+                    + "\"sign1\":\"abc\",\"sign2\":\"function s(){}\",\"sign3\":\"key\",\"timestamp\":\"1700000000\"}}");
+        } else if (rest.equals("/api/download")) {
+            sendJson(ex, 200, "{\"errno\":0,\"dlink\":[{\"fs_id\":\"12\",\"dlink\":\"http://cdn/baidu-video.mp4\"}]}");
         } else if (rest.equals("/api/list")) {
             JSONObject folder = new JSONObject().put("fs_id", 11).put("server_filename", "FolderA")
                     .put("isdir", 1).put("server_mtime", 1700000000L);
@@ -457,8 +460,8 @@ public final class PanDriversSelfTest {
                             .put("resType", 1).put("fileSize", 1234).put("utime", 1700000000L));
             JSONObject data = new JSONObject().put("list", list).put("total", 2);
             sendJson(ex, 200, new JSONObject().put("code", 0).put("msg", "success").put("data", data).toString());
-        } else if (rest.equals("/nd.bizuserres.s/v1/get_res_download_url")) {
-            sendJson(ex, 200, "{\"code\":0,\"data\":{\"signedUrl\":\"http://cdn/guangya-video.mp4\"}}");
+        } else if (rest.equals("/userres/v1/get_res_download_url")) {
+            sendJson(ex, 200, "{\"code\":0,\"data\":{\"signedURL\":\"http://cdn/guangya-video.mp4\"}}");
         } else {
             sendJson(ex, 404, "{\"code\":404,\"msg\":\"unknown\"}");
         }

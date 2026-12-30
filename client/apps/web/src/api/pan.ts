@@ -11,8 +11,8 @@ import { apiBase } from './index'
  * 按 jar 原有方式提供 Cookie / Token / 账号密码入口。
  */
 
-/** 本端支持的登录方式：qr=扫码，cookie=粘贴 Cookie，token=粘贴 Token，password=账号密码。 */
-export type PanKind = 'qr' | 'cookie' | 'token' | 'password' | 'unsupported'
+/** 本端支持的登录方式：qr=扫码，cookie=粘贴 Cookie，token=粘贴 Token，password=账号密码，sms=短信验证码。 */
+export type PanKind = 'qr' | 'cookie' | 'token' | 'password' | 'sms' | 'unsupported'
 
 export interface PanSiteStatus {
   id: string
@@ -149,16 +149,44 @@ export function cancelPanPaste(site: string, token: string): Promise<{ ok: boole
   })
 }
 
-/** 账号密码登录（123 云盘）：服务端直连 login.123pan.com 换 Token。 */
+/** 账号密码登录（123 / 天翼 / 移动 139 / 迅雷）：服务端按 OpenList 同款协议换登录态。 */
 export function loginPanPassword(
   site: string,
   passport: string,
   password: string,
-): Promise<{ ok: boolean }> {
+  smsCode = '',
+): Promise<{ ok: boolean; needSms?: boolean; msg?: string }> {
   return req('/api/pan/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site, passport, password }),
+    body: JSON.stringify({ site, passport, password, smsCode }),
+  })
+}
+
+/** 光鸭短信登录：发送验证码（需要 client_id，与 OpenList 一致）。 */
+export function sendPanSms(
+  site: string,
+  phone: string,
+  clientId: string,
+): Promise<{ ok: boolean; msg?: string }> {
+  return req('/api/pan/sms/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site, phone, clientId }),
+  })
+}
+
+/** 光鸭短信登录：校验验证码并写入登录态。 */
+export function verifyPanSms(
+  site: string,
+  phone: string,
+  clientId: string,
+  code: string,
+): Promise<{ ok: boolean; msg?: string }> {
+  return req('/api/pan/sms/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site, phone, clientId, code }),
   })
 }
 

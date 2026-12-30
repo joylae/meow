@@ -16,6 +16,8 @@ export interface LibraryEntry {
   size?: number
   type?: string
   mtime?: string
+  /** 该文件经片库流返回的是 HLS 清单（如阿里网页 token 的 quick_video），播放器要走 hls.js */
+  hls?: boolean
 }
 
 export interface LibraryInfo {
@@ -179,8 +181,9 @@ export async function browseLibrary(
  * {@code isSafeMediaUrl} 校验，而片库流是独立端点（只认配置里的库 + 相对路径）。
  * 用错端点会得到 403 `url not allowed`。
  */
-export function libraryStream(lib: string, path: string): string {
+export function libraryStream(lib: string, path: string, hls = false): string {
   const q = new URLSearchParams({ lib, path })
+  if (hls) q.set('type', 'm3u8')
   return `${apiBase()}/api/library/stream?${q}`
 }
 
@@ -583,7 +586,7 @@ export interface TitleGroup {
    * 才换成上层目录名 —— 见 `groupByTitle` 里对 part 组的处理。
    */
   scrapeTitle?: string
-  files: Array<{ path: string; name: string; size: number; episode: number; part: number }>
+  files: Array<{ path: string; name: string; size: number; episode: number; part: number; hls?: boolean }>
 }
 
 /** 刮削用的片名：结构性名字（`第N部`）在 groupByTitle 里已经换成目录名 */
@@ -696,6 +699,7 @@ export function groupByTitle(files: LibraryEntry[], folderName = '', parentName 
       size: f.size || 0,
       episode: p.episode,
       part: p.part,
+      ...(f.hls ? { hls: true } : {}),
     })
   }
   for (const g of map.values()) {
