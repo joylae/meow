@@ -37,7 +37,8 @@ import dalvik.system.DexClassLoader;
  *
  * ## 安全边界
  *
- * 只加载用户显式配置的 jar 地址，不做自动发现；md5 校验通过才落盘；
+ * 只加载用户显式配置的 jar 地址，不做自动发现；md5 不匹配默认仍挂载 + WARN
+ * （与 JVM 侧 core.Jars 一致，policy.jarStrictMd5=true 才拒绝）；
  * 加载失败要有可读原因（哪一步、什么异常），不能静默变成"这个源没内容"。
  */
 public final class LocalSpiderHost {
@@ -196,14 +197,19 @@ public final class LocalSpiderHost {
             }
             if (!md5.isEmpty()) {
                 String got = md5Of(jar);
-                if (!got.equalsIgnoreCase(md5)) {
-                    // 不一致就删掉，避免下次又用坏包
+                if (!got.equalsIgnoreCase(md5)
+                        && (core.Jars.strictMd5() || !looksLikeJarOrDex(jar))) {
+                    // 严格模式或不是合法 jar/dex：删掉，避免下次又用坏包
                     // （Fongmi 是重下，我们删了下次自然重下，效果一致但不死循环）
                     //noinspection ResultOfMethodCallIgnored
                     jar.delete();
                     FAILED_AT.put(jarUrl, android.os.SystemClock.elapsedRealtime());
                     lastError = "源包校验失败：期望 " + md5 + "，实际 " + got;
                     return false;
+                }
+                if (!got.equalsIgnoreCase(md5)) {
+                    Log.w(TAG, "源包 md5 不匹配但仍挂载：" + jarUrl
+                            + "（期望 " + md5 + "，实际 " + got + "）");
                 }
             }
             File opt = new File(ctx.getCodeCacheDir(), "spider-opt");
@@ -672,6 +678,13 @@ public final class LocalSpiderHost {
                     downloadReason = "";
                     return true;
                 }
+                // 与 JVM core.Jars 一致：配置作者换了 jar 却忘改 ;md5; 在 TVBox
+                // 生态很常见，默认宽松挂载 + WARN；policy.jarStrictMd5=true 才拒绝。
+                if (!core.Jars.strictMd5() && looksLikeJarOrDex(dest)) {
+                    Log.w(TAG, "jar md5 不匹配但仍挂载：" + cand);
+                    downloadReason = "";
+                    return true;
+                }
                 Log.w(TAG, "jar 校验失败，换下一个候选：" + cand);
                 downloadReason = "md5 校验失败";
             }
@@ -679,6 +692,18 @@ public final class LocalSpiderHost {
             dest.delete();
         }
         return false;
+    }
+
+    /** 宽松 md5 兜底只接受真正的 zip jar 或裸 dex，HTML/图片/错误页仍拒绝。 */
+    private static boolean looksLikeJarOrDex(File f) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] h = new byte[4];
+            int n = in.read(h);
+            if (n >= 2 && h[0] == 'P' && h[1] == 'K') return true;
+            return n == 4 && h[0] == 'd' && h[1] == 'e' && h[2] == 'x' && h[3] == '\n';
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static boolean downloadOne(String url, File dest) {
