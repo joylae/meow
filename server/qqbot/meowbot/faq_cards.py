@@ -17,8 +17,20 @@ def _cards_path() -> Path:
     override = os.environ.get("MEOW_FAQ_CARDS", "").strip()
     if override:
         return Path(override)
-    # server/qqbot/meowbot/faq_cards.py -> repo root is parents[3]
-    return Path(__file__).resolve().parents[3] / "client" / "apps" / "web" / "src" / "help" / "faqCards.json"
+    here = Path(__file__).resolve()
+    # 仓库布局：server/qqbot/meowbot/faq_cards.py → 根目录在 parents[3]；
+    # 容器布局：/app/meowbot/faq_cards.py → 根目录是 parents[1]（/app）。
+    # 直接用 parents[3] 在容器里会 IndexError，导致共享 FAQ 静默为空。
+    candidates: list[Path] = []
+    if len(here.parents) > 3:
+        candidates.append(here.parents[3] / "client/apps/web/src/help/faqCards.json")
+    if len(here.parents) > 1:
+        candidates.append(here.parents[1] / "client/apps/web/src/help/faqCards.json")
+    candidates.append(Path("/app/client/apps/web/src/help/faqCards.json"))
+    for path in candidates:
+        if path.exists():
+            return path
+    return candidates[0]
 
 
 _CACHE: list[dict[str, Any]] | None = None

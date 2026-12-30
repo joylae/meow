@@ -397,12 +397,17 @@ src/ai/
 | 环境 | 出站路径 |
 |---|---|
 | PC | 未配壳通道时走 relay；`llm_chat` Tauri command **未实现** |
-| TV | 同上走 relay；`TvBridge` llm 方法**未实现** |
+| TV | 同上走 relay（TV 本机执行时由端内本机网关的 ApiServer 转发）；`TvBridge` llm 方法**未实现** |
 | 纯 Web | `/api/llm/relay`（`policy.json` 的 `llmRelay.enabled` **默认 false**，只转发不存 key、不参与编排）或本地 Ollama（`OLLAMA_ORIGINS` 放行跨域） |
 
 relay 转发到**用户自己填的 baseUrl**；服务端校验很薄——只拒非 http(s) 与云元数据
 地址（169.254.169.254），回环显式放行（Ollama 是明确场景）。它不是面向外部的开放
 代理：端点受 policy 开关控制，且默认关闭。
+
+`LlmRelay` 会原样透传上游状态码，因此响应带 `X-Meow-Relay: 1` 头并由 CORS expose；
+客户端据此区分"旧后端没有 `/api/llm/relay`"和"上游模型接口返回 404"（后端未知路由
+的 404 是 `{"code":-1,"msg":"not found"}`）。回环地址的语义属于**转发端**：Android
+本机执行时 `127.0.0.1` 是手机/电视自身，接 PC/Docker 后端时才是后端主机。
 
 relay 只做转发：响应原样回传上游 JSON，前端自己解 `choices[0]`。PC/TV 现状都是
 "模型调用走 relay"——想摆脱这层依赖需要补壳侧命令，属未落地项。

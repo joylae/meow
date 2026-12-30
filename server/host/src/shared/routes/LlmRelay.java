@@ -59,6 +59,10 @@ public final class LlmRelay {
      * 响应原样回传上游的 JSON（前端自己解 choices[0].message.content）。
      */
     public static void handle(HttpExchange ex, JSONObject policy) {
+        // 标记请求确实到达了中继端点。上游错误会按原状态码透传（尤其是 404），
+        // 客户端不能再凭 404 判断"后端没有 /api/llm/relay"——有了这个头才能
+        // 区分"旧后端缺路由"和"上游模型接口返回 404"。
+        ex.getResponseHeaders().set("X-Meow-Relay", "1");
         try {
             if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
                 Api.sendJson(ex, 405, "{\"ok\":false,\"error\":\"use POST\"}");

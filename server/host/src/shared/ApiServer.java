@@ -1939,7 +1939,7 @@ public class ApiServer {
         h.add("Access-Control-Expose-Headers",
                 "Content-Length,Content-Range,Accept-Ranges,"
                         + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty,"
-                        + "X-Danmaku-Empty-Kind,X-Danmaku-Reason,X-Danmaku-Params");
+                        + "X-Danmaku-Empty-Kind,X-Danmaku-Reason,X-Danmaku-Params,X-Meow-Relay");
 
         String method = ex.getRequestMethod();
         String path = ex.getRequestURI().getPath();
