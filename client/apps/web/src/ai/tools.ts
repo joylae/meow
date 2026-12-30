@@ -14,6 +14,7 @@ import { apiBase, fetchSearchAllWait, fetchSites } from '@/api'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
 import {
+  dropServerEchoes,
   fetchServerLogs,
   readClientLogs,
   readEvents,
@@ -1111,6 +1112,8 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
         const stats = r.data.stats || ({} as typeof r.data.stats)
         dropped = Number(stats.dropped || 0)
         file = String(stats.file || '')
+        // 本地事件上报到 `_clientlog` 后服务端环有同文回显：默认合并视图只留本地一条
+        backend = dropServerEchoes(backend, clientEntries)
       }
       const all = [...backend, ...clientEntries].sort((a, b) => (a.at || 0) - (b.at || 0))
       if (!all.length) {

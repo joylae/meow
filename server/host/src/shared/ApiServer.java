@@ -3903,16 +3903,24 @@ public class ApiServer {
                 return t;
             });
 
+    /**
+     * 兼容旧调用方的布尔入口（true 仅表示本次预热成功拿到实例）。
+     */
     public static boolean warmInstance(String site) {
-        /*
-         * 不检查 SITES.containsKey：前置预热的目标就是"把类加载提前"，
-         * 而 LocalSites（端上站点表）与 SITES（API 站点表）来自两份数据，
-         * 名字未必严格一致。检查会导致"看着跑了、其实全被跳过"，
-         * 而这正是预热失效时最难发现的一种表现（不报错、只是没效果）。
-         */
-        if (site == null || site.isEmpty()) return false;
-        if (CACHE.containsKey(site)) return false;
-        if (isBuiltinSite(site)) return false;
+        return "ok".equals(warmInstanceStatus(site));
+    }
+
+    /**
+     * 预热结果状态：ok / skip / timeout / fail。
+     *
+     * <p>旧 boolean 无法区分「已缓存/内置站跳过」「3 秒超时」「真实 init 异常」，
+     * TV 预热汇总会把三者混成一个 fail（或全算 skip）。状态字符串让 TV 汇总能把
+     * timeout 与真实 fail 分开，同时保留原有 {@link #warmInstance(String)} 兼容。
+     */
+    public static String warmInstanceStatus(String site) {
+        if (site == null || site.isEmpty()) return "skip";
+        if (CACHE.containsKey(site)) return "skip";
+        if (isBuiltinSite(site)) return "skip";
         try {
             /*
              * ★ 预热也要有超时，否则一个慢源就把整轮预热卡死。
@@ -3926,14 +3934,14 @@ public class ApiServer {
              */
             java.util.concurrent.Future<Object> f = WARMUP_ONE.submit(() -> instance(site));
             try {
-                return f.get(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) != null;
+                return f.get(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) != null ? "ok" : "skip";
             } catch (java.util.concurrent.TimeoutException te) {
                 // 不 cancel：让它继续在预热线程里跑完，下一次预热/搜索直接命中
                 try {
                     core.LogBuffer.info("warmup", site + " 预热超时（保留懒加载）");
                 } catch (Throwable ignored) {
                 }
-                return false;
+                return "timeout";
             } catch (Throwable t) {
                 /*
                  * 预热期就把"跑不起来的源"记进健康表：
@@ -3951,10 +3959,14 @@ public class ApiServer {
                     core.LogBuffer.warn("warmup", site + " 预热未就绪：" + why);
                 } catch (Throwable ignored) {
                 }
-                return false;
+                return "fail";
             }
         } catch (Throwable t) {
-            return false;
+            try {
+                core.LogBuffer.warn("warmup", site + " 预热提交失败：" + t.getClass().getSimpleName());
+            } catch (Throwable ignored) {
+            }
+            return "fail";
         }
     }
 

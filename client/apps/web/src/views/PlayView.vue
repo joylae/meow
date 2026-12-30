@@ -3502,13 +3502,15 @@ function finalizePlayFailure(
   lastPlayKind.value = withTrace.kind
   playError.value = withTrace.userMessage
   hopError.value = opts.hop || ''
-  // 最终失败只记一条本地事件 + 一条后端日志；HLS 非致命错误不会走到这里
-  const summary = `[${withTrace.code}] ${withTrace.userMessage}`
+  // 最终失败只记一条本地事件 + 一条后端日志；两边文本/级别必须一致，
+  // 合并视图按同文回显去重，避免同一故障显示成 error + warn 两条。
+  const summary = (`[${withTrace.code}] ${withTrace.userMessage}`
     + (withTrace.httpStatus ? ` (HTTP ${withTrace.httpStatus})` : '')
     + (withTrace.line ? ` · 线路=${withTrace.line}` : '')
     + (withTrace.traceId ? ` · trace=${withTrace.traceId.slice(0, 8)}` : '')
+    + ` · stage=${withTrace.stage} · source=${withTrace.source}`).slice(0, 600)
   logEvent('error', 'play', summary)
-  reportClientLog('warn', `${summary} · stage=${withTrace.stage} · source=${withTrace.source}`.slice(0, 600), 'play')
+  reportClientLog('error', summary, 'play')
   return withTrace
 }
 
@@ -5935,9 +5937,9 @@ onMounted(() => {
       })
       failure.value = f
       nativeExitHint.value = f.userMessage
-      const summary = `[${f.code}] ${f.userMessage} · 端内播放器`
+      const summary = (`[${f.code}] ${f.userMessage} · 端内播放器 · stage=native · source=native`).slice(0, 600)
       logEvent('error', 'play', summary)
-      reportClientLog('warn', summary, 'play')
+      reportClientLog('error', summary, 'play')
     } else {
       nativeExitHint.value = ''
     }
@@ -6142,9 +6144,9 @@ const onEmbedClosed = (ev?: Event) => {
       detail: `native embed errorCode=${detail.errorCode}${detail.errorMessage ? ` | ${detail.errorMessage}` : ''}`,
     })
     failure.value = f
-    const summary = `[${f.code}] ${f.userMessage}`
+    const summary = (`[${f.code}] ${f.userMessage} · stage=native · source=native`).slice(0, 600)
     logEvent('error', 'play', summary)
-    reportClientLog('warn', summary, 'play')
+    reportClientLog('error', summary, 'play')
     showSilentHint(f.userMessage, false, false)
   } else {
     showSilentHint('已回到网页播放', false)

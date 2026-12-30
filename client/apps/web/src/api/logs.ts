@@ -40,6 +40,33 @@ export function classifyNetLogLevel(n: {
   return 'warn'
 }
 
+/**
+ * 合并展示时去掉「客户端本地事件」在上报后端后的同文回显。
+ *
+ * 客户端为了离线和持久化会先写本地事件，同时 POST `/api/_clientlog` 让远端
+ * `/api/logs` 也能看到；两路合并时会出现同 tag/同级别/同正文的两条。
+ * 只在时间接近（默认 5 秒）且文本完全一致时去掉服务端那一份，
+ * 真正的两条独立日志（文案/时间不同）不会被误删。
+ */
+export function dropServerEchoes<
+  S extends { at: number; level: string; tag: string; text: string },
+  C extends { at: number; level: string; tag: string; text: string },
+>(server: S[], client: C[], windowMs = 5000): S[] {
+  if (!client.length) return server
+  const buckets = new Map<string, number[]>()
+  for (const c of client) {
+    const key = `${c.tag}\n${c.level}\n${c.text}`
+    const list = buckets.get(key)
+    if (list) list.push(c.at)
+    else buckets.set(key, [c.at])
+  }
+  return server.filter((s) => {
+    const times = buckets.get(`${s.tag}\n${s.level}\n${s.text}`)
+    if (!times) return true
+    return !times.some((t) => Math.abs(t - s.at) <= windowMs)
+  })
+}
+
 function stableLogKey(tag: string, text: string, seen: Map<string, number>): string {
   const s = `${tag}\n${text}`
   let h = 2166136261

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { classifyNetLogLevel } from '../src/api/logs'
+import { classifyNetLogLevel, dropServerEchoes } from '../src/api/logs'
 import { filterLogs, type LogEntry } from '../src/ai/tools'
 
 /**
@@ -29,6 +29,31 @@ describe('classifyNetLogLevel', () => {
   it('预览层 prefetch 4xx 与壳信息 404 不刷 warn', () => {
     expect(classifyNetLogLevel({ ok: false, status: 403, url: '/api/proxy/prefetch?url=x' })).toBe('info')
     expect(classifyNetLogLevel({ ok: false, status: 404, url: '/api/_shell/info' })).toBe('info')
+  })
+})
+
+describe('dropServerEchoes', () => {
+  const item = (at: number, level: string, text: string, tag = 'play') => ({ at, level, tag, text })
+
+  it('同 tag/级别/正文且时间接近的服务端回显会去掉', () => {
+    const server = [item(10_000, 'error', '[PLAY_FAILED] 播放失败')]
+    const client = [item(9_000, 'error', '[PLAY_FAILED] 播放失败')]
+    expect(dropServerEchoes(server, client)).toHaveLength(0)
+  })
+
+  it('级别、正文、标签不同或时间相差超过窗口则保留', () => {
+    const server = [
+      item(10_000, 'warn', '[PLAY_FAILED] 播放失败'),
+      item(10_000, 'error', '另一条后端错误'),
+      item(80_000, 'error', '[PLAY_FAILED] 播放失败'),
+    ]
+    const client = [item(9_000, 'error', '[PLAY_FAILED] 播放失败')]
+    expect(dropServerEchoes(server, client)).toHaveLength(3)
+  })
+
+  it('没有客户端事件时不改动服务端日志', () => {
+    const server = [item(10_000, 'error', 'x')]
+    expect(dropServerEchoes(server, [])).toEqual(server)
   })
 })
 

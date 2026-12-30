@@ -1146,11 +1146,18 @@ public final class GatewayServer {
         if (ctx == null) return;
         Runnable body = () -> {
             long t0 = android.os.SystemClock.elapsedRealtime();
-            int ok = 0, skip = 0, fail = 0, guardLazy = 0;
+            int ok = 0, skip = 0, timeout = 0, fail = 0, guardLazy = 0;
             String firstErr = "";
             try {
                 Class<?> api = Class.forName("ApiServer");
-                java.lang.reflect.Method warm = api.getMethod("warmInstance", String.class);
+                // 新版后端能返回 ok/skip/timeout/fail；旧版只有 boolean，保留回退
+                java.lang.reflect.Method warmStatus = null;
+                try {
+                    warmStatus = api.getMethod("warmInstanceStatus", String.class);
+                } catch (Throwable ignored) {
+                }
+                java.lang.reflect.Method warm = warmStatus == null
+                        ? api.getMethod("warmInstance", String.class) : null;
                 java.lang.reflect.Method keys = api.getMethod("siteKeysForWarmup");
                 @SuppressWarnings("unchecked")
                 java.util.List<String> all = (java.util.List<String>) keys.invoke(null);
@@ -1181,7 +1188,7 @@ public final class GatewayServer {
                         guardLazy++;
                         try {
                             // 每站进度降为 debug：避免启动 40+ 条 info 冲掉真正的失败现场
-                            core.LogBuffer.debug("warmup", "[" + (ok + skip + fail + guardLazy) + "] "
+                            core.LogBuffer.debug("warmup", "[" + (ok + skip + timeout + fail + guardLazy) + "] "
                                     + key + " lazy-guard");
                         } catch (Throwable ignored) {
                         }
@@ -1192,8 +1199,15 @@ public final class GatewayServer {
                         // 不能用 LocalSites 的 key：createInstance 会按 key 去
                         // EXT 取 ext 传 init，key 不一致就预热出一个 ext 为空的实例，
                         // 之后搜索命中缓存、但它跑不起来 —— 比不预热更糟。
-                        Object r = warm.invoke(null, key);
-                        if (Boolean.TRUE.equals(r)) ok++;
+                        String status;
+                        if (warmStatus != null) {
+                            status = String.valueOf(warmStatus.invoke(null, key));
+                        } else {
+                            status = Boolean.TRUE.equals(warm.invoke(null, key)) ? "ok" : "skip";
+                        }
+                        if ("ok".equals(status)) ok++;
+                        else if ("timeout".equals(status)) timeout++;
+                        else if ("fail".equals(status)) fail++;
                         else skip++;
                         /*
                          * 每加载一个就记一条 debug 进度（MEOW_LOG_LEVEL=debug 才入环）：
@@ -1201,8 +1215,8 @@ public final class GatewayServer {
                          * 用 40+ 条 info 把真实失败挤出启动日志。
                          */
                         try {
-                            core.LogBuffer.debug("warmup", "[" + (ok + skip + guardLazy) + "] " + key
-                                    + (Boolean.TRUE.equals(r) ? " ok" : " skip"));
+                            core.LogBuffer.debug("warmup", "[" + (ok + skip + timeout + fail + guardLazy) + "] "
+                                    + key + " " + status);
                         } catch (Throwable ignored) {
                         }
                     } catch (Throwable t) {
@@ -1225,7 +1239,8 @@ public final class GatewayServer {
             } catch (Throwable t) {
                 firstErr = "warmup 整体失败: " + t;
             }
-            String msg = "ok=" + ok + " skip=" + skip + " fail=" + fail + " lazyGuard=" + guardLazy
+            String msg = "ok=" + ok + " skip=" + skip + " timeout=" + timeout + " fail=" + fail
+                    + " lazyGuard=" + guardLazy
                     + " in " + (android.os.SystemClock.elapsedRealtime() - t0) + "ms"
                     + (firstErr.isEmpty() ? "" : " (" + firstErr + ")");
             /*

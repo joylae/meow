@@ -15,6 +15,7 @@ import {
   clearClientLogs,
   clearHostLogs,
   clearServerLogs,
+  dropServerEchoes,
   fetchServerLogs,
   logEvent,
   readClientLogs,
@@ -234,8 +235,10 @@ const counts = computed(() => {
  */
 function merge(serverItems: LogItem[]): LogItem[] {
   const client = [...readClientLogs(), ...readEvents()]
+  // 本地事件已同时上报 `_clientlog`：同文同级的服务端回显只留本地这条
+  const server = dropServerEchoes(serverItems, client)
   const byKey = new Map<string, LogItem>()
-  for (const it of [...serverItems, ...client]) {
+  for (const it of [...server, ...client]) {
     const prev = byKey.get(it.key)
     if (!prev) {
       byKey.set(it.key, it)
