@@ -953,6 +953,50 @@ class AutoAnswerer:
         )
         log.info("自动答取消 group=%s reason=%s", group, reason)
 
+    def _promote_admin_candidate(
+        self, candidate: Candidate, data: dict, extra_attachments=(),
+    ) -> bool:
+        """同一位群友已排了普通候选，随后又 @管理员：升级成管理员接管候选。"""
+        with self._lock:
+            if self._pending.get(candidate.group) is not candidate:
+                return False
+            if extra_attachments:
+                candidate.attachments = (
+                    list(candidate.attachments) + list(extra_attachments)
+                )[:4]
+            candidate.admin = True
+            try:
+                delay = int(self.settings.value("auto_admin_delay", candidate.group))
+            except (TypeError, ValueError):
+                delay = 180
+            candidate.delay = max(0, delay)
+            candidate.created = time.time()
+            if not candidate.raw:
+                candidate.raw = dict(data or {})
+            self._persist_pending(candidate)
+        if candidate.task:
+            candidate.task.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            log.warning("管理员接管升级时没有事件循环，跳过 group=%s", candidate.group)
+            return False
+        candidate.task = loop.create_task(self._run(candidate))
+        self.decisions.record(
+            group=candidate.group,
+            user=candidate.user,
+            question=candidate.content,
+            action="candidate",
+            reason="admin_promoted",
+            delay=candidate.delay,
+            admin=True,
+        )
+        log.info(
+            "自动答候选升级为管理员接管 group=%s delay=%s",
+            candidate.group, candidate.delay,
+        )
+        return True
+
     # -- 候选判定 -----------------------------------------------------------
 
     def _group_enabled(self, group: str) -> bool:
@@ -990,12 +1034,50 @@ class AutoAnswerer:
         )
         if not author or author == "bot" or not mid:
             return
-        if not text and not has_image:
+
+        # @提及要先于“空文本”判定解析：纯 @管理员 在 _clean 后会变成空字符串，
+        # 如果先按空消息 return，管理员接管分支永远走不到。
+        members = mentioned_members(data)
+        privileged = self.settings.privileged_openids(group)
+        admin_mentioned = bool(members & privileged)
+        if admin_mentioned and not bool(self.settings.value("auto_admin_takeover", group)):
             return
+
+        if not text and not has_image:
+            if not admin_mentioned:
+                return
+            with self._lock:
+                pending = self._pending.get(group)
+            if pending is not None:
+                if pending.user == author:
+                    self._promote_admin_candidate(pending, data)
+                else:
+                    self.decisions.record(
+                        group=group, user=author, question="@管理员",
+                        action="filtered", reason="admin_other_pending",
+                    )
+                return
+            cached_images: list = []
+            find_images = getattr(self.images_store, "context_images", None)
+            if callable(find_images):
+                try:
+                    cached, ambiguous = find_images(group, current_author=author)
+                    if not ambiguous:
+                        cached_images = [item["attachment"] for item in cached]
+                except Exception:
+                    log.debug("读取管理员接管缓存图失败", exc_info=True)
+            if not cached_images:
+                self.decisions.record(
+                    group=group, user=author, question="@管理员",
+                    action="filtered", reason="admin_no_context",
+                )
+                return
+            attachments = list(cached_images)
+            has_image = True
+            text = "请看这张截图，帮我看看是什么问题，怎么处理？"
 
         # 上一轮 bot 追问后，同一群友的下一条非 @ 消息就是补充材料。
         # 短回复（TV / 飞牛 / 地址 / 截图）本身不是完整问句，不能送去语义门卫判“是不是问题”。
-        members = mentioned_members(data)
         pending_followup = None
         if not members:
             pending_followup = self._pending_followup(group, author)
@@ -1006,7 +1088,23 @@ class AutoAnswerer:
         followup_question = str((pending_followup or {}).get("question") or "").strip()
 
         if not text and has_image:
-            if not is_followup:
+            if admin_mentioned:
+                # 图片和 @管理员 在同一条消息里：不要只缓存图片，直接进入管理员接管。
+                with self._lock:
+                    pending = self._pending.get(group)
+                if pending is not None:
+                    if pending.user == author:
+                        self._promote_admin_candidate(
+                            pending, data, extra_attachments=attachments,
+                        )
+                    else:
+                        self.decisions.record(
+                            group=group, user=author, question="@管理员",
+                            action="filtered", reason="admin_other_pending",
+                        )
+                    return
+                text = "请看这张截图，帮我看看是什么问题，怎么处理？"
+            elif not is_followup:
                 # 图片单独到达：如果同一用户已有等待中的候选（先文字后补图），挂到候选上；
                 # 否则字节已由 MeowClient 写入群级 ImageStore，等用户补文字或下一条 @ 提问。
                 with self._lock:
@@ -1023,7 +1121,8 @@ class AutoAnswerer:
                     reason="image_cached",
                 )
                 return
-            text = "见附图"
+            else:
+                text = "见附图"
 
         if (
             not is_followup
@@ -1032,13 +1131,8 @@ class AutoAnswerer:
         ):
             return  # 管理员/群主自己在说话，别插嘴（测试时可关）
 
-        privileged = self.settings.privileged_openids(group)
-        admin_mentioned = bool(members & privileged)
         if members and not admin_mentioned:
             return  # @ 了普通群友，是在跟人说话
-
-        if admin_mentioned and not bool(self.settings.value("auto_admin_takeover", group)):
-            return
 
         from .payload import reference
 
@@ -1100,7 +1194,7 @@ class AutoAnswerer:
             )
             return
 
-        if not is_followup:
+        if not is_followup and not attachments:
             norm = _norm(text)
             if self.decisions.has_recent(group, norm, time.time() - 86400):
                 return

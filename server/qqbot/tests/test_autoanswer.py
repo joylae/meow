@@ -331,6 +331,95 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,BBB"])
 
+    async def test_image_then_pure_admin_mention_takes_over(self):
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"attachment": {
+                    "content_type": "image/png", "url": "https://x/a.png",
+                    "local_path": "", "filename": "a.png", "size": 1,
+                }}], False)
+
+        engine = FakeEngine()
+        auto = self.make(engine=engine, images_store=FakeImages())
+        image = msg("m1", "")
+        image["attachments"] = [{"content_type": "image/png", "url": "https://x/a.png"}]
+        auto.consider("g1", image)
+        auto.consider(
+            "g1",
+            msg(
+                "m2",
+                "<@admin1>",
+                mentions=[{"member_openid": "admin1", "is_you": False}],
+            ),
+        )
+        with mock.patch(
+            "meowbot.autoanswer.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,AAA"],
+        ):
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,AAA"])
+        sent = [x for x in self.decisions.recent(10) if x["action"] == "sent"]
+        self.assertEqual(sent[0]["admin"], 1)
+        self.assertIn("截图", sent[0]["question"])
+
+    async def test_pure_admin_mention_same_message_with_image_takes_over(self):
+        engine = FakeEngine()
+        auto = self.make(engine=engine)
+        image = msg(
+            "m1",
+            "<@admin1>",
+            mentions=[{"member_openid": "admin1", "is_you": False}],
+        )
+        image["attachments"] = [{"content_type": "image/png", "url": "https://x/a.png"}]
+        auto.consider("g1", image)
+        with mock.patch(
+            "meowbot.autoanswer.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,CCC"],
+        ):
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,CCC"])
+        sent = [x for x in self.decisions.recent(10) if x["action"] == "sent"]
+        self.assertEqual(sent[0]["admin"], 1)
+
+    async def test_pure_admin_mention_without_context_is_filtered(self):
+        auto = self.make()
+        auto.consider(
+            "g1",
+            msg(
+                "m1",
+                "<@admin1>",
+                mentions=[{"member_openid": "admin1", "is_you": False}],
+            ),
+        )
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.sent, [])
+        filtered = [x for x in self.decisions.recent(10) if x["action"] == "filtered"]
+        self.assertTrue(any(x["reason"] == "admin_no_context" for x in filtered))
+
+    async def test_pure_admin_mention_promotes_pending_candidate(self):
+        engine = FakeEngine()
+        auto = self.make(engine=engine)
+        auto.settings.set("auto_delay", 5, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.consider(
+            "g1",
+            msg(
+                "m2",
+                "<@admin1>",
+                mentions=[{"member_openid": "admin1", "is_you": False}],
+            ),
+        )
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("导入源包失败怎么办", engine.calls[-1]["question"])
+        promoted = [
+            x for x in self.decisions.recent(10) if x["reason"] == "admin_promoted"
+        ]
+        self.assertEqual(len(promoted), 1)
+        self.assertEqual(promoted[0]["admin"], 1)
+
     async def test_unrelated_long_message_does_not_cancel(self):
         auto = self.make()
         auto.settings.set("auto_delay", 0.2, "g1")
