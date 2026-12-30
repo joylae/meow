@@ -4162,7 +4162,7 @@ async function loadDepotCache() {
     const r = await getCachedDepot()
     if (!r.cached) return
     depotIndex.value = r.index || ''
-    depotActive.value = r.active || ''
+    depotActive.value = r.detached ? '' : r.active || ''
     depotProbedAt.value = r.probedAt || 0
     depotStale.value = r.stale === true
     depotRuntimeChanged.value = r.runtimeChanged === true
@@ -4835,6 +4835,9 @@ async function doPreviewImport(urlOverride?: string) {
           : { name: x.name || x.url || '', url: x.url || '' }
       })
       depotIndex.value = r.url || url
+      // 先清旧「当前仓」：旧 active 可能属于上一份索引/早已切走，探测回来前
+      // 拿它标当前会藏掉按钮；探测失败时也宁可全可切，不让用户卡住。
+      depotActive.value = ''
       depotDetached.value = false
       cfgMsgOk.value = true
       // 多仓的提示走 depotMsg（列表那一行），不再用导入结果区的 cfgMsg；
@@ -10534,7 +10537,11 @@ onBeforeUnmount(() => {
               }}
             </span>
           </template>
-          <template v-else>这个源没带程序包（继续用现在的）</template>
+          <template v-else>
+            这个源没带程序包（{{
+              importMode === 'replace' ? '切换时会清掉当前包' : '继续用现在的'
+            }}）
+          </template>
           <template v-if="previewRuntimeSummary.length">
             ；其中 <span class="text-ink-2">{{ previewRuntimeSummary.join('、') }}</span>
             <template v-if="previewRuntimeHasGap">，需要先装对应的「Python / Node 运行时」组件</template>
