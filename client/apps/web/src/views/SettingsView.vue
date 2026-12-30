@@ -10222,7 +10222,7 @@ onBeforeUnmount(() => {
           裸点会被读成"有更新"，胶囊自带文字并直达「上一次配置」页）。
         -->
         <button
-          class="set-btn set-btn--ghost shrink-0"
+          class="set-btn shrink-0"
           :title="cfgBackup.exists ? '源配置历史：用过的配置地址 / 多仓切回 / 撤回上一次导入' : '源配置历史：用过的配置地址 / 多仓切回'"
           :aria-label="cfgBackup.exists ? '源配置历史（有可撤回的上一次配置）' : '源配置历史'"
           :disabled="historyBusy"
@@ -10249,7 +10249,7 @@ onBeforeUnmount(() => {
           type="button"
           tabindex="0"
           data-local-pack-btn
-          class="set-btn set-btn--ghost shrink-0"
+          class="set-btn shrink-0"
           :disabled="localPackBusy || cfgBusy"
           @click="pickLocalPack"
         >
@@ -10272,7 +10272,7 @@ onBeforeUnmount(() => {
         <button
           v-if="cfgBackup.exists"
           :class="backupFresh ? 'undo-pop' : ''"
-          class="set-btn set-btn--ghost shrink-0 text-ink-3"
+          class="set-btn shrink-0"
           title="上一次配置已备份：点这里查看 / 撤回"
           aria-label="上一次导入可撤回，点此查看"
           @click="openSourcePanel('backup')"
