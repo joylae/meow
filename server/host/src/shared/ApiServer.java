@@ -3110,6 +3110,21 @@ public class ApiServer {
                 return;
             }
             Throwable root = unwrap(t);
+            /*
+             * 客户端正常退出/切集时先断开连接，代理正在写的响应会抛本地 socket 中止
+             * （Windows: 你的主机中的软件中止了一个已建立的连接；POSIX: Broken pipe）。
+             * 这不是源站故障，不能写 stderr：PC 壳会把带 failed/Exception 的插件
+             * stderr 归成 WARN，正常退出就刷一屏假警告（2026-12-29 用户反馈）。
+             * 只认代理路径 + 明确的本地写断错误，上游连接失败/超时仍走下面的 error。
+             */
+            if (("/proxy".equals(path) || "/api/proxy/stream".equals(path)) && isClientAbort(t)) {
+                long now = System.currentTimeMillis();
+                if (now - CLIENT_ABORT_LOGGED_AT > 5000) {
+                    CLIENT_ABORT_LOGGED_AT = now;
+                    core.LogBuffer.info("proxy", "客户端已断开连接（" + path + "）");
+                }
+                return;
+            }
             // 消息只取第一行：VerifyError 的 getMessage 带整段 "Exception Details:
             // Location…"（实测 620B/条），直接拼会把一条错误撑成半屏
             core.LogBuffer.error("api", path + " → " + root.getClass().getSimpleName()
@@ -9635,6 +9650,73 @@ public class ApiServer {
             c = c.getCause();
         }
         return c;
+    }
+
+    /**
+     * 客户端主动断开连接导致的写回失败（区别于上游源站 IOException）。
+     *
+     * <p>只有代理写回客户端的 socket/output 调用才包成这个类型；上游 read 仍是普通
+     * IOException，外层照常记 error。否则“Connection reset by peer”在两边都长得一样，
+     * 按文案匹配会误吞源站断流。
+     */
+    private static final class ClientAbortException extends IOException {
+        ClientAbortException(Throwable cause) {
+            super(cause == null ? null : cause.getMessage(), cause);
+        }
+    }
+
+    private static void clientSendHeaders(HttpExchange ex, int code, long len) throws IOException {
+        try {
+            ex.sendResponseHeaders(code, len);
+        } catch (java.io.IOException e) {
+            throw new ClientAbortException(e);
+        }
+    }
+
+    private static void clientWrite(OutputStream os, byte[] b, int off, int len) throws IOException {
+        try {
+            os.write(b, off, len);
+        } catch (java.io.IOException e) {
+            throw new ClientAbortException(e);
+        }
+    }
+
+    private static void clientClose(java.io.Closeable c) throws IOException {
+        if (c == null) return;
+        try {
+            c.close();
+        } catch (java.io.IOException e) {
+            throw new ClientAbortException(e);
+        }
+    }
+
+    /**
+     * 是否为客户端主动断开导致的本机写失败。
+     *
+     * <p>优先认 {@link ClientAbortException}（代理写回处精确包的类型）；再兜底
+     * 明确的本地 socket 写断文案，服务平台层包装。不能把裸的
+     * Connection reset / timeout 当成客户端断开——上游源站断流也会抛同样的
+     * IOException，必须继续进 error 日志。
+     */
+    private static boolean isClientAbort(Throwable t) {
+        Throwable c = t;
+        for (int depth = 0; c != null && depth < 8; depth++) {
+            if (c instanceof ClientAbortException) return true;
+            if (c instanceof java.io.IOException && c.getMessage() != null) {
+                String m = c.getMessage();
+                if (m.contains("你的主机中的软件中止了一个已建立的连接")
+                        || m.contains("An established connection was aborted by the software in your host machine")
+                        || m.contains("Software caused connection abort")
+                        || m.contains("Socket write error")
+                        || m.contains("Broken pipe")) {
+                    return true;
+                }
+            }
+            Throwable next = c.getCause();
+            if (next == c) break;
+            c = next;
+        }
+        return false;
     }
 
     /** 判断 spider 返回的 JSON 是否"列表为空"（{@code {"list":[]}} 之类）。 */
@@ -19139,6 +19221,8 @@ public class ApiServer {
             new java.util.concurrent.Semaphore(24, true);
     /** 503 日志节流：槽位打满时每 10 秒最多记一条，避免刷爆环形缓冲。 */
     private static volatile long STREAM_BUSY_LOGGED_AT = 0;
+    /** 客户端断开节流：正常退出/切集会同时断多条代理流，5 秒内最多留一条 info。 */
+    private static volatile long CLIENT_ABORT_LOGGED_AT = 0;
 
     // ---------------------------------------------------------------- 广告分片
 
@@ -19734,9 +19818,10 @@ public class ApiServer {
                 Headers preOut = ex.getResponseHeaders();
                 preOut.set("Content-Type", fragContentType(url));
                 preOut.set("Accept-Ranges", "bytes");
-                ex.sendResponseHeaders(200, pre.length);
-                ex.getResponseBody().write(pre);
-                ex.close();
+                clientSendHeaders(ex, 200, pre.length);
+                OutputStream preOs = ex.getResponseBody();
+                clientWrite(preOs, pre, 0, pre.length);
+                clientClose(preOs);
                 return;
             }
         }
@@ -19898,9 +19983,10 @@ public class ApiServer {
                 byte[] raw = bos.toByteArray();
                 out.set("Content-Type", ct == null ? "text/plain; charset=utf-8" : ct);
                 applyCors(ex);
-                ex.sendResponseHeaders(200, raw.length);
-                ex.getResponseBody().write(raw);
-                ex.close();
+                clientSendHeaders(ex, 200, raw.length);
+                OutputStream rawOs = ex.getResponseBody();
+                clientWrite(rawOs, raw, 0, raw.length);
+                clientClose(rawOs);
                 return;
             }
 
@@ -19958,9 +20044,10 @@ public class ApiServer {
             byte[] data = po.body.getBytes(StandardCharsets.UTF_8);
             out.set("Content-Type", "application/vnd.apple.mpegurl");
             applyCors(ex);
-            ex.sendResponseHeaders(200, data.length);
-            ex.getResponseBody().write(data);
-            ex.close();
+            clientSendHeaders(ex, 200, data.length);
+            OutputStream m3u8Os = ex.getResponseBody();
+            clientWrite(m3u8Os, data, 0, data.length);
+            clientClose(m3u8Os);
             return;
         }
 
@@ -20013,15 +20100,15 @@ public class ApiServer {
         String cl = c.getHeaderField("Content-Length");
         long len = cl == null ? -1 : Long.parseLong(cl);
         InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        ex.sendResponseHeaders(code, len > 0 ? len : 0);
+        clientSendHeaders(ex, code, len > 0 ? len : 0);
         OutputStream os = ex.getResponseBody();
         if (in != null) {
             byte[] buf = new byte[16384];
             int n;
-            while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+            while ((n = in.read(buf)) != -1) clientWrite(os, buf, 0, n);
             in.close();
         }
-        os.close();
+        clientClose(os);
         c.disconnect();
     }
 
@@ -21573,19 +21660,27 @@ public class ApiServer {
             byte[] outBytes = patched.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", ct);
             applyCors(ex);
-            ex.sendResponseHeaders(code, outBytes.length);
-            try (OutputStream os = ex.getResponseBody()) {
-                os.write(outBytes);
+            clientSendHeaders(ex, code, outBytes.length);
+            OutputStream dashOs = ex.getResponseBody();
+            try {
+                clientWrite(dashOs, outBytes, 0, outBytes.length);
+            } finally {
+                clientClose(dashOs);
             }
             return;
         }
         ex.getResponseHeaders().set("Content-Type", ct);
         applyCors(ex);
-        ex.sendResponseHeaders(code, 0);
-        try (InputStream in = (InputStream) r[2]; OutputStream os = ex.getResponseBody()) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+        clientSendHeaders(ex, code, 0);
+        try (InputStream in = (InputStream) r[2]) {
+            OutputStream os = ex.getResponseBody();
+            try {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) clientWrite(os, buf, 0, n);
+            } finally {
+                clientClose(os);
+            }
         }
     }
 

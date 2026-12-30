@@ -142,6 +142,22 @@ fn classify_plugin_line(line: &str) -> &'static str {
     if looks_debug {
         return "info";
     }
+    /*
+     * 客户端正常退出/切集会主动掐断代理流（后端写回遇到本地 socket 中止）。
+     * 这只是一种操作事件，不是源站故障；即使旧版后端仍把它打到 stderr，
+     * 也要按 info 记，不能再刷成 WARN（2026-12-29 用户反馈）。
+     * 限死代理路径 + 本地写断文案：上游超时/连接失败继续走 warn。
+     */
+    let proxy_client_abort = (t.starts_with("[api] /api/proxy/stream failed")
+        || t.starts_with("[api] /proxy failed"))
+        && (t.contains("你的主机中的软件中止了一个已建立的连接")
+            || t.contains("An established connection was aborted by the software in your host machine")
+            || t.contains("Software caused connection abort")
+            || t.contains("Socket write error")
+            || t.contains("Broken pipe"));
+    if proxy_client_abort {
+        return "info";
+    }
     let looks_warn = t.starts_with("WARN")
         || t.starts_with("WARNING")
         || t.starts_with("[WARN]")
@@ -363,6 +379,23 @@ Caused by: java.io.IOException: CreateProcess error=2, 系统找不到指定的�
         assert!(rows[0].contains("|error|"));
         assert!(rows[1].contains("|info|"));
         assert!(rows[2].contains("|warn|"));
+    }
+
+    #[test]
+    fn proxy_client_abort_is_info_but_real_proxy_failure_stays_warn() {
+        let text = "\
+[api] /api/proxy/stream failed: java.io.IOException: 你的主机中的软件中止了一个已建立的连接。
+[api] /proxy failed: java.io.IOException: Broken pipe
+[api] /api/proxy/stream failed: java.io.IOException: Connection timed out
+[api] /api/AppDrama2/play failed: java.io.IOException: 你的主机中的软件中止了一个已建立的连接。
+";
+        let rows = fold_plugin_stderr("apiserver", 123, text);
+        assert_eq!(rows.len(), 4, "{:?}", rows);
+        assert!(rows[0].contains("|info|plugin/apiserver|stderr: [api] /api/proxy/stream failed"), "{}", rows[0]);
+        assert!(rows[1].contains("|info|plugin/apiserver|stderr: [api] /proxy failed"), "{}", rows[1]);
+        assert!(rows[2].contains("|warn|plugin/apiserver|stderr: [api] /api/proxy/stream failed"), "{}", rows[2]);
+        // 普通站点接口的同文案仍保留 warn：降噪只限代理流路径，不能顺手吞其他异常。
+        assert!(rows[3].contains("|warn|plugin/apiserver|stderr: [api] /api/AppDrama2/play failed"), "{}", rows[3]);
     }
 
     #[test]
