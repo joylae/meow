@@ -95,7 +95,7 @@ export const LLM_PRESETS = [
     label: '本地 Ollama（免 Key）',
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:7b',
-    note: '零成本离线，无需 API Key；OLLAMA_ORIGINS 需放行跨域',
+    note: '零成本离线，无需 API Key；127.0.0.1 指模型转发端自身（安卓本机执行时是手机/电视；电脑上的 Ollama 请改成局域网地址）',
   },
 ] as const
 
@@ -455,9 +455,30 @@ async function callCandidate(
         signal: AbortSignal.timeout(budgetMs),
       })
       if (r.status === 404) {
+        // ★ 404 有两种来源：旧后端没有 /api/llm/relay，或上游模型接口返回 404
+        //   （LlmRelay 原样透传上游状态码）。先读响应体再判断，不能见到 404
+        //   就报"后端没有接口"——实测会把模型名写错的人引去升级后端。
+        let bodyJson: any = null
+        let bodyErr = ''
+        try {
+          bodyJson = await r.json()
+          bodyErr = errorTextFromBody(bodyJson)
+        } catch {
+          /* body 不是 JSON：按缺失路由兜底 */
+        }
+        const relayTagged = r.headers?.get?.('X-Meow-Relay') === '1'
+        const routeMissing =
+          !relayTagged
+          && (!bodyJson || (bodyJson?.code === -1 && bodyJson?.msg === 'not found'))
+        if (routeMissing) {
+          return {
+            ok: false, text: '', toolCalls: [],
+            error: '后端没有 /api/llm/relay（需要 0.9.18+ 或在 policy 里开启 llmRelay）',
+          }
+        }
         return {
           ok: false, text: '', toolCalls: [],
-          error: '后端没有 /api/llm/relay（需要 0.9.18+ 或在 policy 里开启 llmRelay）',
+          error: `模型接口返回 404${bodyErr ? `：${bodyErr}` : ''}；检查接口地址（一般以 /v1 结尾）和模型名`,
         }
       }
       if (!r.ok) {
@@ -468,7 +489,7 @@ async function callCandidate(
         let bodyErr = ''
         try {
           const j = await r.json()
-          bodyErr = String(j?.error || j?.msg || '')
+          bodyErr = errorTextFromBody(j)
         } catch {
           /* body 不是 JSON：按状态码兜底 */
         }
@@ -615,6 +636,35 @@ function extractText(r: any): string {
   if (typeof c === 'string') return c.trim()
   // 有些兼容实现直接给 text
   if (typeof r?.text === 'string') return r.text.trim()
+  return ''
+}
+
+function cleanErrorText(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\s+/g, ' ').trim().slice(0, 240)
+}
+
+/**
+ * 从错误响应体取可读文案。
+ *
+ * OpenAI 兼容的错误是 `{error:{message:"..."}}`，旧代码 `String(j.error)` 会变成
+ * `[object Object]`；本端中继的 `{error:"..."}` 和未知路由的 `{code:-1,msg:"..."}`
+ * 也要能读出来。
+ */
+function errorTextFromBody(j: any): string {
+  const top = j || {}
+  const e = top.error
+  if (typeof e === 'string') return cleanErrorText(e)
+  if (e && typeof e === 'object') {
+    for (const k of ['message', 'msg', 'detail']) {
+      const text = cleanErrorText(e[k])
+      if (text) return text
+    }
+  }
+  for (const k of ['msg', 'message', 'detail']) {
+    const text = cleanErrorText(top[k])
+    if (text) return text
+  }
   return ''
 }
 

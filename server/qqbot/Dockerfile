@@ -25,6 +25,7 @@ COPY server/qqbot/bot.py ./bot.py
 COPY server/qqbot/meowbot ./meowbot
 COPY server/qqbot/tests/kb_curate.py ./tests/kb_curate.py
 COPY site/docs ./site/docs
+COPY client/apps/web/src/help/faqCards.json ./client/apps/web/src/help/faqCards.json
 COPY client/apps/web/package.json ./client/apps/web/package.json
 COPY client/apps/web/public/icon.png ./client/apps/web/public/icon.png
 

@@ -30,3 +30,20 @@ def test_search_cards_matches_update_and_plugin():
 def test_web_ai_and_bot_share_same_file():
     assert faq_cards._cards_path().name == "faqCards.json"
     assert "client" in str(faq_cards._cards_path())
+
+
+def test_container_layout_finds_packaged_faq_cards(monkeypatch, tmp_path):
+    fake_module = tmp_path / "meowbot" / "faq_cards.py"
+    fake_module.parent.mkdir()
+    packaged = tmp_path / "client" / "apps" / "web" / "src" / "help" / "faqCards.json"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(json.dumps([{"id": "x", "title": "t", "steps": ["1"], "keywords": ["k"]}]), encoding="utf-8")
+    monkeypatch.delenv("MEOW_FAQ_CARDS", raising=False)
+    monkeypatch.setattr(faq_cards, "__file__", str(fake_module))
+    assert faq_cards._cards_path() == packaged
+
+
+def test_flat_container_module_path_does_not_crash(monkeypatch):
+    monkeypatch.delenv("MEOW_FAQ_CARDS", raising=False)
+    monkeypatch.setattr(faq_cards, "__file__", "/meowbot/faq_cards.py")
+    assert faq_cards._cards_path().name == "faqCards.json"
