@@ -30,6 +30,8 @@ const props = withDefaults(defineProps<{
   autoBackfill?: boolean
   /** B 站/红果海报：悬停或聚焦时在海报内按视频原始比例静音预览 */
   previewEnabled?: boolean
+  /** B 站单 P 视频：点击直接进播放页（多 P / 番剧 / 直播仍走详情页） */
+  directPlay?: boolean
 }>(), {
   priority: false,
   eager: false,
@@ -38,6 +40,7 @@ const props = withDefaults(defineProps<{
   //   否则 props.autoBackfill !== false 恒为 false，首页/分类/空间回补全部失效。
   autoBackfill: true,
   previewEnabled: false,
+  directPlay: false,
 })
 const emit = defineEmits<{ (e: 'open', item: VodItem): void; (e: 'refresh', done?: () => void): void }>()
 const router = useRouter()
@@ -138,6 +141,24 @@ watch(
 
 function open() {
   emit('open', props.item)
+  const biliId = String(props.item.vod_id || '').trim()
+  if (
+    props.directPlay
+    && /^(?:BV[0-9A-Za-z]+|av\d+)$/i.test(biliId)
+  ) {
+    router.push({
+      name: 'play',
+      params: { site: props.site },
+      query: {
+        flag: 'B站视频',
+        id: biliId,
+        name: props.item.vod_name || '',
+        ep: 'P1',
+        vod: biliId,
+      },
+    })
+    return
+  }
   /*
    * name 必须带上：有些源（实测豆瓣）的 `/detail` 会返回空 list，
    * 详情页拿不到数据时靠这个片名转去搜索页（见 DetailView.load）。

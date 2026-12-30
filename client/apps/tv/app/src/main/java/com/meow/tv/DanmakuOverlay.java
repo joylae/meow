@@ -30,6 +30,11 @@ import java.util.List;
  * 车道高度/数量、显示区域/透明度 autoFit、顶/底静态弹幕位置与遮挡、
  * 长弹幕加速与追尾判定；不再使用旧的 h/32、固定预留行与
  * 350ms 投放间隔。
+ *
+ * <p>2026-12-30 投影仪实测补：网页弹幕字号是 CSS px（22 CSS px 在
+ * density=1.5 的 1080p 上是 33 物理 px），而 Canvas 默认按物理 px 画，
+ * 直接套 22 会小 1/3、间距也偏密。这里统一让 Canvas 用 density 缩放成
+ * CSS 坐标系，所有尺寸（字号/pad/gap/区域补偿）都与网页同口径。
  */
 public class DanmakuOverlay extends View {
 
@@ -57,11 +62,14 @@ public class DanmakuOverlay extends View {
     private static final long SPAWN_WINDOW_MS = 1_200L;
     /** 同时在场硬上限，与网页 MAX_ACTIVE 一致 */
     private static final int MAX_ACTIVE = 120;
-    /** 文字上下/左右留白（网页 spritePadY/spritePadX = 4） */
+    /** 文字上下/左右留白（网页 spritePadY/spritePadX = 4，CSS px） */
     private static final float SPRITE_PAD_Y = 4f;
     private static final float SPRITE_PAD_X = 4f;
-    /** 同轨/静态弹幕避让横向间隙（网页 pickLane GAP = 12） */
+    /** 同轨/静态弹幕避让横向间隙（网页 pickLane GAP = 12，CSS px） */
     private static final float LANE_GAP_PX = 12f;
+
+    /** WebView CSS px → 设备物理 px 的缩放（与网页 DanmakuRenderer 同坐标系） */
+    private float density = 1f;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -129,6 +137,8 @@ public class DanmakuOverlay extends View {
 
     private void init() {
         setWillNotDraw(false);
+        density = getResources().getDisplayMetrics().density;
+        if (!(density > 0f)) density = 1f;
         debugPaint.setColor(Color.RED);
         debugPaint.setStyle(Paint.Style.FILL);
         setClickable(false);
@@ -226,10 +236,19 @@ public class DanmakuOverlay extends View {
         recomputeMetrics();
     }
 
-    /** 与网页 DanmakuRenderer.fitBoost 同公式：容器高度 <540 时抬显示区域。 */
+    /** 视图宽高按 CSS px 计（Canvas 在 onDraw 里统一按 density 缩放）。 */
+    private float viewW() {
+        return getWidth() / density;
+    }
+
+    private float viewH() {
+        return getHeight() / density;
+    }
+
+    /** 与网页 DanmakuRenderer.fitBoost 同公式：容器高度 <540 CSS px 时抬显示区域。 */
     private float fitBoost() {
         if (!autoFit) return 0f;
-        float h = getHeight();
+        float h = viewH();
         if (h <= 1f || h >= 540f) return 0f;
         return Math.min(0.15f, ((540f - h) / 540f) * 0.28f);
     }
@@ -259,15 +278,15 @@ public class DanmakuOverlay extends View {
      * 顶部/底部静态弹幕不再预留固定行，而是与滚动弹幕共用车道并按纵向区间避让。
      */
     private void recomputeMetrics() {
-        int w = getWidth();
-        int h = getHeight();
-        if (h <= 0) return;
+        if (getHeight() <= 0) return;
+        float cssW = viewW();
+        float cssH = viewH();
         float base = 22f * scale;
-        float narrow = w >= 640 ? 1f : Math.max(0.62f, w / 640f);
-        float shortFactor = Math.min(1f, Math.max(0.66f, h / 480f));
+        float narrow = cssW >= 640 ? 1f : Math.max(0.62f, cssW / 640f);
+        float shortFactor = Math.min(1f, Math.max(0.66f, cssH / 480f));
         textSize = Math.max(12f, Math.min(40f, base * narrow * shortFactor));
         laneH = (float) Math.ceil(textSize) + SPRITE_PAD_Y * 2f + 2f;
-        lanes = Math.max(3, (int) Math.floor((h * effectiveArea()) / laneH));
+        lanes = Math.max(3, (int) Math.floor((cssH * effectiveArea()) / laneH));
         fill.setTextSize(textSize);
         outline.setTextSize(textSize);
         float effOp = effectiveOpacity();
@@ -290,16 +309,19 @@ public class DanmakuOverlay extends View {
         }
         lastPosMs = pos;
 
+        int save = canvas.save();
+        canvas.scale(density, density);
         spawn(pos);
         drawActive(canvas, pos);
 
         if (debugDraw) {
             // 固定参考块：能看到它 = Canvas 通路正常，问题在弹幕坐标/透明度
-            canvas.drawRect(getWidth() - 90f, 30f, getWidth() - 40f, 80f, debugPaint);
+            canvas.drawRect(viewW() - 90f, 30f, viewW() - 40f, 80f, debugPaint);
             debugPaint.setTextSize(22f);
             debugPaint.setColor(Color.RED);
-            canvas.drawText("SPAWN=" + spawnedCount, getWidth() - 300f, 120f, debugPaint);
+            canvas.drawText("SPAWN=" + spawnedCount, viewW() - 300f, 120f, debugPaint);
         }
+        canvas.restoreToCount(save);
 
         /*
          * 续帧契约（2026-11-20 投影仪实测两次踩坑）：
@@ -333,7 +355,7 @@ public class DanmakuOverlay extends View {
                 active.add(new Active(it, lane, top, pos, scrollMs, width));
                 spawnedCount++;
             } else {
-                long durMs = durFor(width, getWidth(), scrollMs);
+                long durMs = durFor(width, viewW(), scrollMs);
                 long born = Math.min(it.timeMs, pos);
                 int lane = pickLane(width, durMs, born, pos);
                 if (lane < 0) continue; // 所有轨道都占着：丢弃，不叠到别人身上
@@ -369,7 +391,7 @@ public class DanmakuOverlay extends View {
 
     private float staticTopOf(boolean isTop, int lane) {
         if (isTop) return lane * laneH + SPRITE_PAD_Y;
-        return getHeight() - 14f - (float) Math.ceil(textSize) - lane * laneH;
+        return viewH() - 14f - (float) Math.ceil(textSize) - lane * laneH;
     }
 
     /** 给定 top 的纵向区间是否已与 active 中弹幕重叠（staticOnly 只查静态弹幕）。 */
@@ -413,7 +435,7 @@ public class DanmakuOverlay extends View {
      * 判断冲突；全部占满返回 -1（宁可少，不叠字）。
      */
     private int pickLane(float width, long durMs, long born, long pos) {
-        float w = getWidth();
+        float w = viewW();
         float pNew = clamp((pos - born) / (float) durMs, 0f, 1.6f);
         float x0 = w - pNew * (w + width);
         float newLeft = x0 - width - LANE_GAP_PX;
@@ -452,7 +474,7 @@ public class DanmakuOverlay extends View {
     }
 
     private void drawActive(Canvas canvas, long pos) {
-        float w = getWidth();
+        float w = viewW();
         Paint.FontMetrics fm = fill.getFontMetrics();
         Iterator<Active> iter = active.iterator();
         while (iter.hasNext()) {
@@ -478,7 +500,7 @@ public class DanmakuOverlay extends View {
             }
             float baseline = a.top - fm.ascent;
             int save = canvas.save();
-            canvas.clipRect(0, 0, w, getHeight());
+            canvas.clipRect(0, 0, w, viewH());
             fill.setColor(it.color);
             fill.setAlpha(fillAlpha);
             outline.setColor(Color.BLACK);

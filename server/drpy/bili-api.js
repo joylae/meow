@@ -761,6 +761,9 @@ const pbpCache = new Map()
     if (mid) v.bili_mid = String(mid)
     const face = normalizePic(owner.face || it.face || '')
     if (face) v.bili_face = face
+    // 分 P 数：首页单 P 海报直达播放页的唯一判据（缺失/0 时前端保守进详情页）
+    const videos = Number(it.videos)
+    if (Number.isFinite(videos) && videos > 0) v.bili_videos = String(Math.floor(videos))
     return v
   }
 
@@ -1458,6 +1461,26 @@ const pbpCache = new Map()
     const pg = Math.max(1, parseInt(page || '1', 10) || 1)
     const f = filters && typeof filters === 'object' ? filters : {}
     const key = String(tid || '')
+    /** 排行榜 -352 风控时降级热门榜，避免首屏直接空白报错；榜单旧数据不如热门兜底可靠 */
+    function rankRiskFallback(e) {
+      const code = Number((e && (e.biliCode != null ? e.biliCode : e.code)) || 0)
+      if (code !== -352) return null
+      try {
+        const hot = category('popular', 1, {})
+        const list = (hot && hot.list) || []
+        if (!list.length) return null
+        return {
+          page: 1,
+          pagecount: 1,
+          limit: list.length,
+          total: list.length,
+          list,
+          msg: 'B 站排行榜风控校验失败（-352），已为你显示热门榜',
+        }
+      } catch (_) {
+        return null
+      }
+    }
     if (key === 'recommend') {
       const freshSeed = Number(f._fresh) ? Math.max(1, Math.floor(Number(f._fresh) % 100000)) : 0
       const params = {
@@ -1512,18 +1535,30 @@ const pbpCache = new Map()
     }
     if (key === 'ranking') {
       if (pg > 1) return { page: pg, pagecount: 1, limit: 20, total: 0, list: [] }
-      const j = requestApi('/x/web-interface/ranking/v2', { rid: '0', type: 'all' }, { wbi: true, timeout: 4500 })
-      const items = (j.data && j.data.list) || []
-      const list = items.map((it) => mapUgcItem(it)).filter(Boolean)
-      return { page: 1, pagecount: 1, limit: 100, total: list.length, list }
+      try {
+        const j = requestApi('/x/web-interface/ranking/v2', { rid: '0', type: 'all' }, { wbi: true, timeout: 4500 })
+        const items = (j.data && j.data.list) || []
+        const list = items.map((it) => mapUgcItem(it)).filter(Boolean)
+        return { page: 1, pagecount: 1, limit: 100, total: list.length, list }
+      } catch (e) {
+        const fb = rankRiskFallback(e)
+        if (fb) return fb
+        throw e
+      }
     }
     if (key === 'rank') {
       const rid = String(f.rid || '0')
       if (pg > 1) return { page: pg, pagecount: 1, limit: 20, total: 0, list: [] }
-      const j = requestApi('/x/web-interface/ranking/v2', { rid, type: 'all' }, { wbi: true, timeout: 4500 })
-      const items = (j.data && j.data.list) || []
-      const list = items.map((it) => mapUgcItem(it)).filter(Boolean)
-      return { page: 1, pagecount: 1, limit: 20, total: list.length, list }
+      try {
+        const j = requestApi('/x/web-interface/ranking/v2', { rid, type: 'all' }, { wbi: true, timeout: 4500 })
+        const items = (j.data && j.data.list) || []
+        const list = items.map((it) => mapUgcItem(it)).filter(Boolean)
+        return { page: 1, pagecount: 1, limit: 20, total: list.length, list }
+      } catch (e) {
+        const fb = rankRiskFallback(e)
+        if (fb) return fb
+        throw e
+      }
     }
     if (key === 'bangumi' || key === 'cinema') {
       const def = key === 'bangumi' ? '1' : '2'

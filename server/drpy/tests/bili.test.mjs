@@ -57,6 +57,53 @@ test('错误码映射可读文案', () => {
   assert.match(apiMod.mapBiliCode(12345, 'boom'), /boom.*12345/)
 })
 
+test('排行榜 -352 风控时自动回退热门榜，不把首屏打成错误', () => {
+  const client = apiMod.createClient({
+    readCookie: () => '',
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url) => {
+      if (url.includes('/x/web-interface/nav')) {
+        return {
+          status: 200,
+          json: {
+            code: 0,
+            data: {
+              wbi_img: {
+                img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+                sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+              },
+            },
+          },
+        }
+      }
+      if (url.includes('/x/web-interface/ranking/v2')) {
+        return { status: 200, json: { code: -352, message: '风控校验失败' } }
+      }
+      if (url.includes('/x/web-interface/popular')) {
+        return {
+          status: 200,
+          json: {
+            code: 0,
+            data: {
+              list: [{
+                bvid: 'BVhot1', aid: 77, title: '热门兜底', videos: 1,
+                owner: { name: 'UP' }, stat: { view: 100 },
+              }],
+            },
+          },
+        }
+      }
+      throw new Error('unexpected ' + url)
+    },
+  })
+  const r = client.category('ranking', 1)
+  assert.equal(r.list[0].vod_id, 'BVhot1')
+  assert.equal(r.list[0].bili_videos, '1')
+  assert.match(r.msg || '', /热门榜/)
+  const z = client.category('rank', 1, { rid: '1' })
+  assert.equal(z.list[0].vod_id, 'BVhot1')
+})
+
 test('mapUgcItem / mapPgcItem 字段归一', () => {
   const ugc = apiMod.defaultClient._internals.mapUgcItem({
     bvid: 'BV1xx', aid: 42, title: '标题 <em class="keyword">x</em>', pic: '//i0.hdslb.com/a.jpg',
@@ -93,6 +140,16 @@ test('mapUgcItem / mapPgcItem 字段归一', () => {
   })
   assert.match(dated.vod_pubdate, /^\d{4}-\d{2}-\d{2}$/)
   assert.equal(dated.bili_face, 'https://i0.hdslb.com/bfs/face/up.jpg')
+  // 首页单 P 海报直达：透传分 P 数；缺失时不伪造
+  assert.equal(ugc.bili_videos, undefined)
+  assert.equal(
+    apiMod.defaultClient._internals.mapUgcItem({ bvid: 'BV1oneP', aid: 12, title: '单P', videos: 1 }).bili_videos,
+    '1',
+  )
+  assert.equal(
+    apiMod.defaultClient._internals.mapUgcItem({ bvid: 'BV1multiP', aid: 13, title: '多P', videos: 3 }).bili_videos,
+    '3',
+  )
 })
 
 test('parsePlayId 解析 ugc/pgc 与兼容裸 BV', () => {

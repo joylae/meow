@@ -72,11 +72,13 @@ describe('视频源方向判定', () => {
     expect(player).toMatch(/async function tryLandscape\(\)\s*\{\s*if \(isPortraitPlayback\.value\) return/)
   })
 
-  it('相关推荐整页切换视频后返回：pagehide 补还原壳方向，但不干扰下一个视频保持横屏', () => {
+  it('相关推荐站内换片不闪首页，SVG/SPA 重建时仍带横屏归属', () => {
     expect(player).toContain('function restorePlaybackShellOrientation()')
     expect(player).toMatch(/function onPageHide\(\)\s*\{[\s\S]*?__meowBiliRelatedNav[\s\S]*?restorePlaybackShellOrientation\(\)/)
     expect(player).toContain('CARRY_LANDSCAPE_KEY')
     expect(playView).toContain('__meowBiliRelatedNav')
-    expect(playView).toContain('window.location.replace(url)')
+    expect(playView).toContain('bili_related: String(Date.now())')
+    const app = readFileSync(resolve(process.cwd(), 'src/App.vue'), 'utf8')
+    expect(app).toContain("route.name === 'play' && route.query.bili_related")
   })
 })
