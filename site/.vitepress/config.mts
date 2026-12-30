@@ -122,6 +122,8 @@ const guideSidebar = [
     text: '源导入',
     items: [
       { text: '导入源包', link: '/guide/source-pack' },
+      { text: '本地源包（ZIP / 单文件）', link: '/guide/source-pack-local' },
+      { text: '导入自检与排障', link: '/guide/source-import-check' },
     ],
   },
   {
@@ -139,6 +141,7 @@ const guideSidebar = [
       { text: '连接与网络', link: '/guide/network' },
       { text: '插件与运行时', link: '/guide/plugins' },
       { text: '缓存与存储', link: '/guide/storage' },
+      { text: '设置速查', link: '/guide/quick-start#设置速查' },
     ],
   },
   {
@@ -146,8 +149,8 @@ const guideSidebar = [
     items: [
       { text: '升级与迁移', link: '/guide/upgrade' },
       { text: '备份与恢复', link: '/guide/backup' },
-      { text: '脚本与 AI 操作（MCP）', link: '/guide/automation' },
       { text: '常见问题', link: '/guide/faq' },
+      { text: '脚本与 AI 操作（MCP）', link: '/guide/automation' },
     ],
   },
 ]

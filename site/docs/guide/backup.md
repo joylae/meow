@@ -124,3 +124,4 @@ TV 换机没有好办法，用扫码推送配置 + WebDAV 同步最快。
 
 - 升级步骤：[升级与迁移](/guide/upgrade)
 - 片库与缓存的位置：[片库与缓存](/guide/library)
+- 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)

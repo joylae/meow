@@ -1,13 +1,16 @@
 # iPhone / iPad
 
-iPhone / iPad 现在有客户端了（IPA）。但官方只发布**未签名**的 `Meow-unsigned.ipa`：
-要用自己的 Apple ID 签一次名才能装。不想签名就走 Safari 方案，功能一样，见方式二。
+::: tip 小白三步
+1. 选安装方式：不想折腾签名 → 用 **Safari 添加到主屏幕**；想装独立 App → 走 **自签侧载**；
+2. 装好并打开：Safari 直接打开后端地址；独立 App 用 SideStore / LiveContainer / Sideloadly 安装 `Meow-unsigned.ipa`（免费 Apple ID，7 天续签）；
+3. 导入源包：独立 App 在 设置 →「搜索与源」导入；Safari 方式在后端导入。
+:::
 
-> 端内自带后端（JVM），**不需要**另起 Docker 或 PC 后端；装好导入源包就能用。
+iPhone / iPad 有独立客户端，但官方只发布**未签名**的 `Meow-unsigned.ipa`，需要用自己的 Apple ID 签一次名才能装；不想签名就用 Safari 方案，功能一样。客户端自带后端，**不用**另起 Docker 或 PC 后端，装好导入源包就能用。
 
-## 装它
+## 装好它
 
-### 方式一：自签侧载（推荐）
+### 安装方式 A：自签侧载（推荐装独立 App）
 
 支持 URL 安装的侧载工具（LiveContainer / SideStore / Sideloadly 等）**直接填这条**：
 
@@ -41,9 +44,10 @@ https://github.com/upchr/meow/releases/latest/download/altstore-source.json
 - 上面那条取不到时（最新 Release 里暂时没有该资产），用镜像地址：
   `https://raw.githubusercontent.com/upchr/meow/updates/altstore-source.json`
 
-<img src="/screenshots/ios-sideload-add-source.png" alt="侧载商店「添加源」：在手动添加里填入 Meow 的 altstore-source.json 地址，点「添加源」" width="1280" height="2781" class="mw-phone" loading="lazy" decoding="async">
-
-<img src="/screenshots/ios-sideload-source-list.png" alt="侧载商店「源」页：猫窝 Meow 源下出现 1.5.3 的猫窝条目（com.meow.player.ios），右侧是「安装」" width="1280" height="2781" class="mw-phone" loading="lazy" decoding="async">
+<div class="mw-shot-row">
+  <img src="/screenshots/ios-sideload-add-source.png" alt="侧载商店「添加源」：在手动添加里填入 Meow 的 altstore-source.json 地址，点「添加源」" width="1280" height="2781" loading="lazy" decoding="async">
+  <img src="/screenshots/ios-sideload-source-list.png" alt="侧载商店「源」页：猫窝 Meow 源下出现 1.5.3 的猫窝条目（com.meow.player.ios），右侧是「安装」" width="1280" height="2781" loading="lazy" decoding="async">
+</div>
 
 源不可用时退回上面的 IPA 直链，两种方式装的是同一个包。
 
@@ -67,7 +71,7 @@ iOS 装 App 必须签名。项目没有付费开发者账号，也不上 App Sto
 所以只能发未签名 IPA，由你自己签——这是平台限制，不是包坏了。
 :::
 
-### 方式二：Safari + 添加到主屏幕
+### 安装方式 B：Safari + 添加到主屏幕（不装 App）
 
 不装 App 也能用：Safari 打开后端地址（`http://<后端 IP>:30010`），
 「分享 → 添加到主屏幕」，以后从主屏图标进无地址栏全屏。
@@ -75,29 +79,41 @@ iOS 装 App 必须签名。项目没有付费开发者账号，也不上 App Sto
 
 ## 装好之后
 
+两种用法，二选一：
+
+| | 方式一：端内后端（推荐） | 方式二：连接后端 |
+|---|---|---|
+| 谁来干活 | iPhone / iPad 自带后端 | 同一 Wi-Fi 的 PC / NAS / Docker 后端跑，手机只当播放器 |
+| 适合谁 | 只在手机上用，最省事 | 已有后端，或手机 / 电脑 / 电视想共用同一后端，共享源和播放进度 |
+| 好处 | 不依赖别的设备，装好导入源包就能用 | 手机压力小，源包只维护一份，功能最全 |
+| 限制 | 加密 / 加固源包等平台边界（见已知限制） | 后端设备需要开着，手机能连到它 |
+
+### 方式一：端内后端（推荐）
+
+IPA 自带后端和播放能力，不用连别的设备。
+
+1. 打开 App → 设置 →「搜索与源」→「配置地址」填源包地址并点「读取」，或点「选本地包」选文件（会自动读取预览）→ 点「确认导入」（和 PC 一样）。
+2. 首页出现分类就说明导入成功。
+3. 搜索、详情、播放都走本机；播放默认用客户端自带播放器，控制栏与弹幕仍是网页界面。
+
+**加密 / 加固源包**：只有部分类型能在 iPhone / iPad 上直接解密运行，纯 32 位包或需要额外转发的壳包不支持；具体边界见 [已知限制](/reference/limits#在-iphone-和-ipad-上)。
+
+**排障**：设置 → 运行日志 → 右上角**诊断中心**，可看网络体检、一键排查结果与站点状态，支持复制 / 导出诊断包。
+
+### 方式二：连接后端
+
+iOS 客户端默认使用端内后端（`127.0.0.1:9978`）；想用同一 Wi-Fi 的 PC / NAS / Docker 后端：
+
+**设置 →「连接」→「后端地址」** 填对应后端地址，保存后壳会重建注入脚本并刷新；切回端内时自动对齐端内运行时。
+
+Safari 方式没有端内后端，始终连这套后端，源包在后端导入。
+
 ::: tip 接下来：导入源包
-装好只是有了「播放器」，站点（搜索 / 详情 / 播放地址）来自源包；导入后首页才有内容。
+独立 App 在客户端内导入源包；Safari / 连接后端方式在后端导入。
 步骤见 [导入源包](/guide/source-pack)。
 :::
 
-IPA 是**独立端**：包内自带 Java 后端，源包在手机本机加载，断网也能搜（源站本身要联网）。
-包内还带了 Node 运行时与弹幕聚合，与 TV 运行时模块同源。
-
-1. 打开 App → 设置 →「搜索与源」→「配置地址」，填入源包地址 → 点「读取」→「确认导入」（和 PC 一样）。
-2. 首页出现分类就说明导入成功。
-3. 搜索/详情/播放走端内后端，不需要连别的设备。播放默认进端内 VLCKit 播放器
-   （控制栏与弹幕仍是网页 UI），MKV / HEVC 不再依赖后端转码。
-
-**加密源包**：1.5.12 起端内支持 AArch64 加固版（带 `.so` 的 Guard 壳包）解密，挂载与 PC 对齐；
-纯 ARM32 壳包、guard 站点转发（companion 子进程）在 iOS 上仍不支持。
-
-**排障**：设置 → 运行日志 → 右上角**诊断中心**，可看网络体检、一键排查结果与站点状态，
-支持复制 / 导出诊断包；远程调试见下一节。
-
-**iOS 壳默认使用端内后端**（`127.0.0.1:9978`），设置页的「后端地址」也可以改成同一
-Wi-Fi 的 PC / NAS 后端（保存后壳会重建注入脚本并刷新；切回端内时自动对齐端内运行时）。
-排障时可在「设置 → 维护 → 调试」临时打开远程调试，让同一 Wi-Fi 的 PC 带令牌直连网关；
-App 切后台会被系统挂起。
+**远程调试**：排障时可在「设置 → 维护 → 调试」临时打开远程调试，让同一 Wi-Fi 的 PC 带令牌直连网关；App 切后台会被系统挂起。
 
 平台边界（转码、格式、加密源、当后端等）见 [已知限制 · 在 iPhone 和 iPad 上](/reference/limits#在-iphone-和-ipad-上)。
 装不上 / 起不来：见 [常见问题 · 安装与启动](/guide/faq#安装与启动)。
@@ -109,3 +125,4 @@ App 切后台会被系统挂起。
 - 后续计划（含 iOS 改进项）：[应用计划](/reference/roadmap)
 - 平台边界：[已知限制](/reference/limits)
 - 技术契约（开发者）：[iOS 端接入](/dev/ios-integration)
+- 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)

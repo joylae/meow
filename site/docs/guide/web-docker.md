@@ -1,7 +1,13 @@
 # Web / Docker
 
-Web 形态把前后端拆成容器：nginx 静态前端、JVM 后端、drpy（`.js` 源、内置红果短剧 / B站门面与猫源引擎）、pyrt（`.py` 源）与可选的弹幕聚合服务。
-一套栈同时服务浏览器、手机、TV 与桌面客户端——别的端可以直接连这里的后端。
+::: tip 小白三步
+1. 准备一台常开的电脑 / NAS 并装好 Docker；
+2. 按下面命令下载启动文件并启动服务；
+3. 浏览器打开 `http://<主机IP>:30010` → 设置 →「搜索与源」→ 导入源包。
+:::
+
+用 Docker 一次启动整套服务：浏览器打开 `30010` 就能用，PC / TV 等客户端也可以连这里的后端。
+一套服务同时服务浏览器、手机、TV 与桌面客户端；技术组成见 [Docker 部署](/dev/docker)。
 
 > 不确定装哪个？先看 [快速开始 · 路线选择](/guide/quick-start#路线选择)。
 
@@ -17,7 +23,7 @@ curl -O https://upchr.github.io/meow/docker-compose.yml
 docker compose up -d
 ```
 
-浏览器打开 `http://<主机IP>:30010`。首次是空界面，按 [导入源包](/guide/source-pack) 导入后才有站点。
+浏览器打开 `http://<主机IP>:30010`。首次只有少量内置入口（豆瓣、内置红果短剧、哔哩哔哩等），按 [导入源包](/guide/source-pack) 导入后才会增加你的站点。
 数据写在当前目录的 `./data/`；默认值都内联在编排文件里，这一步**不需要 `.env`**。
 
 ::: details 改端口 / 版本 / 绑定地址时：建 `.env` 覆盖
@@ -98,32 +104,16 @@ docker compose up -d web                         # 只起前端，连远端后�
 
 ## 装好之后
 
-### 代理 / 网络出口
-
-默认全部直连。Docker 里有两层代理：
-
-- 应用内「设置 → 网络与加速 → 代理」：配置 Java 后端出站；开启时 ffmpeg 转码子进程也跟随它。
-- `deploy/docker/.env` 的 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY`：会传进 apiserver、drpy、pyrt 容器。**Java 自己不读**，drpy/pyrt 只认它；应用内代理关闭时，apiserver 派生的 ffmpeg 会继承它。
-
-所以只配 `.env` 不会让搜索/详情等 Java 出站走代理；需要 Java 也走请同时开启应用内代理。`.env` 示例（和 `docker-compose.yml` 同目录）：
-
-```dotenv
-# HTTP 代理
-HTTP_PROXY=http://192.168.1.10:7890
-HTTPS_PROXY=http://192.168.1.10:7890
-ALL_PROXY=http://192.168.1.10:7890
-NO_PROXY=localhost,127.0.0.1,.local
-
-# 或 SOCKS5（推荐 socks5h，且只写 ALL_PROXY）
-# ALL_PROXY=socks5h://192.168.1.10:1080
-```
-
-容器里的 `127.0.0.1` 指容器自己，请填宿主机局域网 IP（`host.docker.internal` 仅 Docker Desktop 可直接解析；Linux/NAS 请用宿主机 IP）；SOCKS5 别把 `HTTP_PROXY/HTTPS_PROXY` 也写成 socks5。改完执行 `docker compose up -d`（必要时 `--force-recreate`）重建容器。完整分工表见 [连接与网络 · 代理](/guide/network#代理)。
-
 ::: tip 接下来：导入源包
 容器起来只是有了「播放器」，站点（搜索 / 详情 / 播放地址）来自源包；导入后首页才有内容。
 步骤见 [导入源包](/guide/source-pack)。
 :::
+
+### 提供后端能力
+
+Web / Docker 这套服务**本身就是一个后端**：浏览器打开 `http://<主机IP>:30010` 即可直接使用，不需要像客户端那样再选「本机后端 / 连接后端」。
+
+PC、TV、手机等其他端想共用它时，在对应客户端选择「连接后端」，填它的**后端地址**即可；各端安装见 [快速开始 · 路线选择](/guide/quick-start#路线选择) 或对应安装页。
 
 ### 局域网访问与令牌
 
@@ -133,29 +123,7 @@ TV / 手机直连后端要三件事：**`APISERVER_BIND=0.0.0.0`**、
 **客户端在设置 →「连接」→「写操作令牌」填同一个值**（令牌只注入后端，web 不转发，不填会 401）。
 只在可信网络这么做；公网暴露走反向代理 + HTTPS。
 
-PC / TV 的填写位置见 [PC 桌面端 · 改用别人的后端](/guide/pc) 与 [TV · 连后端](/guide/tv)。
-
-### 在 Mac 和 Linux 上
-
-Mac 从 1.3.8 起有原生桌面端（`.dmg`，未签名右键打开），装法见 [macOS 桌面端](/guide/macos)。
-不想装客户端时，浏览器打开 Web 版同样是完整功能（搜索、播放、弹幕、片库、直播、AI、转码），
-与桌面端共用同一套后端与源包。Linux 没有桌面应用，走浏览器即可。
-
-镜像同时发布 `linux/amd64` 与 `linux/arm64`，Apple Silicon（M1–M4）与 Intel Mac 按本机架构自动选，不用 Rosetta。
-家里 NAS 已跑一套的话，Mac 上什么都不用装，浏览器开 `http://<那台机器的 IP>:30010`。
-
-### 在 iPhone 和 iPad 上
-
-**装了 App 就不用连后端**：官方有 iPhone / iPad 客户端（未签名 IPA，自签安装），
-端内自带后端，装法与边界见 [iPhone / iPad](/guide/ios)。
-
-不装 App 也能用 Safari 连这套 Docker 后端：
-用 **Safari** 打开 `http://<后端所在机器的 IP>:30010`（**别写 `localhost`**，那指手机自己），
-底部「分享」→「添加到主屏幕」→ 命名「猫窝」，以后从主屏图标进无地址栏全屏。
-
-Safari 是唯一原生支持 HLS（`.m3u8`）的浏览器，播放兼容性通常比安卓 WebView 好；
-局域网 `http://` 直连没问题——ATS 限制只作用于 App 内 WKWebView。
-全屏、后台播放与弹幕的平台限制见 [已知限制](/reference/limits#在-iphone-和-ipad-上)。
+PC / TV 的填写位置见 [PC 桌面端 · 连接后端](/guide/pc#方式二-连接后端) 与 [TV · 连接后端](/guide/tv#方式二-连接后端)。
 
 装不上 / 起不来：见 [常见问题 · Docker 专项](/guide/faq#docker-专项)。
 
@@ -163,6 +131,8 @@ Safari 是唯一原生支持 HLS（`.m3u8`）的浏览器，播放兼容性通�
 
 - 升级镜像（换版本号、data 不覆盖）：[升级与迁移](/guide/upgrade)
 - 导入源包：[导入源包](/guide/source-pack)
+- 代理 / 网络出口：[连接与网络 · 代理](/guide/network#代理)
 - 容器细节与完整排障：开发文档 [Docker 部署](/dev/docker)
 - 令牌与 CORS 的完整说明：[.env.example](https://github.com/upchr/meow/blob/main/deploy/docker/.env.example) 的注释是最终依据
-- 源服务（默认五仓 349 个站点条目 / 换自己的源包）：[源包格式](/ecosystem/source-format)
+- 源服务（默认源包 / 换自己的源包）：[源包与配置格式](/ecosystem/source-format)
+- 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)

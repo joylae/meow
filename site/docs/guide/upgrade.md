@@ -36,7 +36,7 @@ docker compose up -d
 ### PC
 
 - **应用本体**：设置 →「更新」→ 检查并安装
-- **插件**：插件列表里远端版本更高时显示「可升级」，逐个点
+- **插件**：插件列表里远端版本更高时会显示「可升级 vX」和「升级」按钮，逐个点
 - 应用与插件版本独立演进，**不要因为版本号不一致就以为装坏了**
 - **1.6.4 起按本机平台 / 架构匹配更新**：Windows 只取本机平台的安装包与插件清单，不会再列出别的平台包
 
@@ -51,7 +51,7 @@ docker compose up -d
   （Apple 芯片 `arm64` / Intel `x64`），不再出现 Mac 弹 Windows `.exe` 的错配；下载校验后会自动打开 dmg，
   按提示把「猫窝」拖入 Applications 替换旧版即可（未签名首次打开右键「打开」）。
 - **插件**：设置 →「本机插件」检查更新；清单按芯片读取 `packages-macos-arm64.json` / `packages-macos-x64.json`，
-  不会跨平台 / 跨芯片错装。插件源留空即使用内置官方源。
+  不会跨平台 / 跨芯片错装。默认使用内置官方源。
 - 需要手动导入插件包时，认准 `MeowTV_05_macos_<arch>_*.zip`，别拿 Windows / 另一种芯片的包混装。
 
 ### TV
@@ -220,3 +220,4 @@ adb install -r MeowTV_02_tv_<版本>.apk
 - 升级前备份：[备份与恢复](/guide/backup)
 - 按症状排查：[常见问题](/guide/faq)
 - 源包格式：[源包与配置格式](/ecosystem/source-format)
+- 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)

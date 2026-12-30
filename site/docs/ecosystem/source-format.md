@@ -233,7 +233,7 @@ TV / Fongmi 读标准 `Header[]` 结构（按 host 匹配）：
 ## 本地源包（ZIP / 单文件）
 
 本地源包和在线源包共用同一份配置结构，不要求额外的清单字段；放到 ZIP 里或直接选单个文件即可导入，
-入口在「设置 → 搜索与源 → 选本地包」，完整操作与限制见 [导入源包 · 本地源包](/guide/source-pack#本地源包-不上传、不搭服务)。
+入口在「设置 → 搜索与源 → 选本地包」，完整操作与限制见 [本地源包（ZIP / 单文件）](/guide/source-pack-local)。
 
 - 入口是任意包含 `sites` 或 `urls` 的 `.json` / `.txt`；同名优先
   `config.all.json`、`config.json`、`config.sites.json`，多入口会列出候选让用户选；
@@ -423,6 +423,40 @@ python3 deploy/source-pack/validate.py --dir /path/to/sources \
 - 猫窝 `proxy` 是字符串数组；Fongmi 期望对象数组，会忽略；给第三方用时可以删掉。
 - `parses` 里的 `Demo` / `Web` 是猫窝内置名；给 Fongmi 用时改成标准解析 URL。
 - 站点级 `jar` 必须是 dex；class-only 站点 jar 在 Fongmi/TV 上无法加载。
+
+## 各端兼容性与源形态
+
+### 可以导入的源形态
+
+| 形态 | 长什么样 | 谁来加载 |
+|---|---|---|
+| CatVod 爬虫包（`csp_`） | 站点 `api` 写 `csp_XXX` | 电脑后端 / TV 本机 |
+| drpy `.js` | 站点 `api` 以 `.js` 结尾 | drpy 运行时 |
+| Python `.py` | 站点 `api` 以 `.py` 结尾 | pyrt 运行时（TV 装 Python 运行时） |
+| Park 源 | 站点 `api` 写 `park:<key>`，脚本由配置顶层 `parkSources` 提供 | drpy 内置 Park 引擎 |
+| HGhubX 源包 | 站点 `api` 写 `hgx:<id>`，源包由顶层 `hgxSources` 提供 | drpy 内置 HGhubX 引擎 |
+| HPP 插件源 | 站点 `api` 写 `hpp:<id>`，源包由顶层 `hppSources` 提供 | drpy 内置 HPP 引擎 |
+| 猫源 `.js.md5` | 一个以 `.js.md5` 结尾的整包配置地址（不是 `config.all.json`） | drpy 内置猫源引擎（Node Worker） |
+| 苹果 CMS 直连 | `type: 1`，`api` 是 CMS 接口 | 后端按 CMS 协议直接拉 |
+| 多仓索引 | `{"urls": [...]}` | 读取时选一个仓 |
+| 本地源包 ZIP / JSON / TXT / 单个 JS/PY | TVBox / 影视仓 / Fongmi 本地包或单个脚本；支持 `clan://` 与包内相对路径、jar/dex、`.js`、`.py` | 对应端运行时（上传到后端后同在线源） |
+| CatVod 出口配置 | 标准 `config.all.json` 九字段 | 站点 / 直播 / 解析表 |
+
+### 各端源包兼容性
+
+| 爬虫包格式 | 猫窝 TV / Fongmi | 猫窝 Web / PC / Docker / 飞牛 |
+|---|---|---|
+| 电视版（`.dex`） | ✅ 直接加载 | ✅ 后端自动转换 |
+| 电脑版（`.class`） | ❌ 读不了 | ✅ 直接加载 |
+| 加固版（带 `.so` 本地库） | ✅ 随设备架构 | ✅ 1.2.22 起可加载；iOS 1.5.12 起支持 AArch64（ARM32 壳包除外） |
+
+社区聚合配置（饭太硬、肥猫、qist 等）大多是 TVBox 老格式。**电视版（`.dex`）TV 和电脑后端都能用**：
+电视直接读，电脑后端自动转。带 `.so` 本地库的加固版（加密源）从 **1.2.22** 起
+电脑 / Docker / 飞牛 / 电视都能加载；**iOS 从 1.5.12 起**支持 AArch64 加固包解密，
+纯 ARM32 壳包与 Guard 站点转发仍不支持；1.2.22 之前加固版只有电视能用。
+
+TV 端两种做法：所有站点共用一个爬虫包，或每个站点各带一个；两种都必须是电视版（`.dex`）。
+站点不写 `jar` 时回退顶层 `spider`；顶层 `spider` 必须是 dex，并带 `;md5;`。
 
 ## 排障顺序
 

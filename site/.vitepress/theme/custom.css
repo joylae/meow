@@ -206,6 +206,22 @@ body {
   margin: 12px auto;
 }
 
+/* 两张竖屏截图并排一行 */
+.vp-doc .mw-shot-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 660px;
+  margin: 12px auto;
+}
+
+.vp-doc .mw-shot-row img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+}
+
 .vp-doc a {
   text-underline-offset: 3px;
 }
