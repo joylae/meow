@@ -194,39 +194,38 @@ public final class PanRoutes {
      */
     private static final Pan[] PANS = new Pan[]{
             new Pan("quark", "夸克网盘", ".quark_cookie.txt", "qr",
-                    new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用手机夸克 APP 扫；也可粘贴含 __pus 的 Cookie"),
+                    new String[]{"qr", "cookie", "token"},
+                    "扫码登录，或粘贴 Cookie；需要自动续期时选「OpenList Token」"),
             new Pan("uc", "UC 网盘", ".uc_cookie.txt", "qr",
                     new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用 UC APP 扫；也可粘贴含 __puus 的 Cookie"),
+                    "扫码登录，或粘贴 Cookie"),
             new Pan("baidu", "百度网盘", ".baidu.txt", "qr",
-                    new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用百度网盘 APP 扫；也可粘贴含 BDUSS、STOKEN 的 Cookie"),
+                    new String[]{"qr", "cookie", "token"},
+                    "扫码登录，或粘贴 Cookie；需要自动续期时选「OpenList Token」"),
             new Pan("ali", "阿里云盘", ".aliyun.txt", "token",
                     new String[]{"token"},
-                    "粘贴完整的阿里 token JSON（含 oauth.access_token 与 drive.drive_id，"
-                            + "可从 Android/TV 端的数据目录导出）"),
+                    "粘贴 Token，或选「OpenList Token」自动续期"),
             new Pan("cloud123", "123 云盘", ".cloud123.txt", "qr",
                     new String[]{"qr", "password", "token"},
-                    "点「扫码登录」，用 123 云盘 APP 或微信扫码；也可填手机号 + 密码或粘贴 token JSON"),
+                    "扫码登录、账号密码，或粘贴 Token / 选「OpenList Token」自动续期"),
             new Pan("pan115", "115 网盘", ".pan115.txt", "qr",
-                    new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用 115 APP 扫；也可粘贴含 UID、CID、SEID 的 Cookie"),
-            new Pan("mobile139", "中国移动云盘", ".mobile139.txt", "token",
-                    new String[]{"token"},
-                    "粘贴移动云盘 Authorization（可带 Basic 前缀）"),
-            new Pan("xunlei", "迅雷网盘", ".xunlei.txt", "token",
-                    new String[]{"token"},
-                    "粘贴迅雷登录返回的 token JSON；只给 access_token 也能用（自动补 deviceid）"),
-            new Pan("guangya", "光鸭网盘", ".guangya.txt", "token",
-                    new String[]{"token"},
-                    "粘贴光鸭登录返回的 token JSON；只给 access_token 也能用（自动补 deviceid）"),
-new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
-                    new String[]{"cookie"},
-                    "浏览器登录 cloud.189.cn 后复制完整 Cookie（供网盘片库直连使用）"),
+                    new String[]{"qr", "cookie", "token"},
+                    "扫码登录，或粘贴 Cookie；需要自动续期时选「OpenList Token」"),
+            new Pan("mobile139", "中国移动云盘", ".mobile139.txt", "password",
+                    new String[]{"password", "token"},
+                    "账号密码登录，或粘贴 Token"),
+            new Pan("xunlei", "迅雷网盘", ".xunlei.txt", "password",
+                    new String[]{"password", "token"},
+                    "账号密码登录，或粘贴 Token"),
+            new Pan("guangya", "光鸭网盘", ".guangya.txt", "sms",
+                    new String[]{"sms", "token"},
+                    "短信验证码登录，或粘贴 Token"),
+            new Pan("cloud189", "天翼云盘", ".cloud189.txt", "password",
+                    new String[]{"password", "cookie"},
+                    "账号密码登录，或粘贴 Cookie"),
             new Pan("bili", "哔哩哔哩", ".bili_cookie.txt", "cookie",
                     new String[]{"cookie"},
-                    "粘贴含 SESSDATA 的 B 站 Cookie；也可在首页选中 B 站源后点「登录/登出/配置」扫码登录"),
+                    "粘贴 Cookie；也可在首页选中 B 站源后扫码登录"),
     };
 
     private static Pan pan(String id) {
@@ -305,6 +304,10 @@ new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
         if ("baidu".equals(p.id)) return "passport.baidu.com";
         if ("cloud123".equals(p.id)) return "login.123pan.com";
         if ("pan115".equals(p.id)) return "qrcodeapi.115.com";
+        if ("cloud189".equals(p.id)) return "open.e.189.cn";
+        if ("xunlei".equals(p.id)) return "xluser-ssl.xunlei.com";
+        if ("mobile139".equals(p.id)) return "mail.10086.cn";
+        if ("guangya".equals(p.id)) return "account.guangyapan.com";
         return p.name;
     }
 
@@ -483,10 +486,9 @@ new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
             return new JSONObject().put("ok", false).put("msg", "未知网盘：" + site);
         }
         String cookie = cookieRaw == null ? "" : cookieRaw.trim();
-        if ("cloud123".equals(p.id) && !cookie.startsWith("{")) {
-            // 整段 JSON 是从 Android/TV 端导出的 .cloud123.txt，允许直接落盘复用
+        if ("cloud123".equals(p.id) && cookie.isEmpty()) {
             return new JSONObject().put("ok", false).put("msg", p.name
-                    + " 可扫码或手机号 + 密码登录；若要从别的端搬登录态，粘贴完整的 token JSON");
+                    + " 需要登录 token 或完整 token JSON");
         }
         if (!p.supports("cookie") && !p.supports("token") && !p.supports("password")) {
             return new JSONObject().put("ok", false).put("msg", p.hint);
@@ -591,15 +593,17 @@ new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
     // ---------------------------------------------------------------- 手机扫码粘贴页
 
     private static String pastePlaceholder(Pan p) {
-        if ("ali".equals(p.id)) return "粘贴完整 token JSON（含 oauth.access_token 与 drive.drive_id）";
-        if ("cloud123".equals(p.id)) return "粘贴完整 token JSON";
-        if ("quark".equals(p.id)) return "__pus=...; __puus=...";
-        if ("uc".equals(p.id)) return "__puus=...";
-        if ("baidu".equals(p.id)) return "BDUSS=...; STOKEN=...";
-        if ("pan115".equals(p.id)) return "UID=...; CID=...; SEID=...";
-        if ("cloud189".equals(p.id)) return "COOKIE_LOGIN_USER=...; ...";
-        if ("mobile139".equals(p.id)) return "授权码 / Authorization（可带 Basic 前缀）";
-        if ("xunlei".equals(p.id) || "guangya".equals(p.id)) return "粘贴 Token 或 token JSON";
+        if ("ali".equals(p.id) || "cloud123".equals(p.id)) {
+            return "Authorization: Bearer eyJhbGciOi... 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        }
+        if ("quark".equals(p.id)) return "__pus=xxxxxx; __puus=xxxxxx 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        if ("uc".equals(p.id)) return "__pus=xxxxxx; __puus=xxxxxx";
+        if ("baidu".equals(p.id)) return "BDUSS=xxxxxx; STOKEN=xxxxxx; ... 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        if ("pan115".equals(p.id)) return "UID=xxxxxx; CID=xxxxxx; SEID=xxxxxx 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        if ("cloud189".equals(p.id)) return "COOKIE_LOGIN_USER=xxxxxx; ...";
+        if ("mobile139".equals(p.id)) return "Authorization: Basic cGM6xxxxxx";
+        if ("xunlei".equals(p.id) || "guangya".equals(p.id)) return "Authorization: Bearer eyJhbGciOi...";
+        if ("bili".equals(p.id)) return "SESSDATA=xxxxxx; ...";
         return "粘贴 Cookie / Token";
     }
 
@@ -962,48 +966,120 @@ new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
             if (json) {
                 JSONObject o = new JSONObject(v);
                 if (o.has("token_resp")) return v;
-                if (o.optString("access_token", "").isEmpty()) {
+                String at = firstNonEmpty(o, "access_token", "accessToken", "token");
+                String rt = firstNonEmpty(o, "refresh_token", "refreshToken");
+                if (at.isEmpty() && rt.isEmpty()) {
                     throw new IllegalArgumentException(
-                            p.name + " 的 JSON 里没有 access_token，看着不像登录凭据");
+                            p.name + " 的 JSON 里没有 access_token / refresh_token，看着不像登录凭据");
                 }
-                // 用户直接给了 token 响应体：补 deviceid 一层皮
-                return new JSONObject()
-                        .put("token_resp", o)
-                        .put("deviceid", randomDeviceId())
-                        .toString();
+                JSONObject tr = new JSONObject();
+                if (!at.isEmpty()) tr.put("access_token", cleanRawToken(at));
+                if (!rt.isEmpty()) tr.put("refresh_token", rt);
+                String tt = firstNonEmpty(o, "token_type", "tokenType");
+                if (!tt.isEmpty()) tr.put("token_type", tt);
+                // 直接从 OpenList 导出的 token JSON：保留 deviceid / captchaToken / client_id，
+                // 否则迅雷文件接口会因缺少 X-Captcha-Token 返回 captcha_invalid。
+                JSONObject out = new JSONObject().put("token_resp", tr);
+                String dev = firstNonEmpty(o, "deviceid", "deviceId");
+                out.put("deviceid", dev.isEmpty() ? randomDeviceId() : dev);
+                for (String k : new String[]{"captchaToken", "captcha_token", "CaptchaToken",
+                        "client_id", "clientId", "clientID", "space", "tokenType"}) {
+                    if (o.has(k) && !o.optString(k, "").isEmpty()) out.put(k, o.opt(k));
+                }
+                return out.toString();
             }
             // 裸 token：当成 access_token 包一层（jar 就是这么读的）
+            String rawToken = cleanRawToken(v);
+            if (rawToken.isEmpty()) throw new IllegalArgumentException(p.name + " 的 Token 为空");
             return new JSONObject()
-                    .put("token_resp", new JSONObject().put("access_token", v))
+                    .put("token_resp", new JSONObject().put("access_token", rawToken))
                     .put("deviceid", randomDeviceId())
                     .toString();
         }
         if ("ali".equals(p.id)) {
             if (!json) {
-                throw new IllegalArgumentException(
-                        "阿里要粘贴完整 token JSON（含 oauth.access_token 与 drive.drive_id），"
-                                + "裸 refresh_token 本端不换取，免得写进 jar 认不出的格式");
+                String rawToken = cleanRawToken(v);
+                if (rawToken.isEmpty()) throw new IllegalArgumentException("阿里云盘要粘贴网页 Bearer token");
+                return new JSONObject().put("accessToken", rawToken).toString();
             }
             JSONObject o = new JSONObject(v);
             JSONObject oauth = o.optJSONObject("oauth");
             JSONObject drive = o.optJSONObject("drive");
-            if (oauth == null || oauth.optString("access_token", "").isEmpty()) {
-                throw new IllegalArgumentException("阿里 token JSON 里缺 oauth.access_token");
+            String at = firstNonEmpty(o, "access_token", "accessToken", "refresh_token", "refreshToken");
+            if (at.isEmpty() && oauth != null) {
+                at = firstNonEmpty(oauth, "access_token", "accessToken", "refresh_token", "refreshToken");
             }
-            if (drive == null || drive.optString("drive_id", "").isEmpty()) {
-                throw new IllegalArgumentException("阿里 token JSON 里缺 drive.drive_id");
+            if (at.isEmpty()) {
+                throw new IllegalArgumentException("阿里云盘 token JSON 里缺 oauth.access_token 或 refresh_token");
             }
-            return v;
+            // drive_id 不再强制要求：有 refresh_token 时首次访问前会自动换取，
+            // 驱动也能从 user/default_drive_id 获取默认盘。
+            return withOpenListAliases(o);
         }
         if ("cloud123".equals(p.id)) {
-            // 账号密码走 /api/pan/login；这里只接受整段 JSON（Android 端导出的那份）
             if (!json) {
-                throw new IllegalArgumentException("123 请用手机号 + 密码登录，或粘贴完整的 token JSON");
+                String rawToken = cleanRawToken(v);
+                if (rawToken.isEmpty()) throw new IllegalArgumentException("123 云盘需要网页 JWT 或完整 token JSON");
+                return new JSONObject().put("access_token", rawToken).toString();
             }
-            return v;
+            return withOpenListAliases(new JSONObject(v));
         }
-        // 夸克/UC/百度：Cookie 串，原样写
+        if ("mobile139".equals(p.id)) {
+            String s = v;
+            if (s.regionMatches(true, 0, "Authorization:", 0, 14)) s = s.substring(14).trim();
+            if (s.isEmpty()) throw new IllegalArgumentException("中国移动云盘需要粘贴 Authorization（Basic ...）");
+            return s;
+        }
+        if ("baidu".equals(p.id) || "pan115".equals(p.id)) {
+            // OpenList APIPages 返回的完整 token JSON 里通常带 access_token / refresh_token，
+            // 自定义应用时字段名是 client_uid / client_key；统一补成驱动与刷新器认识的别名。
+            if (!json) return v;
+            return withOpenListAliases(new JSONObject(v));
+        }
+        if ("quark".equals(p.id)) {
+            if (!json) return v;
+            JSONObject o = new JSONObject(v);
+            String at = firstNonEmpty(o, "access_token", "accessToken");
+            String rt = firstNonEmpty(o, "refresh_token", "refreshToken");
+            if (at.isEmpty() && rt.isEmpty()) {
+                throw new IllegalArgumentException("夸克网盘 Token JSON 里没有 access_token / refresh_token，看着不像登录凭据");
+            }
+            if (rt.isEmpty()) {
+                throw new IllegalArgumentException("夸克网盘 OpenList Token 需要完整 JSON（含 refresh_token）才能自动续期，请重新从 OpenList Token 页复制");
+            }
+            if (!o.has("app_id")) {
+                String appId = firstNonEmpty(o, "client_uid", "clientId", "appId");
+                o.put("app_id", appId.isEmpty() ? core.PanAccounts.QUARK_DEFAULT_APP_ID : appId);
+            }
+            if (!o.has("sign_key")) {
+                String signKey = firstNonEmpty(o, "client_key", "clientSecret", "signKey");
+                o.put("sign_key", signKey.isEmpty() ? core.PanAccounts.QUARK_DEFAULT_SIGN_KEY : signKey);
+            }
+            return withOpenListAliases(o);
+        }
+        // UC：Cookie 串，原样写
         return v;
+    }
+
+    /** 兼容 OpenList Token（APIPages）字段命名：client_uid/client_key/secret_key → client_id/client_secret。 */
+    private static String withOpenListAliases(JSONObject o) throws Exception {
+        if (!o.has("client_id")) {
+            String cid = firstNonEmpty(o, "client_uid", "clientId", "clientID");
+            if (!cid.isEmpty()) o.put("client_id", cid);
+        }
+        if (!o.has("client_secret")) {
+            String secret = firstNonEmpty(o, "client_key", "clientSecret", "ClientSecret", "secret_key");
+            if (!secret.isEmpty()) o.put("client_secret", secret);
+        }
+        return o.toString();
+    }
+
+    /** 网页抓包常带 Authorization: Bearer 前缀；裸 token 落盘前去掉，驱动只拼一次 Bearer。 */
+    private static String cleanRawToken(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.regionMatches(true, 0, "Authorization:", 0, 14)) s = s.substring(14).trim();
+        if (s.regionMatches(true, 0, "Bearer ", 0, 7)) s = s.substring(7).trim();
+        return s;
     }
 
     /** 迅雷/光鸭的 deviceid：jar 自己也是随便生成一个 32 位小写串。 */
@@ -1014,47 +1090,127 @@ new Pan("cloud189", "天翼云盘", ".cloud189.txt", "cookie",
         return sb.toString();
     }
 
+    private static String firstNonEmpty(JSONObject o, String... keys) {
+        if (o == null) return "";
+        for (String k : keys) {
+            String v = o.optString(k, "").trim();
+            if (!v.isEmpty()) return v;
+        }
+        return "";
+    }
+
     /**
-     * POST /api/pan/login {site,passport,password}：账号密码登录（目前只有 123）。
+     * POST /api/pan/login {site,passport,password,smsCode?}：账号密码登录。
      *
-     * <p>协议照 jar 的 {@code merge.b.m.j()} 抄：先
-     * {@code login.123pan.com/api/user/sign_in} 换 token，再
-     * {@code open-api.123pan.com/api/v1/user/info} 补全用户信息，最后把两段
-     * 合成一个 JSON 写进 {@code .cloud123.txt}（jar 读的就是这个结构）。
+     * <p>123 走原有的 123 开放接口；其余网盘按 OpenList 上游实现：
+     * 天翼 189、移动 139、迅雷使用账号密码；139 触发风控时返回 needSms 并等待 smsCode。
      */
     public static void handleLogin(HttpExchange ex) throws Exception {
         JSONObject body = Api.readJson(ex);
         String site = body.optString("site", "cloud123");
         String passport = body.optString("passport", "").trim();
         String password = body.optString("password", "");
+        String smsCode = body.optString("smsCode", "").trim();
         Pan p = pan(site);
         if (p == null || !p.supports("password")) {
             Api.sendError(ex, 400, "该网盘不支持账号密码登录");
             return;
         }
         if (passport.isEmpty() || password.isEmpty()) {
-            Api.sendError(ex, 400, "手机号和密码都要填");
+            Api.sendError(ex, 400, "账号和密码都要填");
             return;
         }
         try {
-            JSONObject data = pan123Login(passport, password);
-            if (data == null) {
-                Api.sendError(ex, 401, "123 云盘登录失败：账号或密码不对");
+            if ("cloud123".equals(site)) {
+                JSONObject data = pan123Login(passport, password);
+                if (data == null) {
+                    Api.sendError(ex, 401, "123 云盘登录失败：账号或密码不对");
+                    return;
+                }
+                saveCookie(site, data.toString());
+                Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
                 return;
             }
-            saveCookie(site, data.toString());
+            String raw;
+            if ("cloud189".equals(site)) {
+                raw = core.PanLogin.loginCloud189(passport, password);
+            } else if ("mobile139".equals(site)) {
+                raw = core.PanLogin.loginMobile139(passport, password, smsCode);
+            } else if ("xunlei".equals(site)) {
+                raw = core.PanLogin.loginThunder(passport, password);
+            } else {
+                Api.sendError(ex, 400, p.name + " 暂不支持账号密码登录");
+                return;
+            }
+            JSONObject stored = storeCredential(site, raw);
+            if (!stored.optBoolean("ok", false)) {
+                Api.sendError(ex, 400, stored.optString("msg", "登录态格式不对"));
+                return;
+            }
             Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
+        } catch (core.PanLogin.SmsRequiredException e) {
+            Api.sendJson(ex, 200, new JSONObject()
+                    .put("ok", false).put("needSms", true).put("msg", e.getMessage()).toString());
         } catch (Exception e) {
-            core.LogBuffer.warn("pan", "123 登录失败：" + e.getClass().getSimpleName()
+            core.LogBuffer.warn("pan", p.name + " 登录失败：" + e.getClass().getSimpleName()
                     + " — " + String.valueOf(e.getMessage()));
-            String why = "登录请求失败，请检查网络";
+            String why = e.getMessage() == null ? "" : e.getMessage().trim();
             for (Throwable c = e; c != null; c = c.getCause()) {
                 if (c instanceof java.net.UnknownHostException) {
-                    why = "域名解析失败（login.123pan.com 不可达），若开了代理请确认该域名走代理";
+                    why = "域名解析失败（" + loginHost(p) + " 不可达），若开了代理请确认该域名走代理";
                     break;
                 }
             }
-            Api.sendError(ex, 502, why);
+            if (why.isEmpty()) why = "登录请求失败，请检查网络";
+            Api.sendError(ex, 401, why);
+        }
+    }
+
+    /** POST /api/pan/sms/send {site,phone,clientId}：光鸭短信验证码发送（OpenList 同款）。 */
+    public static void handleSmsSend(HttpExchange ex) throws Exception {
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "guangya");
+        Pan p = pan(site);
+        if (p == null || !p.supports("sms")) {
+            Api.sendError(ex, 400, "该网盘不支持短信登录");
+            return;
+        }
+        try {
+            if ("guangya".equals(site)) {
+                core.PanLogin.sendGuangyaSms(body.optString("phone", ""), body.optString("clientId", ""));
+            } else {
+                Api.sendError(ex, 400, p.name + " 暂不支持短信登录");
+                return;
+            }
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                    .put("msg", "验证码已发送").toString());
+        } catch (Exception e) {
+            core.LogBuffer.warn("pan", p.name + " 发送短信验证码失败：" + e.getMessage());
+            Api.sendError(ex, 400, e.getMessage() == null ? "发送验证码失败" : e.getMessage());
+        }
+    }
+
+    /** POST /api/pan/sms/verify {site,phone,clientId,code}：光鸭短信验证码换登录态。 */
+    public static void handleSmsVerify(HttpExchange ex) throws Exception {
+        JSONObject body = Api.readJson(ex);
+        String site = body.optString("site", "guangya");
+        Pan p = pan(site);
+        if (p == null || !p.supports("sms")) {
+            Api.sendError(ex, 400, "该网盘不支持短信登录");
+            return;
+        }
+        try {
+            String raw = core.PanLogin.verifyGuangyaSms(body.optString("phone", ""),
+                    body.optString("clientId", ""), body.optString("code", ""));
+            JSONObject stored = storeCredential(site, raw);
+            if (!stored.optBoolean("ok", false)) {
+                Api.sendError(ex, 400, stored.optString("msg", "登录态格式不对"));
+                return;
+            }
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true).toString());
+        } catch (Exception e) {
+            core.LogBuffer.warn("pan", p.name + " 短信登录失败：" + e.getMessage());
+            Api.sendError(ex, 401, e.getMessage() == null ? "短信验证失败" : e.getMessage());
         }
     }
 

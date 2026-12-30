@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -37,6 +37,10 @@ describe('网盘扫码登录：后端路由与注入', () => {
     // 否则会被 /api/{site}/{action} 兜底吃掉（AGENTS §4.3）。
     expect(qr).toBeLessThan(idx('"/api/webdav".equals(path)'))
     expect(cookie).toBeLessThan(idx('"/api/webdav".equals(path)'))
+    for (const p of ['"/api/pan/sms/send".equals(path)', '"/api/pan/sms/verify".equals(path)']) {
+      expect(idx(p), `缺少显式路由 ${p}`).toBeGreaterThan(-1)
+      expect(idx(p), `路由 ${p} 必须在 webdav 之前`).toBeLessThan(idx('"/api/webdav".equals(path)'))
+    }
   })
 
   it('play 分支在调用 playerContent 之前注入 cookie', () => {
@@ -168,7 +172,7 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
     w.unmount()
   })
 
-  it('Cookie/Token 型是粘贴框，夸克额外提供扫码与手动粘贴互切', async () => {
+  it('Cookie/Token 型是粘贴框，夸克额外提供扫码与粘贴 Cookie 互切', async () => {
     const cookieW = await openAt('baidu')
     expect(document.querySelector('textarea')).not.toBeNull()
     // Cookie/Token 方式同时给出手机扫码粘贴页入口
@@ -178,10 +182,10 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
 
     const qrW = await openAt('quark')
     const before = document.body.textContent || ''
-    expect(before).toContain('手动粘贴 Cookie')
+    expect(before).toContain('粘贴 Cookie')
     expect(document.querySelector('textarea')).toBeNull()
     const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-      (b.textContent || '').includes('手动粘贴 Cookie'),
+      (b.textContent || '').includes('粘贴 Cookie'),
     ) as HTMLButtonElement
     btn.click()
     await new Promise((r) => setTimeout(r, 10))
@@ -236,8 +240,10 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
 const STATUS_MULTI = vi.hoisted(() => ({
   ok: true,
   sites: [
-    { id: 'baidu', name: '百度网盘', kind: 'qr', methods: ['qr', 'cookie'], hint: '扫码或 Cookie', loggedIn: false },
+    { id: 'baidu', name: '百度网盘', kind: 'qr', methods: ['qr', 'cookie', 'token'], hint: '扫码或 Cookie', loggedIn: false },
     { id: 'cloud123', name: '123 云盘', kind: 'qr', methods: ['qr', 'password', 'token'], hint: '扫码 / 密码 / Token', loggedIn: false },
+    { id: 'ali', name: '阿里云盘', kind: 'token', methods: ['token'], hint: '粘贴 Token', loggedIn: false },
+    { id: 'quark', name: '夸克网盘', kind: 'qr', methods: ['qr', 'cookie', 'token'], hint: '扫码或 Cookie', loggedIn: false },
   ],
 }))
 
@@ -278,21 +284,72 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
     return w
   }
 
-  it('123 按 methods 显示三个方式并能切到手机号密码', async () => {
+  it('123 按 methods 显示四个方式并能切到账号密码', async () => {
     const w = await openWith('cloud123')
     const tabs = Array.from(document.querySelectorAll('button')).map((b) => b.textContent || '')
     expect(tabs.some((t) => t.includes('扫码登录'))).toBe(true)
-    expect(tabs.some((t) => t.includes('手机号 + 密码'))).toBe(true)
-    expect(tabs.some((t) => t.includes('粘贴 Token / JSON'))).toBe(true)
+    expect(tabs.some((t) => t.includes('账号密码'))).toBe(true)
+    expect(tabs.some((t) => t.includes('粘贴 Token'))).toBe(true)
+    expect(tabs.some((t) => t.trim() === 'OpenList Token')).toBe(true)
     expect(document.querySelector('img[alt="登录二维码"]')).not.toBeNull()
     const pwd = Array.from(document.querySelectorAll('button')).find((b) =>
-      (b.textContent || '').includes('手机号 + 密码'),
+      (b.textContent || '').includes('账号密码'),
     ) as HTMLButtonElement
     pwd.click()
     await w.vm.$nextTick()
     expect(document.querySelector('input[type="tel"]')).not.toBeNull()
     expect(document.querySelector('input[type="password"]')).not.toBeNull()
     w.unmount()
+  })
+
+  it('百度提供 OpenList Token 入口并提示粘贴完整 JSON', async () => {
+    const w = await openWith('baidu')
+    const tabs = Array.from(document.querySelectorAll('button')).map((b) => b.textContent || '')
+    expect(tabs.some((t) => t.trim() === 'OpenList Token')).toBe(true)
+    const tokenTab = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === 'OpenList Token',
+    ) as HTMLButtonElement
+    tokenTab.click()
+    await w.vm.$nextTick()
+    expect(document.querySelector('textarea')?.getAttribute('placeholder')).toContain('refresh_token')
+    expect(document.body.textContent || '').toContain('OpenList Token 获取页')
+    w.unmount()
+  })
+
+  it('各网盘同一登录形态的称呼、占位和指南一致', async () => {
+    const w = await openWith('ali')
+    const aliTabs = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent || '').trim()).filter(Boolean)
+    expect(aliTabs).toContain('粘贴 Token')
+    expect(aliTabs).toContain('OpenList Token')
+    expect(aliTabs).not.toContain('扫码登录')
+    expect(aliTabs).not.toContain('粘贴 Cookie')
+    const aliOpen = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === 'OpenList Token',
+    ) as HTMLButtonElement
+    aliOpen.click()
+    await w.vm.$nextTick()
+    const aliPlaceholder = document.querySelector('textarea')?.getAttribute('placeholder')
+    const aliText = document.body.textContent || ''
+    expect(aliPlaceholder).toBe('{"access_token":"...","refresh_token":"..."}')
+    expect(aliText).toContain('获取 OpenList Token：')
+    expect(aliText).toContain('风险自负，猫窝不承担相关责任')
+    expect(aliText).not.toContain('含刷新令牌：片库访问时')
+    w.unmount()
+
+    const q = await openWith('quark')
+    const quarkTabs = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent || '').trim())
+    expect(quarkTabs).toContain('扫码登录')
+    expect(quarkTabs).toContain('粘贴 Cookie')
+    expect(quarkTabs).toContain('OpenList Token')
+    expect(quarkTabs).not.toContain('粘贴 Token')
+    const qOpen = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === 'OpenList Token',
+    ) as HTMLButtonElement
+    qOpen.click()
+    await q.vm.$nextTick()
+    expect(document.querySelector('textarea')?.getAttribute('placeholder')).toBe(aliPlaceholder)
+    expect(document.body.textContent || '').toContain('获取 OpenList Token：')
+    q.unmount()
   })
 
   it('百度二维码用 img 渲染 data URL，scanned 时提示手机确认', async () => {
@@ -413,6 +470,159 @@ describe('网盘登录弹层：真正的 Token 刷新按钮', async () => {
     expect(text).toContain('已失效')
     expect(text).toContain('登录已失效：Cookie 已失效')
     expect(text).toContain('请重新登录')
+    w.unmount()
+  })
+})
+
+/* OpenList 同款登录补齐：天翼/移动/迅雷账号密码、139 风控补短信、光鸭短信两段式。 */
+const STATUS_ALIGN = vi.hoisted(() => ({
+  ok: true,
+  sites: [
+    { id: 'cloud189', name: '天翼云盘', kind: 'password', methods: ['password', 'cookie'], hint: '账号密码或 Cookie', loggedIn: false },
+    { id: 'mobile139', name: '中国移动云盘', kind: 'password', methods: ['password', 'token'], hint: '账号密码或 Authorization', loggedIn: false },
+    { id: 'xunlei', name: '迅雷网盘', kind: 'password', methods: ['password', 'token'], hint: '账号密码或 Token', loggedIn: false },
+    { id: 'guangya', name: '光鸭网盘', kind: 'sms', methods: ['sms', 'token'], hint: '短信或 Token', loggedIn: false },
+  ],
+}))
+
+function jsonResp(body: unknown) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  }
+}
+
+describe('网盘登录弹层：OpenList 同款登录补齐', async () => {
+  const { mount } = await import('@vue/test-utils')
+  const Dialog = (await import('../src/components/common/PanLoginDialog.vue')).default
+  const wrappers: Array<{ unmount: () => void }> = []
+  function cleanup(): void {
+    for (const old of wrappers.splice(0)) {
+      try {
+        old.unmount()
+      } catch {
+        /* 已手动卸载 */
+      }
+    }
+    document.body.innerHTML = ''
+  }
+  afterEach(cleanup)
+
+  async function open(site: string, handler?: (url: string, init?: RequestInit) => unknown) {
+    cleanup()
+    vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/pan/status')) return jsonResp(STATUS_ALIGN)
+      if (handler) {
+        const custom = handler(url, init)
+        if (custom) return jsonResp(custom)
+      }
+      return jsonResp({ ok: true })
+    }) as unknown as typeof fetch)
+    const w = mount(Dialog, { props: { open: true, site } })
+    wrappers.push(w)
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    return w
+  }
+
+  function clickButton(label: string): void {
+    const btn = Array.from(document.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim() === label,
+    ) as HTMLButtonElement | undefined
+    expect(btn, `找不到按钮：${label}`).toBeTruthy()
+    btn!.click()
+  }
+
+  it('天翼/迅雷显示账号密码方式与各自占位提示', async () => {
+    let w = await open('cloud189')
+    expect(document.querySelector('input[type="text"]')?.getAttribute('placeholder')).toContain('天翼账号（手机号 / 邮箱）')
+    expect(document.body.textContent || '').toContain('天翼')
+    cleanup()
+
+    w = await open('xunlei')
+    expect(document.querySelector('input[type="text"]')?.getAttribute('placeholder')).toContain('迅雷账号（手机号 / 邮箱 / 用户名）')
+    expect(document.body.textContent || '').toContain('账号密码')
+    w.unmount()
+    cleanup()
+  })
+
+  it('移动 139 触发风控后展示短信验证码输入框，二次提交带上 smsCode', async () => {
+    const bodies: string[] = []
+    let calls = 0
+    const w = await open('mobile139', (url, init) => {
+      if (url.includes('/api/pan/login')) {
+        calls += 1
+        bodies.push(String(init?.body || ''))
+        if (calls === 1) {
+          return { ok: false, needSms: true, msg: '139 邮箱触发短信验证，验证码已发送，请填写短信验证码后继续登录' }
+        }
+        return { ok: true }
+      }
+      return null
+    })
+    const inputs = Array.from(document.querySelectorAll('input')) as HTMLInputElement[]
+    const account = inputs[0]
+    const pwd = inputs[1]
+    account.value = '13800000000'
+    account.dispatchEvent(new Event('input', { bubbles: true }))
+    pwd.value = 'secret'
+    pwd.dispatchEvent(new Event('input', { bubbles: true }))
+    await w.vm.$nextTick()
+    clickButton('登录')
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    expect(document.body.textContent || '').toContain('短信验证码')
+    const codeInput = Array.from(document.querySelectorAll('input')).find((i) =>
+      (i.getAttribute('placeholder') || '').includes('短信验证码'),
+    ) as HTMLInputElement | undefined
+    expect(codeInput).toBeTruthy()
+    codeInput!.value = '123456'
+    codeInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    await w.vm.$nextTick()
+    clickButton('登录')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(bodies.length).toBe(2)
+    expect(bodies[1]).toContain('"smsCode":"123456"')
+    w.unmount()
+  })
+
+  it('光鸭短信登录先发验证码再校验，请求带 client_id', async () => {
+    const urls: string[] = []
+    const bodies: string[] = []
+    const w = await open('guangya', (url, init) => {
+      if (url.includes('/api/pan/sms/')) {
+        urls.push(url)
+        bodies.push(String(init?.body || ''))
+        if (url.includes('/send')) return { ok: true, msg: '验证码已发送' }
+        return { ok: true }
+      }
+      return null
+    })
+    const inputs = Array.from(document.querySelectorAll('input')) as HTMLInputElement[]
+    inputs[0].value = '13800000000'
+    inputs[0].dispatchEvent(new Event('input', { bubbles: true }))
+    inputs[1].value = 'client-123'
+    inputs[1].dispatchEvent(new Event('input', { bubbles: true }))
+    await w.vm.$nextTick()
+    clickButton('发送验证码')
+    await new Promise((r) => setTimeout(r, 20))
+    await w.vm.$nextTick()
+    expect(document.body.textContent || '').toContain('验证码已发送')
+    const codeInput = Array.from(document.querySelectorAll('input')).find((i) =>
+      (i.getAttribute('placeholder') || '').includes('短信验证码'),
+    ) as HTMLInputElement | undefined
+    codeInput!.value = '654321'
+    codeInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    await w.vm.$nextTick()
+    clickButton('登录')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(urls.some((u) => u.includes('/api/pan/sms/send'))).toBe(true)
+    expect(urls.some((u) => u.includes('/api/pan/sms/verify'))).toBe(true)
+    expect(bodies[0]).toContain('"clientId":"client-123"')
+    expect(bodies[1]).toContain('"code":"654321"')
     w.unmount()
   })
 })

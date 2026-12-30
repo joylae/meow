@@ -16,7 +16,7 @@ import { isAndroid } from '@/compat/ua'
 const DIRECT_MEDIA_EXT = /\.(mp4|mkv|flv|ts|m4s|mov|webm|avi|wmv|mp3|m4a|aac)(\?|#|$)/i
 
 /** 地址里已经写明是 HLS 清单 */
-const HLS_HINT = /\.m3u8|mpegurl/i
+const HLS_HINT = /\.m3u8|mpegurl|[?&]type=m3u8(?:&|$)/i
 
 /**
  * 该不该走 hls.js。

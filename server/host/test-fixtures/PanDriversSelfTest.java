@@ -66,6 +66,7 @@ public final class PanDriversSelfTest {
 
             for (String p : PROVIDERS) successSuite(p);
             quarkBigVideoPlay();
+            quarkOpenSuite();
             for (String p : PROVIDERS) errorSuite(p);
         } finally {
             server.stop(0);
@@ -189,6 +190,39 @@ public final class PanDriversSelfTest {
         check("quark play keeps cookie", contains(link.headers.get("Cookie"), "__puus=test"));
     }
 
+    private static void quarkOpenSuite() throws Exception {
+        JSONObject root = PanVault.read();
+        JSONObject old = root.optJSONObject("quark");
+        String oldProp = System.getProperty("meow.test.panTokenUrl.quarkOnline");
+        try {
+            String raw = new JSONObject()
+                    .put("access_token", "old_at")
+                    .put("refresh_token", "old_rt")
+                    .toString();
+            root.put("quark", entry(raw));
+            check("quark open vault write", PanVault.write(root));
+            System.setProperty("meow.test.panTokenUrl.quarkOnline", base("/quark/renewapi"));
+            JSONObject lib = lib("quark", "open");
+            JSONObject listed = PanLibrary.browse(lib, "");
+            check("quark open browse dirs", hasName(listed.optJSONArray("dirs"), "FolderA"));
+            check("quark open browse files", hasName(listed.optJSONArray("files"), "Video.mp4"));
+            PanLibrary.Link link = PanLibrary.link(lib, "Video.mp4");
+            check("quark open link url", "http://cdn/quark-open-video.mp4".equals(link.url));
+            check("quark open link cookie", contains(link.headers.get("Cookie"), "x_pan_client_id=app-from-refresh")
+                    && contains(link.headers.get("Cookie"), "x_pan_access_token=new_at"));
+            JSONObject saved = new JSONObject(PanVault.read().optJSONObject("quark").optString("cookie"));
+            check("quark open refresh stored", "new_rt".equals(saved.optString("refresh_token"))
+                    && "app-from-refresh".equals(saved.optString("app_id"))
+                    && "sign-from-refresh".equals(saved.optString("sign_key")));
+        } finally {
+            root = PanVault.read();
+            if (old != null) root.put("quark", old);
+            PanVault.write(root);
+            if (oldProp == null) System.clearProperty("meow.test.panTokenUrl.quarkOnline");
+            else System.setProperty("meow.test.panTokenUrl.quarkOnline", oldProp);
+        }
+    }
+
     private static void errorSuite(String provider) throws Exception {
         failProvider = provider;
         try {
@@ -259,9 +293,12 @@ public final class PanDriversSelfTest {
             return;
         }
         if (rest.equals("/api/loginStatus")) {
-            sendJson(ex, 200, "{\"login_info\":{\"bdstoken\":\"bdt\"}}");
+            sendJson(ex, 200, "{\"login_info\":{\"bdstoken\":\"bdt\",\"uk\":123,\"vip_type\":0}}");
         } else if (rest.equals("/api/gettemplatevariable")) {
-            sendJson(ex, 200, "{\"result\":{\"bdstoken\":\"bdt\"}}");
+            sendJson(ex, 200, "{\"errno\":0,\"result\":{\"bdstoken\":\"bdt\","
+                    + "\"sign1\":\"abc\",\"sign2\":\"function s(){}\",\"sign3\":\"key\",\"timestamp\":\"1700000000\"}}");
+        } else if (rest.equals("/api/download")) {
+            sendJson(ex, 200, "{\"errno\":0,\"dlink\":[{\"fs_id\":\"12\",\"dlink\":\"http://cdn/baidu-video.mp4\"}]}");
         } else if (rest.equals("/api/list")) {
             JSONObject folder = new JSONObject().put("fs_id", 11).put("server_filename", "FolderA")
                     .put("isdir", 1).put("server_mtime", 1700000000L);
@@ -277,6 +314,44 @@ public final class PanDriversSelfTest {
     }
 
     private static void quark(HttpExchange ex, String provider, String rest, String body) throws Exception {
+        if (rest.equals("/renewapi")) {
+            String query = ex.getRequestURI().getRawQuery();
+            if (!contains(query, "refresh_ui=old_rt") || !contains(query, "server_use=true")
+                    || !contains(query, "driver_txt=quarkyun_oa")) {
+                sendJson(ex, 200, "{\"text\":\"bad refresh request\"}");
+                return;
+            }
+            sendJson(ex, 200, new JSONObject()
+                    .put("access_token", "new_at").put("refresh_token", "new_rt")
+                    .put("app_id", "app-from-refresh").put("sign_key", "sign-from-refresh")
+                    .put("expires_in", 3600).toString());
+            return;
+        }
+        if (rest.startsWith("/open/v1/")) {
+            String appId = header(ex, "x-pan-client-id");
+            String tm = header(ex, "x-pan-tm");
+            String sig = header(ex, "x-pan-token");
+            String query = ex.getRequestURI().getRawQuery();
+            if (!"app-from-refresh".equals(appId) || tm.isEmpty() || sig.length() != 64
+                    || !contains(query, "access_token=new_at") || !contains(query, "req_id=")) {
+                sendJson(ex, 401, "{\"status\":401,\"errno\":14001,\"error_info\":\"access_token invalid\"}");
+                return;
+            }
+            if (rest.equals("/open/v1/file/list")) {
+                JSONArray files = new JSONArray()
+                        .put(new JSONObject().put("fid", "d1").put("filename", "FolderA").put("file_type", "0"))
+                        .put(new JSONObject().put("fid", "f1").put("filename", "Video.mp4")
+                                .put("file_type", "1").put("size", 1234).put("updated_at", 1700000000000L));
+                JSONObject data = new JSONObject().put("file_list", files).put("last_page", true);
+                sendJson(ex, 200, new JSONObject().put("status", 200).put("errno", 0)
+                        .put("data", data).toString());
+            } else if (rest.equals("/open/v1/file/get_download_url")) {
+                sendJson(ex, 200, "{\"status\":200,\"errno\":0,\"data\":{\"download_url\":\"http://cdn/quark-open-video.mp4\"}}");
+            } else {
+                sendJson(ex, 404, "{\"status\":404,\"errno\":404,\"error_info\":\"unknown\"}");
+            }
+            return;
+        }
         String ck = header(ex, "Cookie");
         String ua = header(ex, "User-Agent");
         if (!contains(ck, "__pus=test") || !contains(ua, provider.equals("quark") ? "quark-cloud-drive" : "uc-cloud-drive")) {
@@ -457,8 +532,8 @@ public final class PanDriversSelfTest {
                             .put("resType", 1).put("fileSize", 1234).put("utime", 1700000000L));
             JSONObject data = new JSONObject().put("list", list).put("total", 2);
             sendJson(ex, 200, new JSONObject().put("code", 0).put("msg", "success").put("data", data).toString());
-        } else if (rest.equals("/nd.bizuserres.s/v1/get_res_download_url")) {
-            sendJson(ex, 200, "{\"code\":0,\"data\":{\"signedUrl\":\"http://cdn/guangya-video.mp4\"}}");
+        } else if (rest.equals("/userres/v1/get_res_download_url")) {
+            sendJson(ex, 200, "{\"code\":0,\"data\":{\"signedURL\":\"http://cdn/guangya-video.mp4\"}}");
         } else {
             sendJson(ex, 404, "{\"code\":404,\"msg\":\"unknown\"}");
         }

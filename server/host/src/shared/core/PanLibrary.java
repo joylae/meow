@@ -30,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.CRC32;
 
 /**
  * 网盘片库：应用后端直接对接各家网盘，不经过 OpenList/AList 中转。
@@ -259,7 +260,8 @@ public final class PanLibrary {
         String p = trim(lib == null ? "" : lib.optString("provider", "")).toLowerCase(Locale.ROOT);
         switch (p) {
             case "baidu": return new BaiduDriver();
-            case "quark": return new QuarkDriver(false);
+            case "quark": return lib != null && lib.optBoolean("quarkOpen", false)
+                    ? new QuarkOpenDriver() : new QuarkDriver(false);
             case "uc": return new QuarkDriver(true);
             case "aliyun": return new AliyunDriver();
             case "pan115": return new Pan115Driver();
@@ -282,6 +284,9 @@ public final class PanLibrary {
         long size;
         String mtime = "";
         String pickCode = "";
+        String etag = "";
+        String s3KeyFlag = "";
+        int fileType = 0;
     }
 
     private static abstract class Driver {
@@ -300,10 +305,17 @@ public final class PanLibrary {
             return dir.id;
         }
 
+        /** 该源当前登录态的播放地址是否是 HLS m3u8（阿里网页 token 的 quick_video 是）。 */
+        boolean webHls(JSONObject lib) throws Exception {
+            return false;
+        }
+
         JSONObject browse(JSONObject lib, String rel) throws Exception {
             String r = cleanRel(rel);
             String folder = resolveFolder(lib, r);
             List<Node> items = list(lib, folder);
+            boolean hls = false;
+            try { hls = webHls(lib); } catch (Exception ignored) { }
             JSONArray dirs = new JSONArray();
             JSONArray files = new JSONArray();
             for (Node n : items) {
@@ -315,6 +327,7 @@ public final class PanLibrary {
                 if (!n.dir) {
                     o.put("size", Math.max(0, n.size));
                     o.put("type", mimeOf(n.name));
+                    if (hls) o.put("hls", true);
                 }
                 if (n.mtime != null && !n.mtime.isEmpty()) o.put("mtime", n.mtime);
                 if (n.dir) dirs.put(o);
@@ -503,27 +516,111 @@ public final class PanLibrary {
             return out;
         }
 
+        private JSONObject loginInfo(JSONObject lib) throws Exception {
+            JSONObject j = json("GET",
+                    "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1",
+                    webHeaders(lib), null);
+            JSONObject li = j.optJSONObject("login_info");
+            if (li == null) throw new IOException("百度网盘登录态失效：" + j.optString("errmsg", ""));
+            return li;
+        }
+
+        /**
+         * 网页端签名：/api/download 需要 gettemplatevariable 下发的 sign1/sign2/sign3/timestamp。
+         * 实测 sign2 是固定 RC4 变体函数，输入 (sign3 为 key, sign1 为明文)，输出按字节 Base64。
+         */
+        private String signDownload(String sign1, String sign2, String sign3) throws Exception {
+            if (sign3 == null || sign3.isEmpty() || sign1 == null) {
+                throw new IOException("百度网盘下载签名参数不完整");
+            }
+            int[] a = new int[256];
+            int[] p = new int[256];
+            int v = sign3.length();
+            for (int q = 0; q < 256; q++) {
+                a[q] = sign3.charAt(q % v);
+                p[q] = q;
+            }
+            int u = 0;
+            for (int q = 0; q < 256; q++) {
+                u = (u + p[q] + a[q]) & 255;
+                int t = p[q]; p[q] = p[u]; p[u] = t;
+            }
+            byte[] out = new byte[sign1.length()];
+            int i = 0;
+            u = 0;
+            for (int q = 0; q < sign1.length(); q++) {
+                i = (i + 1) & 255;
+                u = (u + p[i]) & 255;
+                int t = p[i]; p[i] = p[u]; p[u] = t;
+                int k = p[(p[i] + p[u]) & 255];
+                out[q] = (byte) (sign1.charAt(q) ^ k);
+            }
+            return Base64.getEncoder().encodeToString(out);
+        }
+
+        private String downloadLinkWeb(JSONObject lib, String bdstoken, String fileId, Node file) throws Exception {
+            JSONObject li = loginInfo(lib);
+            String uk = trim(li.optString("uk", ""));
+            int vip = li.optInt("vip_type", 0);
+            String fields = "%5B%22sign1%22%2C%22sign2%22%2C%22sign3%22%2C%22timestamp%22%5D";
+            JSONObject tv = json("GET",
+                    "https://pan.baidu.com/api/gettemplatevariable?fields=" + fields
+                            + "&channel=chunlei&clienttype=0&app_id=250528&web=1",
+                    webHeaders(lib), null);
+            JSONObject r = tv.optJSONObject("result");
+            if (tv.optInt("errno", 0) != 0 || r == null) {
+                throw new IOException("百度网盘取下载签名失败：errno=" + tv.optInt("errno", -1));
+            }
+            String sign = signDownload(r.optString("sign1", ""), r.optString("sign2", ""), r.optString("sign3", ""));
+            String ts = r.optString("timestamp", "");
+            String ids = fileId != null && !fileId.isEmpty() ? fileId : file.id;
+            String url = "https://pan.baidu.com/api/download?fidlist=" + enc("[" + ids + "]")
+                    + "&type=0&vip=" + vip + "&sign=" + enc(sign) + "&timestamp=" + enc(ts);
+            JSONObject j = json("GET", url, webHeaders(lib), null);
+            int errno = j.optInt("errno", 0);
+            JSONArray arr = j.optJSONArray("dlink");
+            String dlink = "";
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e == null) continue;
+                    String cand = trim(e.optString("dlink", ""));
+                    if (!cand.isEmpty()) {
+                        dlink = cand;
+                        if (ids.equals(e.optString("fs_id", ""))) break;
+                    }
+                }
+            }
+            if (dlink.isEmpty()) {
+                throw new IOException("百度网盘网页未返回下载地址：errno=" + errno
+                        + " " + j.optString("show_msg", j.optString("errmsg", "")));
+            }
+            return dlink;
+        }
+
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
             if (!cookie(lib).isEmpty()) {
                 String bdt = bdstoken(lib);
-                String url = "https://pan.baidu.com/api/filemetas?fsids=%5B" + enc(file.id)
-                        + "%5D&dlink=1&bdstoken=" + enc(bdt)
-                        + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
-                JSONObject j = json("GET", url, webHeaders(lib), null);
-                // 网页版 filemetas 返回的是 info 数组；老接口/部分版本是 list，两个都认
-                JSONArray arr = j.optJSONArray("info");
-                if (arr == null) arr = j.optJSONArray("list");
-                String dlink = arr == null || arr.length() == 0 ? ""
-                        : arr.optJSONObject(0).optString("dlink", "");
-                if (dlink.isEmpty()) {
-                    throw new IOException("百度网盘网页未返回文件信息：errno=" + j.optInt("errno", -1)
-                            + " " + j.optString("errmsg", ""));
+                String dlink;
+                try {
+                    dlink = downloadLinkWeb(lib, bdt, file.id, file);
+                } catch (Exception e) {
+                    // 兜底：老的 /api/filemetas 链路（部分账号/旧版浏览器仍可能返回可用直链）
+                    String url = "https://pan.baidu.com/api/filemetas?fsids=%5B" + enc(file.id)
+                            + "%5D&dlink=1&bdstoken=" + enc(bdt)
+                            + "&channel=chunlei&clienttype=0&app_id=250528&web=1";
+                    JSONObject j = json("GET", url, webHeaders(lib), null);
+                    JSONArray arr = j.optJSONArray("info");
+                    if (arr == null) arr = j.optJSONArray("list");
+                    dlink = arr == null || arr.length() == 0 ? ""
+                            : arr.optJSONObject(0).optString("dlink", "");
+                    if (dlink.isEmpty()) throw e;
                 }
                 Link l = new Link();
                 l.url = dlink;
                 l.headers.put("User-Agent", BROWSER_UA);
                 l.headers.put("Cookie", cookie(lib));
-                l.headers.put("Referer", "https://pan.baidu.com/");
+                l.headers.put("Referer", "https://pan.baidu.com/disk/home");
                 return l;
             }
             String token = access(lib);
@@ -595,6 +692,8 @@ public final class PanLibrary {
         private String base() { return uc ? "https://pc-api.uc.cn/1/clouddrive" : "https://drive.quark.cn/1/clouddrive"; }
         private String referer() { return uc ? "https://drive.uc.cn/" : "https://pan.quark.cn/"; }
         private String ua() { return uc ? UC_UA : QUARK_UA; }
+        /** UC 网页端当前 pr=UCBrowser；继续用旧 pr=ucpro 会被 pc-api 判成 guest（2026-12-30 抓包实测）。 */
+        private String pr() { return uc ? "pr=UCBrowser&fr=pc" : "pr=ucpro&fr=pc"; }
 
         private String cookieCacheKey(JSONObject lib) {
             return "quark-cookie|" + (uc ? "uc" : "quark") + "|" + lib.optString("id", "");
@@ -697,7 +796,7 @@ public final class PanLibrary {
             List<Node> out = new ArrayList<>();
             final int size = 100;
             for (int page = 1; page <= 40; page++) {
-                String url = base() + "/file/sort?pr=ucpro&fr=pc&pdir_fid=" + enc(fid)
+                String url = base() + "/file/sort?" + pr() + "&pdir_fid=" + enc(fid)
                         + "&_page=" + page + "&_size=" + size
                         + "&_fetch_total=1&fetch_all_file=1&fetch_risk_file_name=1"
                         + "&_sort=file_type:asc,updated_at:desc";
@@ -793,7 +892,7 @@ public final class PanLibrary {
                     .put("supports", "fmp4,m3u8")
                     .put("support_archive", 1);
             if (freeRight) body.put("use_right", "free_limit");
-            JSONObject j = qjson(lib, "POST", base() + "/file/v2/play?pr=ucpro&fr=pc", h, body.toString());
+            JSONObject j = qjson(lib, "POST", base() + "/file/v2/play?" + pr(), h, body.toString());
             int code = j.optInt("code", 0);
             if (code != 0) throw new IOException(j.optString("message", "获取播放地址失败"));
             JSONObject data = j.optJSONObject("data");
@@ -807,7 +906,7 @@ public final class PanLibrary {
                 String ck = headers(lib).get("Cookie");
                 if (ck != null && ck.contains("__puus=")) return;
                 try {
-                    qjson(lib, "GET", base() + "/config?pr=ucpro&fr=pc", headers(lib), null);
+                    qjson(lib, "GET", base() + "/config?" + pr(), headers(lib), null);
                 } catch (Exception ignored) {
                 }
                 ck = headers(lib).get("Cookie");
@@ -846,8 +945,8 @@ public final class PanLibrary {
             h.put("Content-Type", "application/json; charset=utf-8");
             String url = "";
             String downloadErr = "";
-            // 大视频优先拿转码流：直链限速会导致首播/拖动都极慢，转码流与夸克网页一致。
-            if (!uc && isVideo(file.name) && file.size >= 100L * 1024 * 1024) {
+            // 大视频优先拿转码流：直链限速会导致首播/拖动都极慢，转码流与夸克/UC 网页一致。
+            if (isVideo(file.name) && file.size >= 100L * 1024 * 1024) {
                 try {
                     String play = playUrl(lib, file.id, h);
                     h = headers(lib);
@@ -858,7 +957,7 @@ public final class PanLibrary {
             }
             try {
                 JSONObject body = new JSONObject().put("fids", new JSONArray().put(file.id));
-                JSONObject j = qjson(lib, "POST", base() + "/file/download?pr=ucpro&fr=pc", h, body.toString());
+                JSONObject j = qjson(lib, "POST", base() + "/file/download?" + pr(), h, body.toString());
                 h = headers(lib);
                 h.put("Content-Type", "application/json; charset=utf-8");
                 int code = j.optInt("code", 0);
@@ -876,7 +975,7 @@ public final class PanLibrary {
             } catch (Exception e) {
                 downloadErr = String.valueOf(e.getMessage());
             }
-            if (url.isEmpty() && !uc && isVideo(file.name)) {
+            if (url.isEmpty() && isVideo(file.name)) {
                 try {
                     String play = playUrl(lib, file.id, h);
                     h = headers(lib);
@@ -891,6 +990,130 @@ public final class PanLibrary {
             if (url.isEmpty()) throw new IOException(downloadErr.isEmpty() ? "夸克网盘未返回下载地址"
                     : (downloadErr.startsWith("夸克网盘") ? downloadErr : "夸克网盘：" + downloadErr));
             return remember(cacheKey, linkResult(url, h));
+        }
+    }
+
+    // ------------------------------------------------------------ 夸克 Open（OpenList Token）
+    /**
+     * 上游参考：OpenListTeam/OpenList quark_open 驱动（List / Link / request）。
+     * 只消费 OpenList Token 页授权得到的 access_token + refresh_token；
+     * 缺 app_id / sign_key 时补 OpenList 公开默认参数；renewapi 只返回新 token。
+     */
+    private static final class QuarkOpenDriver extends Driver {
+        private static final String API = "https://open-api-drive.quark.cn";
+        private static final String OPEN_UA = "go-resty/3.0.0-beta.1 (https://resty.dev)";
+
+        String defaultRoot() { return "0"; }
+
+        private String clientId(JSONObject lib) {
+            String s = trim(lib.optString("appId", ""));
+            if (s.isEmpty()) throw new IllegalArgumentException("夸克网盘 Open Token 缺少 app_id，请重新从 OpenList Token 页获取并粘贴完整 JSON");
+            return s;
+        }
+
+        private String signKey(JSONObject lib) {
+            String s = trim(lib.optString("signKey", ""));
+            if (s.isEmpty()) throw new IllegalArgumentException("夸克网盘 Open Token 缺少 sign_key，请重新从 OpenList Token 页获取并粘贴完整 JSON");
+            return s;
+        }
+
+        private String access(JSONObject lib) {
+            String s = trim(lib.optString("accessToken", ""));
+            if (s.isEmpty()) throw new IllegalArgumentException("夸克网盘 Open Token 缺少 accessToken，请重新登录");
+            return s;
+        }
+
+        private static String sha256Hex(String text) throws Exception {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] b = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(b.length * 2);
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            return sb.toString();
+        }
+
+        private JSONObject request(JSONObject lib, String method, String path, JSONObject body)
+                throws Exception {
+            String m = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
+            String appId = clientId(lib);
+            String signKey = signKey(lib);
+            String access = access(lib);
+            String tm = String.valueOf(System.currentTimeMillis());
+            String panToken = sha256Hex(m + "&" + path + "&" + tm + "&" + signKey);
+            String reqId = java.util.UUID.randomUUID().toString();
+            String url = API + path + "?req_id=" + enc(reqId) + "&access_token=" + enc(access);
+            Map<String, String> h = new LinkedHashMap<>();
+            h.put("Accept", "application/json, text/plain, */*");
+            h.put("User-Agent", OPEN_UA);
+            h.put("x-pan-tm", tm);
+            h.put("x-pan-token", panToken);
+            h.put("x-pan-client-id", appId);
+            h.put("Content-Type", "application/json; charset=utf-8");
+            JSONObject j = json(m, url, h, body == null ? null : body.toString());
+            int status = j.optInt("status", 200);
+            int errno = j.optInt("errno", 0);
+            String error = j.optString("error_info", j.optString("message", ""));
+            if (status >= 400 || errno != 0) {
+                // OpenList quark_open 在 access_token 失效时返回 status=-1, errno=11001/14001；
+                // 带上「登录已失效」，PanLibrary.withAuth 才会触发一次刷新并重试。
+                String prefix = (status == -1 && (errno == 11001 || errno == 14001))
+                        ? "夸克网盘开放接口 登录已失效 errno="
+                        : "夸克网盘开放接口 errno=";
+                throw new IOException(prefix + errno + (error.isEmpty() ? "" : " " + error));
+            }
+            return j;
+        }
+
+        List<Node> list(JSONObject lib, String fid) throws Exception {
+            List<Node> out = new ArrayList<>();
+            String parent = trim(fid).isEmpty() ? defaultRoot() : fid;
+            String cursorToken = "";
+            String cursorVersion = "";
+            for (int page = 1; page <= 40; page++) {
+                JSONObject body = new JSONObject()
+                        .put("parent_fid", parent)
+                        .put("size", 100)
+                        .put("sort", "file_name:asc");
+                if (!cursorToken.isEmpty()) {
+                    body.put("query_cursor", new JSONObject()
+                            .put("version", cursorVersion).put("token", cursorToken));
+                }
+                JSONObject j = request(lib, "POST", "/open/v1/file/list", body);
+                JSONObject data = j.optJSONObject("data");
+                JSONArray arr = data == null ? null : data.optJSONArray("file_list");
+                if (arr == null || arr.length() == 0) break;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e == null) continue;
+                    Node n = new Node();
+                    n.id = e.optString("fid", "");
+                    n.name = e.optString("filename", e.optString("file_name", ""));
+                    n.dir = "0".equals(e.optString("file_type", ""));
+                    n.size = e.optLong("size", 0);
+                    long mt = e.optLong("updated_at", e.optLong("created_at", 0));
+                    n.mtime = mt > 0 ? iso(mt) : "";
+                    out.add(n);
+                }
+                if (data == null || data.optBoolean("last_page", true)) break;
+                JSONObject cursor = data.optJSONObject("next_query_cursor");
+                if (cursor == null) break;
+                cursorToken = cursor.optString("token", "");
+                cursorVersion = cursor.optString("version", "");
+                if (cursorToken.isEmpty()) break;
+            }
+            return out;
+        }
+
+        Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            JSONObject body = new JSONObject().put("fid", file.id);
+            JSONObject j = request(lib, "POST", "/open/v1/file/get_download_url", body);
+            JSONObject data = j.optJSONObject("data");
+            String url = trim(data == null ? "" : data.optString("download_url", ""));
+            if (url.isEmpty()) throw new IOException("夸克网盘未返回下载地址");
+            Link l = new Link();
+            l.url = url;
+            l.headers.put("Cookie", "x_pan_client_id=" + clientId(lib)
+                    + "; x_pan_access_token=" + access(lib));
+            return l;
         }
     }
 
@@ -909,61 +1132,151 @@ public final class PanLibrary {
             throw new IllegalArgumentException("阿里云盘登录态缺少 accessToken，请重新登录");
         }
 
+        /** 网页端登录的 JWT：payload 的 customJson 带 www.alipan.com 来源；OpenAPI token 走 openapi.alipan.com。 */
+        private boolean looksWebToken(String token) {
+            try {
+                String[] parts = token.split("\\.");
+                if (parts.length < 2) return false;
+                String b64 = parts[1].replace('-', '+').replace('_', '/');
+                while (b64.length() % 4 != 0) b64 += "=";
+                JSONObject p = new JSONObject(new String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8));
+                String custom = p.optString("customJson", "");
+                return custom.contains("www.alipan.com") || custom.contains("alipan.com");
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private String modeKey(JSONObject lib, String token) {
+            return "aliyun-mode|" + lib.optString("id", "") + "|" + token;
+        }
+
+        private boolean webMode(JSONObject lib, String token, boolean probe) {
+            String k = modeKey(lib, token);
+            String m = AUX.get(k);
+            if ("web".equals(m)) return true;
+            if ("open".equals(m)) return false;
+            if (probe) return looksWebToken(token);
+            return false;
+        }
+
+        @Override
+        boolean webHls(JSONObject lib) throws Exception {
+            return webMode(lib, access(lib), true);
+        }
+
+        private Map<String, String> webHeaders(String token) {
+            return h("Authorization", "Bearer " + token,
+                    "Content-Type", "application/json; charset=utf-8",
+                    "User-Agent", BROWSER_UA,
+                    "origin", "https://www.alipan.com",
+                    "referer", "https://www.alipan.com/");
+        }
+
         private String driveId(JSONObject lib, String token) throws Exception {
             String d = trim(lib.optString("driveId", ""));
             if (!d.isEmpty()) return d;
             String ck = "aliyun-drive|" + lib.optString("id", "") + "|" + token;
             if (AUX.containsKey(ck)) return AUX.get(ck);
-            JSONObject j = json("GET", "https://openapi.alipan.com/adrive/v1.0/user/getDriveInfo",
-                    h("Authorization", "Bearer " + token), null);
+            if (!webMode(lib, token, true)) {
+                try {
+                    JSONObject j = json("POST", "https://openapi.alipan.com/adrive/v1.0/user/getDriveInfo",
+                            h("Authorization", "Bearer " + token, "Content-Type", "application/json; charset=utf-8"),
+                            "{}");
+                    d = trim(j.optString("default_drive_id", ""));
+                    if (d.isEmpty()) d = trim(j.optString("drive_id", ""));
+                    if (d.isEmpty()) {
+                        JSONArray arr = j.optJSONArray("drive_list");
+                        if (arr != null && arr.length() > 0) d = trim(arr.optJSONObject(0).optString("drive_id", ""));
+                    }
+                    if (!d.isEmpty()) {
+                        AUX.put(modeKey(lib, token), "open");
+                        AUX.put(ck, d);
+                        return d;
+                    }
+                } catch (Exception e) {
+                    if (!looksWebToken(token)) throw e;
+                }
+            }
+            JSONObject j = json("POST", "https://api.aliyundrive.com/v2/user/get", webHeaders(token), "{}");
             d = trim(j.optString("default_drive_id", ""));
             if (d.isEmpty()) d = trim(j.optString("drive_id", ""));
-            if (d.isEmpty()) {
-                JSONArray arr = j.optJSONArray("drive_list");
-                if (arr != null && arr.length() > 0) d = trim(arr.optJSONObject(0).optString("drive_id", ""));
-            }
             if (d.isEmpty()) throw new IllegalArgumentException("阿里云盘无法获取 Drive ID，请在片库配置里填写 Drive ID");
+            AUX.put(modeKey(lib, token), "web");
             AUX.put(ck, d);
             return d;
         }
 
-        List<Node> list(JSONObject lib, String folderId) throws Exception {
-            String token = access(lib);
-            String drive = driveId(lib, token);
+        private List<Node> parseList(JSONObject j) throws Exception {
+            if (j.has("code") && !j.optString("code", "").isEmpty()) {
+                throw new IOException("阿里云盘 " + j.optString("code", "") + " " + j.optString("message", ""));
+            }
+            List<Node> out = new ArrayList<>();
+            JSONArray arr = j.optJSONArray("items");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e == null) continue;
+                    Node n = new Node();
+                    n.id = e.optString("file_id", "");
+                    n.name = e.optString("name", "");
+                    n.dir = "folder".equals(e.optString("type", ""));
+                    n.size = e.optLong("size", 0);
+                    n.mtime = e.optString("updated_at", "");
+                    out.add(n);
+                }
+            }
+            return out;
+        }
+
+        private List<Node> listWeb(JSONObject lib, String token, String drive, String folderId) throws Exception {
             List<Node> out = new ArrayList<>();
             String marker = "";
             for (int guard = 0; guard < 40; guard++) {
                 JSONObject body = new JSONObject()
                         .put("drive_id", drive)
                         .put("parent_file_id", folderId == null || folderId.isEmpty() ? "root" : folderId)
-                        .put("limit", 200)
-                        .put("marker", marker)
-                        .put("order_by", "name")
-                        .put("order_direction", "ASC");
-                JSONObject j = json("POST", "https://openapi.alipan.com/adrive/v1.0/openFile/list",
-                        h("Authorization", "Bearer " + token, "Content-Type", "application/json; charset=utf-8"),
-                        body.toString());
-                if (j.has("code") && !j.optString("code", "").isEmpty()) {
-                    throw new IOException("阿里云盘 " + j.optString("code", "") + " " + j.optString("message", ""));
-                }
-                JSONArray arr = j.optJSONArray("items");
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject e = arr.optJSONObject(i);
-                        if (e == null) continue;
-                        Node n = new Node();
-                        n.id = e.optString("file_id", "");
-                        n.name = e.optString("name", "");
-                        n.dir = "folder".equals(e.optString("type", ""));
-                        n.size = e.optLong("size", 0);
-                        n.mtime = e.optString("updated_at", "");
-                        out.add(n);
-                    }
-                }
+                        .put("limit", 200).put("all", false)
+                        .put("order_by", "name").put("order_direction", "ASC").put("fields", "*");
+                JSONObject j = json("POST",
+                        "https://api.aliyundrive.com/adrive/v3/file/list?jsonmask=next_marker%2Citems",
+                        webHeaders(token), body.toString());
+                out.addAll(parseList(j));
                 marker = j.optString("next_marker", "");
-                if (marker.isEmpty()) break;
+                if (marker.isEmpty() || "null".equalsIgnoreCase(marker)) break;
             }
             return out;
+        }
+
+        List<Node> list(JSONObject lib, String folderId) throws Exception {
+            String token = access(lib);
+            String drive = driveId(lib, token);
+            boolean web = webMode(lib, token, true);
+            if (!web) {
+                try {
+                    List<Node> out = new ArrayList<>();
+                    String marker = "";
+                    for (int guard = 0; guard < 40; guard++) {
+                        JSONObject body = new JSONObject()
+                                .put("drive_id", drive)
+                                .put("parent_file_id", folderId == null || folderId.isEmpty() ? "root" : folderId)
+                                .put("limit", 200).put("marker", marker)
+                                .put("order_by", "name").put("order_direction", "ASC");
+                        JSONObject j = json("POST", "https://openapi.alipan.com/adrive/v1.0/openFile/list",
+                                h("Authorization", "Bearer " + token, "Content-Type", "application/json; charset=utf-8"),
+                                body.toString());
+                        out.addAll(parseList(j));
+                        marker = j.optString("next_marker", "");
+                        if (marker.isEmpty() || "null".equalsIgnoreCase(marker)) break;
+                    }
+                    return out;
+                } catch (Exception e) {
+                    if (!looksWebToken(token)) throw e;
+                    // OpenAPI 拒收网页端 token 时切到网页接口重试
+                    AUX.put(modeKey(lib, token), "web");
+                }
+            }
+            return listWeb(lib, token, drive, folderId);
         }
 
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
@@ -971,12 +1284,70 @@ public final class PanLibrary {
             String drive = driveId(lib, token);
             JSONObject body = new JSONObject()
                     .put("drive_id", drive).put("file_id", file.id).put("expire_sec", 14400);
-            JSONObject j = json("POST", "https://openapi.alipan.com/adrive/v1.0/openFile/getDownloadUrl",
-                    h("Authorization", "Bearer " + token, "Content-Type", "application/json; charset=utf-8"),
-                    body.toString());
+            boolean web = webMode(lib, token, true);
+            JSONObject j;
+            if (!web) {
+                try {
+                    j = json("POST", "https://openapi.alipan.com/adrive/v1.0/openFile/getDownloadUrl",
+                            h("Authorization", "Bearer " + token, "Content-Type", "application/json; charset=utf-8"),
+                            body.toString());
+                } catch (Exception e) {
+                    if (!looksWebToken(token)) throw e;
+                    AUX.put(modeKey(lib, token), "web");
+                    web = true;
+                    j = null;
+                }
+            } else {
+                j = null;
+            }
+            if (web) {
+                j = json("POST", "https://api.aliyundrive.com/v2/file/get_download_url",
+                        webHeaders(token), body.toString());
+            }
             String url = j.optString("url", "");
-            if (url.isEmpty()) throw new IOException("阿里云盘未返回下载地址：" + j.optString("message", ""));
+            if (url.isEmpty()) url = j.optString("download_url", "");
             Link l = new Link();
+            if (url.isEmpty() && web) {
+                /*
+                 * 网页端 token 的 get_download_url 实测返回空 url；网页播放器走
+                 * /v2/file/get_video_preview_play_info 拿 quick_video 的 m3u8。
+                 * 这里返回 m3u8 上游地址，由片库流端点按 HLS 清单代理（见 LibraryRoutes）。
+                 */
+                JSONObject pb = new JSONObject().put("drive_id", drive).put("file_id", file.id);
+                JSONObject pj = json("POST", "https://api.aliyundrive.com/v2/file/get_video_preview_play_info",
+                        webHeaders(token), pb.toString());
+                JSONObject vp = pj.optJSONObject("video_preview_play_info");
+                JSONArray tasks = vp == null ? null : vp.optJSONArray("live_transcoding_task_list");
+                if (tasks == null || tasks.length() == 0) {
+                    tasks = vp == null ? null : vp.optJSONArray("quick_video_list");
+                }
+                String best = "";
+                int bestScore = -1;
+                if (tasks != null) {
+                    for (int i = 0; i < tasks.length(); i++) {
+                        JSONObject t = tasks.optJSONObject(i);
+                        if (t == null) continue;
+                        String u = trim(t.optString("url", ""));
+                        if (u.isEmpty()) continue;
+                        int score = t.optInt("template_width", 0) * t.optInt("template_height", 0);
+                        if ("finished".equals(t.optString("status", "")) && score >= bestScore) {
+                            bestScore = score;
+                            best = u;
+                        } else if (best.isEmpty() && score >= bestScore) {
+                            bestScore = score;
+                            best = u;
+                        }
+                    }
+                }
+                if (best.isEmpty()) {
+                    throw new IOException("阿里云盘未返回播放地址：" + pj.optString("message", pj.optString("code", "")));
+                }
+                l.url = best;
+                l.headers.put("Referer", "https://www.alipan.com/");
+                l.headers.put("User-Agent", BROWSER_UA);
+                return l;
+            }
+            if (url.isEmpty()) throw new IOException("阿里云盘未返回下载地址：" + j.optString("message", ""));
             l.url = url;
             l.headers.put("Referer", "https://www.alipan.com/");
             return l;
@@ -990,6 +1361,7 @@ public final class PanLibrary {
      * 端点与 OpenAPI 路径和上游一致；无账号时由 PanDriversSelfTest 锁定字段与错误码映射。
      */
     private static final class Pan123Driver extends Driver {
+        private static final String WEB_TABLE = "adefghlmyijnopkqrstubcvwsz";
         String defaultRoot() { return "0"; }
 
         private String access(JSONObject lib) throws Exception {
@@ -1015,12 +1387,137 @@ public final class PanLibrary {
             return at;
         }
 
+        /** 网页端登录的 JWT（payload 带 username / login_type）走 yun.123pan.com 网页接口。 */
+        private boolean isWebToken(String token) {
+            try {
+                String[] parts = token.split("\\.");
+                if (parts.length < 2) return false;
+                String b64 = parts[1].replace('-', '+').replace('_', '/');
+                while (b64.length() % 4 != 0) b64 += "=";
+                JSONObject p = new JSONObject(new String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8));
+                return p.has("username") || p.has("login_type") || p.has("nickname");
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private Map<String, String> webHeaders(String token) {
+            return h("authorization", "Bearer " + token,
+                    "origin", "https://yun.123pan.com",
+                    "referer", "https://yun.123pan.com/",
+                    "user-agent", BROWSER_UA,
+                    "platform", "web",
+                    "app-version", "3",
+                    "content-type", "application/json; charset=utf-8");
+        }
+
+        private long crc32(String s) {
+            CRC32 c = new CRC32();
+            c.update(s.getBytes(StandardCharsets.UTF_8));
+            return c.getValue();
+        }
+
+        private String[] signPath(String path) throws Exception {
+            String random = String.valueOf((int) (Math.random() * 10000000));
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMddHHmm", Locale.ROOT);
+            fmt.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+            String ns = fmt.format(new Date());
+            StringBuilder mapped = new StringBuilder();
+            for (int i = 0; i < ns.length(); i++) mapped.append(WEB_TABLE.charAt(ns.charAt(i) - '0'));
+            String ts = String.valueOf(System.currentTimeMillis() / 1000L);
+            String timeSign = String.valueOf(crc32(mapped.toString()));
+            String data = ts + "|" + random + "|" + path + "|web|3|" + timeSign;
+            String dataSign = String.valueOf(crc32(data));
+            return new String[]{timeSign, ts + "-" + random + "-" + dataSign};
+        }
+
+        private String signedWebUrl(String raw) throws Exception {
+            String path = new java.net.URL(raw).getPath();
+            String[] kv = signPath(path);
+            return raw + (raw.contains("?") ? "&" : "?") + enc(kv[0]) + "=" + enc(kv[1]);
+        }
+
+        private List<Node> listWeb(JSONObject lib, String token, String folderId) throws Exception {
+            List<Node> out = new ArrayList<>();
+            for (int page = 1; page <= 40; page++) {
+                String pid = folderId == null || folderId.isEmpty() ? "0" : folderId;
+                String url = "https://yun.123pan.com/b/api/file/list/new?driveId=0&limit=100&next=0"
+                        + "&orderBy=file_id&orderDirection=desc&parentFileId=" + enc(pid)
+                        + "&trashed=false&SearchData=&Page=" + page
+                        + "&OnlyLookAbnormalFile=0&event=homeListFile&operateType=4&inDirectSpace=false";
+                JSONObject j = json("GET", signedWebUrl(url), webHeaders(token), null);
+                int code = j.optInt("code", 0);
+                if (code != 0) throw new IOException("123 云盘 " + j.optString("message", "请求失败"));
+                JSONObject data = j.optJSONObject("data");
+                JSONArray arr = data == null ? null : data.optJSONArray("InfoList");
+                if (arr == null || arr.length() == 0) break;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e == null) continue;
+                    Node n = new Node();
+                    n.id = e.optString("FileId", "");
+                    n.name = e.optString("FileName", "");
+                    n.fileType = e.optInt("Type", 0);
+                    n.dir = n.fileType == 1;
+                    n.size = e.optLong("Size", 0);
+                    n.mtime = e.optString("UpdateAt", "");
+                    n.etag = e.optString("Etag", "");
+                    n.s3KeyFlag = e.optString("S3KeyFlag", "");
+                    out.add(n);
+                }
+                String next = data.optString("Next", "");
+                if (next.isEmpty() || "-1".equals(next) || arr.length() < 100) break;
+            }
+            return out;
+        }
+
+        private String decodeWebDownload(String raw) {
+            try {
+                java.net.URL u = new java.net.URL(raw);
+                String q = u.getQuery();
+                if (q != null) for (String p : q.split("&")) {
+                    int eq = p.indexOf('=');
+                    if (eq <= 0 || !"params".equals(p.substring(0, eq))) continue;
+                    String val = java.net.URLDecoder.decode(p.substring(eq + 1), "UTF-8");
+                    try {
+                        String decoded = new String(Base64.getDecoder().decode(val), StandardCharsets.UTF_8);
+                        if (decoded.startsWith("http")) return decoded;
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return raw;
+        }
+
+        private Link linkWeb(JSONObject lib, String token, Node file) throws Exception {
+            long fid = 0;
+            try { fid = Long.parseLong(file.id); } catch (Exception ignored) { }
+            JSONObject body = new JSONObject()
+                    .put("driveId", 0).put("etag", file.etag).put("fileId", fid)
+                    .put("fileName", file.name).put("s3keyFlag", file.s3KeyFlag)
+                    .put("size", file.size).put("type", file.fileType);
+            JSONObject j = json("POST", signedWebUrl("https://yun.123pan.com/b/api/file/download_info"),
+                    webHeaders(token), body.toString());
+            int code = j.optInt("code", 0);
+            if (code != 0) throw new IOException("123 云盘 " + j.optString("message", "获取下载地址失败"));
+            JSONObject data = j.optJSONObject("data");
+            String raw = data == null ? "" : data.optString("DownloadUrl", "");
+            if (raw.isEmpty()) throw new IOException("123 云盘未返回下载地址");
+            Link l = new Link();
+            l.url = decodeWebDownload(raw);
+            l.headers.put("Referer", "https://yun.123pan.com/");
+            return l;
+        }
+
         private Map<String, String> authHeaders(JSONObject lib) throws Exception {
             return h("authorization", "Bearer " + access(lib), "platform", "open_platform",
                     "Content-Type", "application/json; charset=utf-8");
         }
 
         List<Node> list(JSONObject lib, String folderId) throws Exception {
+            String token = access(lib);
+            if (isWebToken(token)) return listWeb(lib, token, folderId);
             List<Node> out = new ArrayList<>();
             long last = 0;
             for (int guard = 0; guard < 40; guard++) {
@@ -1052,6 +1549,8 @@ public final class PanLibrary {
         }
 
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            String token = access(lib);
+            if (isWebToken(token)) return linkWeb(lib, token, file);
             String url = "https://open-api.123pan.com/api/v1/file/download_info?fileId=" + enc(file.id);
             JSONObject j = json("GET", url, authHeaders(lib), null);
             int code = j.optInt("code", 0);
@@ -1366,14 +1865,20 @@ public final class PanLibrary {
             String url = "https://cloud.189.cn/api/portal/getFileInfo.action?fileId=" + enc(file.id)
                     + "&noCache=" + System.nanoTime();
             JSONObject j = json("GET", url, headers(lib), null);
-            String u = j.optString("fileDownloadUrl", "");
+            String u = j.optString("downloadUrl", "");
+            if (u.isEmpty()) u = j.optString("fileDownloadUrl", "");
             if (u.isEmpty()) throw new IOException("天翼云盘未返回下载地址");
             if (u.startsWith("//")) u = "https:" + u;
             else if (u.startsWith("http://")) u = "https://" + u.substring(7);
             String loc = u;
+            String cookie = trim(lib.optString("cookie", ""));
             for (int i = 0; i < 2; i++) {
                 try {
-                    Request req = new Request.Builder().url(testApiUrl(loc)).head().header("User-Agent", BROWSER_UA).build();
+                    Request req = new Request.Builder().url(testApiUrl(loc)).head()
+                            .header("User-Agent", BROWSER_UA)
+                            .header("Cookie", cookie)
+                            .header("Referer", "https://cloud.189.cn/")
+                            .build();
                     Response r = NO_REDIRECT.newCall(req).execute();
                     try {
                         if (r.code() >= 300 && r.code() < 400 && r.header("Location") != null) {
@@ -1432,8 +1937,8 @@ public final class PanLibrary {
             h.put("Mcloud-Client", "10701");
             h.put("Mcloud-Route", "001");
             h.put("Mcloud-Sign", ts + "," + rand + "," + sign);
-            h.put("Mcloud-Version", "7.14.0");
-            h.put("x-DeviceInfo", "||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||");
+            h.put("Mcloud-Version", "7.18.3");
+            h.put("x-DeviceInfo", "||9|7.18.3|chrome|120.0.0.0|||windows 10||zh-CN|||");
             h.put("x-huawei-channelSrc", "10000034");
             h.put("x-inner-ntwk", "2");
             h.put("x-m4c-caller", "PC");
@@ -1442,7 +1947,7 @@ public final class PanLibrary {
             h.put("X-Yun-Api-Version", "v1");
             h.put("X-Yun-App-Channel", "10000034");
             h.put("X-Yun-Channel-Source", "10000034");
-            h.put("X-Yun-Client-Info", "||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||");
+            h.put("X-Yun-Client-Info", "||9|7.18.3|chrome|120.0.0.0|||windows 10||zh-CN|||");
             h.put("X-Yun-Module-Type", "100");
             h.put("X-Yun-Svc-Type", "1");
             h.put("Origin", "https://yun.139.com");
@@ -1509,7 +2014,9 @@ public final class PanLibrary {
                     out.add(n);
                 }
                 cursor = data.optString("nextPageCursor", "");
-                if (cursor.isEmpty()) break;
+                // 接口末页会给 nextPageCursor: null；org.json 可能把它读成字符串 "null"，
+                // 再拿它当游标请求下一页会被服务端判「游标已过期(00010020)」。
+                if (cursor.isEmpty() || "null".equalsIgnoreCase(cursor)) break;
             }
             return out;
         }
@@ -1539,6 +2046,18 @@ public final class PanLibrary {
      * 客户端头（x-device-id / x-client-id）与上游对齐；无真实账号，靠 PanDriversSelfTest 锁契约。
      */
     private static final class ThunderDriver extends Driver {
+        private static final String XL_WEB_CLIENT_ID = "Xqp0kJBXWhwaTpB6";
+        private static final String XL_WEB_VERSION = "1.93.56";
+        private static final String XL_WEB_UA =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                        + "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
+        private static final class WebCap {
+            final String token;
+            final long expiresAt;
+            WebCap(String token, long expiresAt) { this.token = token; this.expiresAt = expiresAt; }
+        }
+        private static final Map<String, WebCap> WEB_CAPS = new java.util.concurrent.ConcurrentHashMap<>();
+
         String defaultRoot() { return ""; }
 
         private String deviceId(JSONObject lib) {
@@ -1554,11 +2073,24 @@ public final class PanLibrary {
             throw new IllegalArgumentException("迅雷云盘登录态缺少 accessToken，请重新登录");
         }
 
-        private Map<String, String> apiHeaders(JSONObject lib) throws Exception {
+        private Map<String, String> apiHeaders(JSONObject lib, String action) throws Exception {
             String token = access(lib);
             String type = trim(lib.optString("tokenType", "Bearer"));
             if (type.isEmpty()) type = "Bearer";
             Map<String, String> h = new LinkedHashMap<>();
+            boolean web = core.PanLogin.isXunleiWebToken(token);
+            if (web) {
+                // 网页端 JWT 的 aud=网页 client_id，必须配套网页端 client_id / 浏览器头 / 网页 captcha。
+                h.put("user-agent", XL_WEB_UA);
+                h.put("accept", "*/*");
+                h.put("origin", "https://pan.xunlei.com");
+                h.put("referer", "https://pan.xunlei.com/");
+                h.put("x-device-id", deviceId(lib));
+                h.put("x-client-id", XL_WEB_CLIENT_ID);
+                h.put("Authorization", type + " " + token);
+                h.put("X-Captcha-Token", webCaptcha(lib, action));
+                return h;
+            }
             h.put("user-agent", "ANDROID-com.xunlei.downloadprovider/8.31.0.9726 netWorkType/5G appid/40 deviceName/Xiaomi_M2004j7ac deviceModel/M2004J7AC OSVersion/12 protocolVersion/301 platformVersion/10 sdkVersion/512000 Oauth2Client/0.9 (Linux 4_14_186-perf-gddfs8vbb238b) (JAVA 0)");
             h.put("accept", "application/json;charset=UTF-8");
             h.put("x-device-id", deviceId(lib));
@@ -1570,6 +2102,36 @@ public final class PanLibrary {
             return h;
         }
 
+        private String webCaptcha(JSONObject lib, String action) throws Exception {
+            String token = access(lib);
+            String key = token + "|" + deviceId(lib) + "|" + action;
+            long now = System.currentTimeMillis();
+            WebCap c = WEB_CAPS.get(key);
+            if (c != null && c.expiresAt > now) return c.token;
+            String cap = core.PanLogin.xunleiWebCaptchaToken(token, deviceId(lib), action);
+            WEB_CAPS.put(key, new WebCap(cap, now + 4 * 60_000L));
+            return cap;
+        }
+
+        private void dropWebCaptcha(JSONObject lib, String action) throws Exception {
+            WEB_CAPS.remove(access(lib) + "|" + deviceId(lib) + "|" + action);
+        }
+
+        private boolean isCaptchaInvalid(JSONObject j) {
+            return j != null && ("captcha_invalid".equals(j.optString("error", ""))
+                    || j.optInt("error_code", 0) == 9);
+        }
+
+        /** 网页端 JWT 的 captcha_token 有时效；请求报 captcha_invalid 时刷新一次再重试。 */
+        private JSONObject driveJson(JSONObject lib, String url, String action) throws Exception {
+            JSONObject j = json("GET", url, apiHeaders(lib, action), null);
+            if (isCaptchaInvalid(j) && core.PanLogin.isXunleiWebToken(access(lib))) {
+                dropWebCaptcha(lib, action);
+                j = json("GET", url, apiHeaders(lib, action), null);
+            }
+            return j;
+        }
+
         List<Node> list(JSONObject lib, String folderId) throws Exception {
             List<Node> out = new ArrayList<>();
             String pageToken = "";
@@ -1579,7 +2141,7 @@ public final class PanLibrary {
                         + "&page_token=" + enc(pageToken)
                         + "&with_audit=true&limit=100"
                         + "&filters=" + enc("{\"phase\":{\"eq\":\"PHASE_TYPE_COMPLETE\"},\"trashed\":{\"eq\":false}}");
-                JSONObject j = json("GET", url, apiHeaders(lib), null);
+                JSONObject j = driveJson(lib, url, "GET:/drive/v1/files");
                 if (j.has("error_code") && j.optInt("error_code", 0) != 0) {
                     throw new IOException("迅雷云盘 " + j.optString("error", "请求失败"));
                 }
@@ -1605,7 +2167,7 @@ public final class PanLibrary {
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
             String url = "https://api-pan.xunlei.com/drive/v1/files/" + enc(file.id)
                     + "?space=" + enc(trim(lib.optString("space", "")));
-            JSONObject j = json("GET", url, apiHeaders(lib), null);
+            JSONObject j = driveJson(lib, url, "GET:/drive/v1/files/" + file.id);
             String u = j.optString("web_content_link", "");
             if (u.isEmpty()) {
                 JSONArray medias = j.optJSONArray("medias");
@@ -1651,6 +2213,8 @@ public final class PanLibrary {
             h.put("Authorization", "Bearer " + access(lib));
             h.put("Did", deviceId(lib));
             h.put("Dt", "4");
+            h.put("Origin", "https://www.guangyapan.com");
+            h.put("Referer", "https://www.guangyapan.com/");
             h.put("User-Agent", BROWSER_UA);
             return h;
         }
@@ -1691,10 +2255,11 @@ public final class PanLibrary {
 
         Link link(JSONObject lib, String folderId, Node file) throws Exception {
             JSONObject body = new JSONObject().put("fileId", file.id);
-            JSONObject j = json("POST", "https://api.guangyapan.com/nd.bizuserres.s/v1/get_res_download_url",
+            JSONObject j = json("POST", "https://api.guangyapan.com/userres/v1/get_res_download_url",
                     apiHeaders(lib), body.toString());
             JSONObject data = j.optJSONObject("data");
-            String u = data == null ? "" : data.optString("signedUrl", "");
+            String u = data == null ? "" : data.optString("signedURL", "");
+            if (u.isEmpty()) u = data == null ? "" : data.optString("signedUrl", "");
             if (u.isEmpty()) u = data == null ? "" : data.optString("downloadUrl", "");
             if (u.isEmpty()) throw new IOException("光鸭云盘未返回下载地址");
             Link l = new Link();
@@ -1713,6 +2278,7 @@ public final class PanLibrary {
     private static final String[][] TEST_API_HOSTS = {
             {"pan.baidu.com", "baidu"},
             {"drive.quark.cn", "quark"},
+            {"open-api-drive.quark.cn", "quark"},
             {"pc-api.uc.cn", "uc"},
             {"openapi.alipan.com", "aliyun"},
             {"open-api.123pan.com", "pan123"},

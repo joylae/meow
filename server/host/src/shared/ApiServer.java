@@ -2756,9 +2756,18 @@ public class ApiServer {
                 routes.PanRoutes.handlePasteCancel(ex);
                 return;
             }
-            // 账号密码登录（123 云盘）：服务端直连 login.123pan.com 换 Token
+            // 账号密码登录（123 / 天翼 / 移动 139 / 迅雷）：服务端按 OpenList 同款协议换登录态
             if ("/api/pan/login".equals(path)) {
                 routes.PanRoutes.handleLogin(ex);
+                return;
+            }
+            // 光鸭短信登录：先发验证码，再校验换 token
+            if ("/api/pan/sms/send".equals(path)) {
+                routes.PanRoutes.handleSmsSend(ex);
+                return;
+            }
+            if ("/api/pan/sms/verify".equals(path)) {
+                routes.PanRoutes.handleSmsVerify(ex);
                 return;
             }
             if ("/api/pan/refresh".equals(path)) {

@@ -250,6 +250,8 @@ const dbg = (...a: unknown[]) => {
  */
 const libraryLib = computed(() => (route.query.library as string) || '')
 const libraryFile = computed(() => (route.query.file as string) || '')
+/** 片库流明确标注为 HLS（阿里网页 token quick_video）：别按 .mkv 容器送转码，直接走 hls.js */
+const libraryHls = computed(() => /[?&]type=m3u8(?:&|$)/i.test(libraryDirect.value))
 const flag = ref((route.query.flag as string) || '')
 /**
  * 剧集 id。
@@ -883,6 +885,7 @@ const libraryIsStrm = computed(
 const libraryNeedsTranscode = computed(
   () =>
     isLibraryPlay.value &&
+    !libraryHls.value &&
     cantPlayContainerDirectly() &&
     !!libraryLib.value &&
     !!libraryFile.value &&
@@ -1444,6 +1447,7 @@ async function load() {
      * 带 lib+file 坐标的片库播放直接走转码；不带（外部拼的直链）只能试直连。
      */
     if (
+      !libraryHls.value &&
       cantPlayContainerDirectly() &&
       /*
        * 判定容器要看**文件相对路径**（query.file），不能看 libraryDirect：
@@ -3168,7 +3172,7 @@ function switchEpisode(i: number) {
       query: {
         library: libraryLib.value,
         file,
-        direct: file ? libraryStream(libraryLib.value, file) : undefined,
+        direct: file ? libraryStream(libraryLib.value, file, !!(target as any).hls) : undefined,
         name: title,
         ep: target.name,
         vod: vodId || undefined,
