@@ -62,6 +62,14 @@ describe('玻璃材质分级', () => {
     }
   })
 
+  it('TV 横屏老内核下，吸顶条不补 elevated 整条底色', () => {
+    // legacy 降级块排在 TV 横屏规则之后；组合选择器必须压过它，
+    // 否则片库三个胶囊背后会出现一条 #242838 的横带，看起来像阴影。
+    expect(tokens).toMatch(
+      /html\[data-tv='1'\]\[data-legacy-css='1'\] \.glass-sticky-bar\s*\{[^}]*background:\s*transparent/,
+    )
+  })
+
   it('TilePanel 磁贴带轻磨砂，且只限这一组', () => {
     expect(tilePanel).toContain('tile tile--panel')
     expect(tokens).toContain('.tile--panel {')

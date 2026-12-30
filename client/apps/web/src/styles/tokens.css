@@ -3189,7 +3189,12 @@ html[data-tv='1'] .ambient-poster {
   backdrop-filter: var(--mat-regular);
 }
 @media (orientation: landscape) {
-  html[data-tv='1'] .glass-sticky-bar {
+  /*
+   * 老内核的 legacy 降级块排在后面，必须带 [data-legacy-css='1'] 提高优先级，
+   * 否则会重新补上整条 elevated 底色，在片库胶囊下面看着像一条阴影/横带。
+   */
+  html[data-tv='1'] .glass-sticky-bar,
+  html[data-tv='1'][data-legacy-css='1'] .glass-sticky-bar {
     position: static !important;
     padding-top: 0;
     padding-bottom: 0;
