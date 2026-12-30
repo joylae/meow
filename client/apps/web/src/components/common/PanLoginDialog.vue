@@ -7,7 +7,7 @@
  * 电脑端播放网盘资源只会报「未登录XX」。这里按同一套凭据契约做前端入口：
  *
  *   夸克 / UC / 百度 / 123 / 115  后端扫码 + 后端轮询（不依赖浏览器回调）+ 粘贴兜底
- *   123  额外保留手机号 + 密码
+ *   123 / 天翼 / 移动 139 / 迅雷  账号密码
  *   阿里/迅雷/光鸭/移动/天翼  粘贴 Token / Cookie
  *
  * 为什么所有扫码都走后端轮询：TV WebView 不能 window.open，NAS/Docker 也
@@ -37,6 +37,7 @@ import {
   type PanSiteStatus,
 } from '@/api/pan'
 import { currentShell } from '@/compat/shell'
+import { openLiveWebPage } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 
 const props = defineProps<{
@@ -52,9 +53,11 @@ const emit = defineEmits<{
   (e: 'success'): void
 }>()
 
+type LoginMethod = PanKind | 'openlist'
+
 const sites = ref<PanSiteStatus[]>([])
 const activeId = ref('')
-const method = ref<PanKind>('qr')
+const method = ref<LoginMethod>('qr')
 const phase = ref<'idle' | 'loading' | 'ready' | 'expired' | 'error'>('idle')
 const qrHtml = ref('')
 const qrImageSrc = ref('')
@@ -103,17 +106,32 @@ let pastePolling = false
 let pasteEpoch = 0
 
 const active = computed(() => sites.value.find((s) => s.id === activeId.value) || null)
-const methods = computed<PanKind[]>(() => {
+const OPENLIST_TOKEN_PROVIDERS = new Set(['ali', 'cloud123', 'baidu', 'pan115', 'quark'])
+/** 这几家后端 methods 里的 token 只消费 OpenList JSON；阿里 / 123 另有网页 Token。 */
+const OPENLIST_ONLY_PROVIDERS = new Set(['baidu', 'pan115', 'quark'])
+const methods = computed<LoginMethod[]>(() => {
   const a = active.value
   if (!a) return []
-  if (a.methods && a.methods.length) return a.methods
+  let base: PanKind[]
+  if (a.methods && a.methods.length) base = a.methods
   // 兼容没有 methods 的旧后端/旧单测：旧版 kind=qr 只有夸克，且一定带 Cookie 兜底
-  if (a.kind === 'qr') return ['qr', 'cookie']
-  return [a.kind]
+  else if (a.kind === 'qr') base = ['qr', 'cookie']
+  else base = [a.kind]
+  const out: LoginMethod[] = []
+  for (const m of base) {
+    if (m === 'token' && OPENLIST_TOKEN_PROVIDERS.has(a.id)) {
+      if (!OPENLIST_ONLY_PROVIDERS.has(a.id)) out.push('token')
+      out.push('openlist')
+    } else {
+      out.push(m)
+    }
+  }
+  return out
 })
 const isQr = computed(() => method.value === 'qr')
-const isPaste = computed(() => method.value === 'cookie' || method.value === 'token')
+const isPaste = computed(() => method.value === 'cookie' || method.value === 'token' || method.value === 'openlist')
 const canGoQr = computed(() => methods.value.includes('qr'))
+const showOpenListToken = computed(() => method.value === 'openlist')
 const passportPlaceholder = computed(() => {
   if (activeId.value === 'cloud123') return '123 云盘手机号'
   if (activeId.value === 'cloud189') return '天翼账号（手机号 / 邮箱）'
@@ -121,29 +139,25 @@ const passportPlaceholder = computed(() => {
   if (activeId.value === 'xunlei') return '迅雷账号（手机号 / 邮箱 / 用户名）'
   return '账号 / 手机号'
 })
-const passwordHint = computed(() => {
-  if (activeId.value === 'cloud123') {
-    return '密码只发给 123 换 token，结果写进本机的登录文件（与 Android 端同格式）'
-  }
-  if (activeId.value === 'cloud189') return '按 OpenList 同款协议登录天翼并写入本机 Cookie 凭据'
-  if (activeId.value === 'mobile139') return '按 OpenList 同款协议登录移动云盘；触发风控时会要求补短信验证码'
-  if (activeId.value === 'xunlei') return '按 OpenList 同款协议登录迅雷并写入本机 Token 凭据'
-  return '密码只发给对应网盘换登录态，结果写进本机的登录文件'
-})
 const pastePlaceholder = computed(() => {
   const id = activeId.value
-  if (id === 'ali') return 'eyJhbGciOi...（阿里网页 Bearer token，可带 Bearer 前缀）'
-  if (id === 'cloud123') return 'eyJhbGciOi...（123 网页 JWT）'
-  if (id === 'baidu') return 'BDUSS=...; STOKEN=...（整段 Cookie 直接粘贴）'
-  if (id === 'pan115') return 'UID=...; CID=...; SEID=...'
-  if (id === 'uc') return '__pus=...; __puus=...'
-  if (id === 'quark') return '__pus=...; __puus=...'
-  if (id === 'cloud189') return 'COOKIE_LOGIN_USER=...; ...'
-  if (id === 'mobile139') return 'Basic cGM6...（Authorization，可省略 Basic 前缀）'
-  if (id === 'xunlei' || id === 'guangya') return 'eyJhbGciOi...（网页 Bearer token，可带 Bearer 前缀）'
-  if (id === 'bili') return 'SESSDATA=...'
-  if (method.value !== 'cookie') return '粘贴 Token'
-  return 'BDUSS=...; STOKEN=...（整段 Cookie 直接粘贴）'
+  if (method.value === 'openlist') return '{"access_token":"...","refresh_token":"..."}'
+  if (method.value === 'cookie') {
+    if (id === 'uc' || id === 'quark') return '__pus=xxxxxx; __puus=xxxxxx'
+    if (id === 'baidu') return 'BDUSS=xxxxxx; STOKEN=xxxxxx; ...'
+    if (id === 'pan115') return 'UID=xxxxxx; CID=xxxxxx; SEID=xxxxxx'
+    if (id === 'cloud189') return 'COOKIE_LOGIN_USER=xxxxxx; ...'
+    if (id === 'bili') return 'SESSDATA=xxxxxx; ...'
+    return '整段 Cookie'
+  }
+  if (method.value === 'token') {
+    if (id === 'mobile139') return 'Authorization: Basic cGM6xxxxxx'
+    if (id === 'ali' || id === 'cloud123' || id === 'xunlei' || id === 'guangya') {
+      return 'Authorization: Bearer eyJhbGciOi...'
+    }
+    return '粘贴 Token'
+  }
+  return '整段 Cookie'
 })
 
 /** 登录态附加信息：保存时间 / 过期 / 失效 / 是否带刷新令牌。 */
@@ -237,13 +251,37 @@ function panBadge(id: string): string {
   return PAN_BADGES[id] || id.slice(0, 1).toUpperCase()
 }
 
-function methodLabel(m: PanKind): string {
+function methodLabel(m: LoginMethod): string {
   if (m === 'qr') return '扫码登录'
-  if (m === 'cookie') return '手动粘贴 Cookie'
+  if (m === 'cookie') return '粘贴 Cookie'
   if (m === 'token') return '粘贴 Token'
-  if (m === 'password') return activeId.value === 'cloud123' ? '手机号 + 密码' : '账号密码'
+  if (m === 'openlist') return 'OpenList Token'
+  if (m === 'password') return '账号密码'
   if (m === 'sms') return '短信验证码'
   return '不支持'
+}
+
+const OPENLIST_TOKEN_URL = 'https://api.oplist.org/'
+const PAN_GUIDE_URL = 'https://upchr.github.io/meow/guide/library#手动粘贴凭据怎么获取'
+
+async function openExternalDoc(url: string, title: string): Promise<void> {
+  error.value = ''
+  try {
+    const mode = await openLiveWebPage(url, title, '返回')
+    if (mode !== 'browser') return
+  } catch {
+    /* 桌面端桥接失败时退回浏览器打开 */
+  }
+  const w = window.open(url, '_blank', 'noopener')
+  if (!w) error.value = `浏览器没有打开，请手动访问 ${url}`
+}
+
+function openOpenListToken(): void {
+  void openExternalDoc(OPENLIST_TOKEN_URL, 'OpenList Token')
+}
+
+function openPanPasteGuide(): void {
+  void openExternalDoc(PAN_GUIDE_URL, '网盘登录说明')
 }
 
 function stopTimers(): void {
@@ -288,7 +326,7 @@ function focusFirst(): void {
 
 /**
  * 切盘/切方式时如果用户原来的焦点元素被 Vue 移除了（例如二维码下方的
- * 「手动粘贴 Cookie」入口），不要让 TV 焦点掉到 body，落回当前方式按钮。
+ * 「粘贴 Cookie」入口），不要让 TV 焦点掉到 body，落回当前方式按钮。
  */
 function keepFocusInDialog(): void {
   void nextTick(() => {
@@ -492,7 +530,7 @@ async function selectSite(id: string): Promise<void> {
   keepFocusInDialog()
 }
 
-async function switchMethod(m: PanKind): Promise<void> {
+async function switchMethod(m: LoginMethod): Promise<void> {
   if (m === method.value) return
   stopTimers()
   stopPaste(true)
@@ -518,6 +556,15 @@ async function switchMethod(m: PanKind): Promise<void> {
 async function saveCredential(): Promise<void> {
   const v = manualCookie.value.trim()
   if (!v || busy.value || !active.value) return
+  if (method.value === 'openlist') {
+    try {
+      const o = JSON.parse(v) as Record<string, unknown>
+      if (!o || typeof o !== 'object' || !(o.refresh_token || o.refreshToken)) throw new Error('missing refresh_token')
+    } catch {
+      error.value = 'OpenList Token 需要粘贴完整 JSON（含 refresh_token）'
+      return
+    }
+  }
   busy.value = true
   error.value = ''
   try {
@@ -799,6 +846,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="shrink-0 whitespace-nowrap rounded-md border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] text-accent transition hover:bg-accent/20 disabled:opacity-40"
                   :disabled="refreshBusy"
+                  title="到期前自动刷新，也可手动刷新"
                   @click="refreshActiveToken()"
                 >
                   {{ refreshBusy ? '刷新中…' : '刷新令牌' }}
@@ -821,19 +869,6 @@ onBeforeUnmount(() => {
                   {{ logoutBusy ? '退出中…' : logoutArm ? '再点一次确认退出' : '退出登录' }}
                 </button>
               </div>
-              <p class="mb-3 text-[11px] leading-relaxed text-ink-3">{{ active.hint }}</p>
-              <p
-                v-if="active.canRefresh"
-                class="mb-3 text-[11px] leading-relaxed text-ink-4"
-              >
-                含刷新令牌：片库访问时在 Token 临期/失效后会自动刷新并写回凭据，也可点「刷新令牌」立即换取新 Token；退出登录只清除本机凭据，彻底撤销授权请到对应网盘 APP/网页的授权管理。
-              </p>
-              <p
-                v-else-if="active.hasRefreshToken"
-                class="mb-3 text-[11px] leading-relaxed text-ink-4"
-              >
-                检测到刷新令牌，但缺少 client 凭据，无法自动刷新；退出登录只清除本机凭据，彻底撤销授权请到对应网盘 APP/网页的授权管理。
-              </p>
               <p
                 v-if="active.loggedIn && active.invalid"
                 class="mb-3 rounded-md bg-warn/10 px-2.5 py-2 text-[11px] leading-relaxed text-warn"
@@ -918,7 +953,7 @@ onBeforeUnmount(() => {
                   class="mt-2 text-[11px] text-ink-3 underline decoration-dotted transition hover:text-ink"
                   @click="switchMethod('cookie')"
                 >
-                  扫码不方便？手动粘贴 Cookie
+                  扫码不方便？粘贴 Cookie
                 </button>
               </div>
 
@@ -958,7 +993,7 @@ onBeforeUnmount(() => {
                   >
                     {{ busy ? '登录中…' : '登录' }}
                   </button>
-                  <span class="min-w-0 text-[11px] leading-relaxed text-ink-4">{{ passwordHint }}</span>
+                  <span class="min-w-0 text-[11px] leading-relaxed text-ink-4">仅用于本次登录，不会保存密码</span>
                 </div>
                 <p v-if="error" class="text-[11px] text-warn">{{ error }}</p>
               </div>
@@ -975,7 +1010,7 @@ onBeforeUnmount(() => {
                 <input
                   v-model="smsClientId"
                   type="text"
-                  placeholder="光鸭 API client_id（OpenList 同样必填）"
+                  placeholder="光鸭 API client_id"
                   class="w-full rounded-md border border-line bg-field px-2.5 py-2 text-xs text-ink outline-none transition focus:border-accent"
                 />
                 <div class="flex flex-wrap items-center gap-2">
@@ -1006,7 +1041,7 @@ onBeforeUnmount(() => {
                   >
                     {{ busy ? '登录中…' : '登录' }}
                   </button>
-                  <span class="min-w-0 text-[11px] leading-relaxed text-ink-4">按 OpenList 同款两段式短信流程换取 Token</span>
+                  <span class="min-w-0 text-[11px] leading-relaxed text-ink-4">先发送验证码，再填写验证码登录</span>
                 </div>
                 <p v-if="error" class="text-[11px] text-warn">{{ error }}</p>
               </div>
@@ -1054,7 +1089,7 @@ onBeforeUnmount(() => {
                     <div class="min-w-0 flex-1 text-center sm:text-left">
                       <div class="text-xs font-medium text-ink">手机扫码粘贴</div>
                       <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-                        手机连同一个 Wi-Fi，扫码打开页面粘贴后，这里会自动完成登录；不用在电视上输入。
+                        同一 Wi-Fi 下手机扫码粘贴，自动完成登录
                       </p>
                       <template v-if="pastePhase === 'ready'">
                         <p class="mt-1.5 break-all text-[10px] leading-relaxed text-ink-4">{{ pasteUrl }}</p>
@@ -1089,7 +1124,58 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                 </div>
-                <p class="text-[11px] text-ink-4">也可以在电脑上复制后直接粘贴到下面：</p>
+                <div
+                  v-if="showOpenListToken"
+                  class="rounded-md border border-line bg-field/30 px-3 py-2 text-[11px] leading-relaxed text-ink-3"
+                >
+                  <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                    <span class="font-medium text-ink-2">获取 OpenList Token：</span>
+                    <button
+                      type="button"
+                      class="whitespace-nowrap text-accent underline decoration-dotted underline-offset-2 transition hover:text-accent-dim"
+                      @click="openOpenListToken"
+                    >
+                      OpenList Token 获取页
+                    </button>
+                    <span>→ 粘贴完整 JSON（含 refresh_token）</span>
+                    <button
+                      type="button"
+                      class="ml-auto shrink-0 whitespace-nowrap text-accent underline decoration-dotted underline-offset-2 transition hover:text-accent-dim"
+                      @click="openPanPasteGuide"
+                    >
+                      获取教程
+                    </button>
+                  </div>
+                  <div class="mt-1 text-[10px] leading-relaxed text-ink-4">
+                    第三方站点（含使用其默认 AppID 授权），风险自负，猫窝不承担相关责任
+                  </div>
+                </div>
+                <div
+                  v-else-if="method === 'cookie'"
+                  class="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border border-line bg-field/30 px-3 py-2 text-[11px] leading-relaxed text-ink-3"
+                >
+                  <span class="min-w-0 flex-1">获取 Cookie：浏览器登录网盘网页版 → F12 → Network → 复制请求头 Cookie</span>
+                  <button
+                    type="button"
+                    class="shrink-0 whitespace-nowrap text-accent underline decoration-dotted underline-offset-2 transition hover:text-accent-dim"
+                    @click="openPanPasteGuide"
+                  >
+                    获取教程
+                  </button>
+                </div>
+                <div
+                  v-else-if="method === 'token'"
+                  class="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md border border-line bg-field/30 px-3 py-2 text-[11px] leading-relaxed text-ink-3"
+                >
+                  <span class="min-w-0 flex-1">获取 Token：浏览器登录网盘网页版 → F12 → Network → 复制请求头 Authorization</span>
+                  <button
+                    type="button"
+                    class="shrink-0 whitespace-nowrap text-accent underline decoration-dotted underline-offset-2 transition hover:text-accent-dim"
+                    @click="openPanPasteGuide"
+                  >
+                    获取教程
+                  </button>
+                </div>
                 <textarea
                   v-model="manualCookie"
                   rows="4"

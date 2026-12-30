@@ -57,6 +57,50 @@ public final class PanRoutesCredentialSelfTest {
         JSONObject m139 = PanAccounts.apply(new JSONObject().put("id", "self-139").put("provider", "mobile139"));
         check("139 authorization kept", "cGM6YWNjdDp0b2s=".equals(m139.optString("accessToken")));
 
+        store("mobile139", "Authorization: Basic cGM6YWNjdDp0b2s=", true);
+        JSONObject m139Header = PanAccounts.apply(new JSONObject().put("id", "self-139-header").put("provider", "mobile139"));
+        check("139 Authorization header prefix stripped", "Basic cGM6YWNjdDp0b2s=".equals(m139Header.optString("accessToken")));
+
+        store("baidu", "{\"access_token\":\"bd-at\",\"refresh_token\":\"bd-rt\",\"client_uid\":\"bd-cid\",\"client_key\":\"bd-key\",\"driver_txt\":\"baiduyun_go\"}", true);
+        JSONObject bd = PanAccounts.apply(new JSONObject().put("id", "self-baidu").put("provider", "baidu"));
+        check("baidu OpenList access kept", "bd-at".equals(bd.optString("accessToken")));
+        check("baidu OpenList refresh kept", "bd-rt".equals(bd.optString("refreshToken")));
+        check("baidu OpenList client aliases kept", "bd-cid".equals(bd.optString("clientId"))
+                && "bd-key".equals(bd.optString("clientSecret")));
+        check("baidu OpenList canRefresh", PanAccounts.canRefresh("baidu", PanAccounts.rawCredential("baidu")));
+
+        store("pan115", "{\"access_token\":\"115-at\",\"refresh_token\":\"115-rt\",\"client_uid\":\"115-cid\",\"client_key\":\"115-key\"}", true);
+        JSONObject p115 = PanAccounts.apply(new JSONObject().put("id", "self-115").put("provider", "pan115"));
+        check("115 OpenList access kept", "115-at".equals(p115.optString("accessToken")));
+        check("115 OpenList refresh kept", "115-rt".equals(p115.optString("refreshToken")));
+        check("115 OpenList canRefresh", PanAccounts.canRefresh("pan115", PanAccounts.rawCredential("pan115")));
+
+        store("ali", "{\"access_token\":\"ali-open-at\",\"refresh_token\":\"ali-open-rt\",\"client_uid\":\"ali-cid\",\"client_key\":\"ali-key\",\"driver_txt\":\"alicloud_go\"}", true);
+        JSONObject aliOpen = PanAccounts.apply(new JSONObject().put("id", "self-ali-open").put("provider", "aliyun"));
+        check("ali OpenList access kept", "ali-open-at".equals(aliOpen.optString("accessToken")));
+        check("ali OpenList refresh kept", "ali-open-rt".equals(aliOpen.optString("refreshToken")));
+        check("ali OpenList client aliases kept", "ali-cid".equals(aliOpen.optString("clientId"))
+                && "ali-key".equals(aliOpen.optString("clientSecret")));
+        check("ali OpenList canRefresh", PanAccounts.canRefresh("ali", PanAccounts.rawCredential("ali")));
+
+        store("quark", "{\"access_token\":\"q-at\",\"refresh_token\":\"q-rt\",\"client_uid\":\"q-cid\",\"client_key\":\"q-key\"}", true);
+        JSONObject qu = PanAccounts.apply(new JSONObject().put("id", "self-quark").put("provider", "quark"));
+        check("quark OpenList flagged", qu.optBoolean("quarkOpen", false));
+        check("quark OpenList access kept", "q-at".equals(qu.optString("accessToken")));
+        check("quark OpenList refresh kept", "q-rt".equals(qu.optString("refreshToken")));
+        check("quark OpenList client aliases kept", "q-cid".equals(qu.optString("appId"))
+                && "q-key".equals(qu.optString("signKey")));
+        check("quark OpenList canRefresh", PanAccounts.canRefresh("quark", PanAccounts.rawCredential("quark")));
+
+        store("quark", "{\"access_token\":\"q-at2\",\"refresh_token\":\"q-rt2\"}", true);
+        JSONObject qud = PanAccounts.apply(new JSONObject().put("id", "self-quark-default").put("provider", "quark"));
+        check("quark default OpenList appId filled", PanAccounts.QUARK_DEFAULT_APP_ID.equals(qud.optString("appId")));
+        check("quark default OpenList signKey filled", PanAccounts.QUARK_DEFAULT_SIGN_KEY.equals(qud.optString("signKey")));
+        check("quark open 11001 is auth error",
+                PanAccounts.isAuthError(new java.io.IOException("夸克网盘开放接口 登录已失效 errno=11001 Access Token无效")));
+        check("quark open 14001 is auth error",
+                PanAccounts.isAuthError(new java.io.IOException("夸克网盘开放接口 errno=14001 access_token invalid")));
+
         store("xunlei", "{\"foo\":\"bar\"}", false);
 
         if (failed > 0) {

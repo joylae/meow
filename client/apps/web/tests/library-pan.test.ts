@@ -348,7 +348,10 @@ describe('手动选豆瓣条目与扫码弹层样式', () => {
     expect(panAccounts).toContain('findExpiry')
     expect(panAccounts).toContain('hasRefreshToken')
     expect(panAccounts).toContain('invalidInfo')
-    expect(loginDlg).toContain("if (id === 'cloud189') return 'COOKIE_LOGIN_USER=...; ...'")
+    expect(loginDlg).toContain("if (id === 'cloud189') return 'COOKIE_LOGIN_USER=xxxxxx; ...'")
+    expect(loginDlg).toContain('openPanPasteGuide')
+    expect(loginDlg).toContain('获取教程')
+    expect(repo('site/docs/guide/library.md')).toContain('手动粘贴凭据怎么获取')
   })
 
   it('搜刮弹框把搜索/绑定异常显示成可读提示，并提示候选数量', () => {

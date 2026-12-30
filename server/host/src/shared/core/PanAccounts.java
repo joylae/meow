@@ -94,6 +94,9 @@ public final class PanAccounts {
 
     private static final String INVALID_KEY = "_invalid";
     private static final long REFRESH_SKEW_MS = 120_000L;
+    /** OpenList 公开的夸克 Open 默认应用参数：APIPages 勾选「使用 OpenList 提供的参数」授权出的 token 依赖它们。 */
+    public static final String QUARK_DEFAULT_APP_ID = "93b14d40cbef4e5d91945ec93d26fe8f";
+    public static final String QUARK_DEFAULT_SIGN_KEY = "6d27122d2d7b41598a1dbb9b5f605e00";
     private static final MediaType JSON_TYPE = MediaType.parse("application/json; charset=utf-8");
     private static final MediaType FORM_TYPE = MediaType.parse("application/x-www-form-urlencoded");
     private static final OkHttpClient TOKEN_CLIENT = new OkHttpClient.Builder()
@@ -173,7 +176,7 @@ public final class PanAccounts {
     private static boolean isRefreshSite(String site) {
         return "ali".equals(site) || "baidu".equals(site) || "xunlei".equals(site)
                 || "guangya".equals(site) || "pan115".equals(site)
-                || "cloud123".equals(site);
+                || "cloud123".equals(site) || "quark".equals(site);
     }
 
     /** 凭据里是否带 refresh_token（不要求 client 凭据齐全，供 UI 区分两种提示）。 */
@@ -271,7 +274,10 @@ public final class PanAccounts {
         long now = System.currentTimeMillis();
         boolean expired = exp > 0L && exp <= now;
         boolean near = exp > 0L && exp <= now + REFRESH_SKEW_MS;
-        if (!invalid && !missingAccess && !near) return raw;
+        // 夸克 OpenList token 首次可能只带 access/refresh，app_id/sign_key 需要在线刷新接口返回。
+        boolean missingQuarkClient = "quark".equals(providerId(provider))
+                && quarkMissingClient(raw);
+        if (!invalid && !missingAccess && !near && !missingQuarkClient) return raw;
         try {
             String updated = refreshAndStore(provider);
             core.LogBuffer.info("pan", PanLibrary.providerName(provider) + " Token 已自动刷新并写回");
@@ -359,7 +365,7 @@ public final class PanAccounts {
         String site = siteId(id);
         String s = raw == null ? "" : raw.trim();
         if (s.isEmpty()) throw new IllegalArgumentException("请先登录");
-        if ("quark".equals(site) || "uc".equals(site)
+        if ("uc".equals(site)
                 || "mobile139".equals(site) || "cloud189".equals(site)) {
             throw new IllegalArgumentException(PanLibrary.providerName(providerId(site))
                     + " 当前使用 Cookie/Token 登录，没有可刷新的 refresh_token；请重新扫码或粘贴凭据");
@@ -373,6 +379,7 @@ public final class PanAccounts {
         }
         JSONObject j = parseObj(s);
         if (j == null) throw new IllegalArgumentException("凭据格式不对，无法刷新 Token；请重新登录");
+        if ("quark".equals(site)) return refreshQuark(j);
         if ("ali".equals(site)) return refreshAli(j);
         if ("baidu".equals(site)) return refreshBaidu(j);
         if ("xunlei".equals(site)) return refreshXunlei(j);
@@ -387,6 +394,44 @@ public final class PanAccounts {
         return v.isEmpty() ? fallback : v;
     }
 
+    private static String refreshQuark(JSONObject j) throws Exception {
+        String refresh = nestedString(j, "refresh_token", "refreshToken");
+        if (refresh.isEmpty()) throw new IllegalArgumentException("夸克网盘凭据不含 refresh_token，无法刷新");
+        String endpoint = tokenEndpoint("quarkOnline", "https://api.oplist.org/quarkyun/renewapi");
+        JSONObject r;
+        try {
+            // OpenList quark_open 固定用 quarkyun_oa；个别 APIPages 版本 token 里是 quarkyun_fn，失败时兜底。
+            r = onlineRefresh(endpoint, refresh, "quarkyun_oa");
+            if (r.optString("access_token", "").isEmpty()) throw new IOException(refreshError("夸克网盘刷新令牌失败", r));
+        } catch (Exception first) {
+            r = onlineRefresh(endpoint, refresh, onlineDriver(j, "quarkyun_fn"));
+            if (r.optString("access_token", "").isEmpty()) throw new IOException(refreshError("夸克网盘刷新令牌失败", r), first);
+        }
+        String at = r.optString("access_token", "");
+        JSONObject holder = holderFor(j, "refresh_token", "refreshToken");
+        holder.put("access_token", at);
+        String rt = r.optString("refresh_token", "");
+        if (!rt.isEmpty()) holder.put("refresh_token", rt);
+        String appId = first(r, "app_id", "appId", "client_uid", "clientId");
+        String signKey = first(r, "sign_key", "signKey", "client_key", "clientSecret");
+        if (appId.isEmpty()) appId = QUARK_DEFAULT_APP_ID;
+        if (signKey.isEmpty()) signKey = QUARK_DEFAULT_SIGN_KEY;
+        holder.put("app_id", appId);
+        j.put("app_id", appId);
+        holder.put("sign_key", signKey);
+        j.put("sign_key", signKey);
+        applyExpiry(j, holder, r);
+        return j.toString();
+    }
+
+    private static boolean quarkMissingClient(String raw) {
+        JSONObject j = parseObj(raw);
+        if (j == null) return false;
+        String appId = nestedString(j, "app_id", "appId", "client_uid", "clientId");
+        String signKey = nestedString(j, "sign_key", "signKey", "client_key", "clientSecret");
+        return appId.isEmpty() || signKey.isEmpty();
+    }
+
     private static String refreshAli(JSONObject j) throws Exception {
         String refresh = nestedString(j, "refresh_token", "refreshToken");
         String cid = nestedString(j, "client_id", "clientId");
@@ -397,7 +442,7 @@ public final class PanAccounts {
             // OpenList 默认使用在线刷新接口，refresh_token 即可换新；本地填写了开发者
             // client_id/secret 时仍优先走官方 oauth 端点。
             r = onlineRefresh(tokenEndpoint("aliOnline", "https://api.oplist.org/alicloud/renewapi"),
-                    refresh, "alicloud_qr");
+                    refresh, onlineDriver(j, "alicloud_qr"));
         } else {
             JSONObject body = new JSONObject()
                     .put("client_id", cid).put("client_secret", secret)
@@ -429,7 +474,7 @@ public final class PanAccounts {
         if (cid.isEmpty() || secret.isEmpty()) {
             // OpenList baiduyun_go 默认走在线刷新接口，无需 client_id/client_secret。
             r = onlineRefresh(tokenEndpoint("baiduOnline", "https://api.oplist.org/baiduyun/renewapi"),
-                    refresh, "baiduyun_go");
+                    refresh, onlineDriver(j, "baiduyun_go"));
         } else {
             String base = tokenEndpoint("baidu", "https://openapi.baidu.com/oauth/2.0/token");
             String url = base + (base.contains("?") ? "&" : "?") + "grant_type=refresh_token"
@@ -458,7 +503,7 @@ public final class PanAccounts {
             }
             // OpenList 123cloud_oa 默认在线刷新：用 refresh_token 换 access_token。
             JSONObject r = onlineRefresh(tokenEndpoint("cloud123Online", "https://api.oplist.org/123cloud/renewapi"),
-                    refresh, "123cloud_oa");
+                    refresh, onlineDriver(j, "123cloud_oa"));
             String at = r.optString("access_token", "");
             if (at.isEmpty()) throw new IOException(refreshError("123 云盘刷新令牌失败", r));
             JSONObject holder = holderFor(j, "refresh_token", "refreshToken");
@@ -485,6 +530,12 @@ public final class PanAccounts {
         if (!rt.isEmpty()) holder.put("refresh_token", rt);
         applyExpiry(j, holder, data != null ? data : r);
         return j.toString();
+    }
+
+    /** OpenList Token（APIPages）会把认证时用的 apps_types 存成 driver_txt；没有时退回各盘默认类型。 */
+    private static String onlineDriver(JSONObject j, String fallback) {
+        String d = nestedString(j, "driver_txt", "driverTxt", "apps_types", "appsTypes");
+        return d.isEmpty() ? fallback : d;
     }
 
     /** OpenList 在线刷新接口：GET renewapi?refresh_ui=...&server_use=true&driver_txt=... */
@@ -668,6 +719,9 @@ public final class PanAccounts {
         JSONObject j = parseObj(raw);
         if (j == null) return !(raw == null ? "" : raw.trim()).isEmpty();
         String p = providerId(provider);
+        if ("quark".equals(p)) {
+            return !first(j, "access_token", "accessToken").isEmpty();
+        }
         if ("aliyun".equals(p)) {
             String at = first(j, "accessToken", "access_token");
             if (at.isEmpty()) {
@@ -810,8 +864,10 @@ public final class PanAccounts {
                 || s.contains("登录失效") || s.contains("登录已失效") || s.contains("登录已过期")
                 || s.contains("登录态") || s.contains("凭据已失效")
                 || s.contains("cookie 已失效") || s.contains("cookie已失效") || s.contains("cookie失效")) return true;
-        if (s.contains("token") && (s.contains("过期") || s.contains("expired") || s.contains("invalid"))) return true;
-        for (String code : new String[]{"errno=-6", "errno=-7", "errno=110", "errno=111", "errno=31023"}) {
+        if (s.contains("token") && (s.contains("过期") || s.contains("expired") || s.contains("invalid")
+                || s.contains("无效"))) return true;
+        for (String code : new String[]{"errno=-6", "errno=-7", "errno=110", "errno=111", "errno=31023",
+                "errno=11001", "errno=14001"}) {
             if (s.contains(code)) return true;
         }
         return false;
@@ -852,11 +908,31 @@ public final class PanAccounts {
         // 凭据只认全局账号中心：先清掉历史 library.json 里可能残留的副本，
         // 避免账号登出/切换后仍被旧字段“续命”。
         for (String k : new String[]{"cookie", "accessToken", "refreshToken", "clientId",
-                "clientSecret", "driveId", "deviceId", "captchaToken", "tokenType", "space"}) {
+                "clientSecret", "driveId", "deviceId", "captchaToken", "tokenType", "space",
+                "appId", "signKey", "quarkOpen"}) {
             out.remove(k);
         }
         switch (p) {
-            case "quark":
+            case "quark": {
+                JSONObject j = asJson(raw);
+                String at = j == null ? "" : nestedString(j, "access_token", "accessToken");
+                String rt = j == null ? "" : nestedString(j, "refresh_token", "refreshToken");
+                if (j != null && (!at.isEmpty() || !rt.isEmpty())) {
+                    if (rt.isEmpty()) {
+                        throw new IllegalArgumentException("夸克网盘 OpenList Token 需要完整 JSON（含 refresh_token）才能自动续期");
+                    }
+                    out.put("quarkOpen", true);
+                    putIf(out, "accessToken", at);
+                    putIf(out, "refreshToken", rt);
+                    String appId = nestedString(j, "app_id", "appId", "client_uid", "clientId", "clientUid");
+                    String signKey = nestedString(j, "sign_key", "signKey", "client_key", "clientSecret", "clientKey");
+                    putIf(out, "appId", appId.isEmpty() ? QUARK_DEFAULT_APP_ID : appId);
+                    putIf(out, "signKey", signKey.isEmpty() ? QUARK_DEFAULT_SIGN_KEY : signKey);
+                } else {
+                    out.put("cookie", raw);
+                }
+                break;
+            }
             case "uc": {
                 out.put("cookie", raw);
                 break;

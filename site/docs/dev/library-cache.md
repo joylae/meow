@@ -72,7 +72,7 @@
   都限制为仅属主可读写；JVM stub 的外部存储映射到数据目录，不再往进程工作目录写明文副本。
   jar 兼容副本只在旧 jar 播放链路调用 `ensureInjected()` 前按需写入；启动、登录、刷新后会
   清理对应盘的旧副本，避免明文长期驻留。
-- **Token 自动刷新与失效标记**：阿里 / 百度 / 123（Token JSON）/ 迅雷 / 光鸭 / 115（Token JSON 模式）的刷新协议
+- **Token 自动刷新与失效标记**：阿里 / 百度 / 123（Token JSON）/ 迅雷 / 光鸭 / 115（Token JSON 模式）/ 夸克（OpenList Token）的刷新协议
   统一在 `PanAccounts`，手动刷新与片库自动刷新共用同一套实现和 per-provider 单飞锁
   （`refresh_token` 会轮换，并发重复提交旧值会被上游拒绝）。片库 `PanLibrary.browse/link`
   前先经 `PanAccounts.apply()`：Token 临期（120s 内）、已过期或缺失 accessToken 时自动刷新
@@ -81,11 +81,20 @@
   `/api/pan/status` 返回 `invalid/invalidReason/invalidAt`，前端提示「已失效，请重新登录」。
   登录、手动刷新成功或退出登录时清除失效标记；网络错误 / 5xx 不会误标失效。
   115 的纯 Cookie 串走网页端接口；开放平台 Token JSON（含 accessToken/refreshToken）
-  仍保留后端兼容并支持刷新，但登录弹层只提供网页 Cookie / 扫码入口；Cookie 类网盘
+  仍保留并支持刷新，登录弹层以「OpenList Token」页签承接（见下）；Cookie 类网盘
   （夸克 / UC）与 123 手机号密码登录无 refresh_token，只在请求明确鉴权失败时标记失效。
-  阿里 / 百度 / 123 未填 client_id/client_secret 时按 OpenList 默认走
-  `api.oplist.org/<driver>/renewapi` 在线刷新，填了则走官方端点。
-- **登录方式**（`core.PanLogin` + `PanRoutes`；登录弹层只保留实际网页登录用得到的粘贴入口）：
+  阿里 / 百度 / 123 / 夸克未填 client 凭据时按 OpenList 默认走
+  `api.oplist.org/<driver>/renewapi` 在线刷新，填了则走官方端点；夸克 renewapi 只返回
+  新 token，`app_id` / `sign_key` 缺失时补 OpenList 公开默认参数（`QUARK_DEFAULT_APP_ID/SIGN_KEY`），
+  用于 `open-api-drive.quark.cn` 的 `x-pan-*` 签名。
+- **登录方式**（`core.PanLogin` + `PanRoutes`）：
+  - 阿里云盘 / 百度 / 115 / 123 / 夸克的「OpenList Token」页签粘贴完整 Token JSON
+    （`api.oplist.org` APIPages 返回，含 `refresh_token`；兼容 `client_uid`/`client_key`）；
+    前端把后端 `methods` 里的 `token` 按 `OPENLIST_TOKEN_PROVIDERS` 拆成「粘贴 Token」与
+    「OpenList Token」两个页签（百度 / 115 / 夸克只有后者，阿里 / 123 两者都有），
+    并在保存前校验 OpenList JSON 必须含 `refresh_token`；
+    后端解析后 `canRefresh=true`，刷新时按 token 里的 `driver_txt` 选在线接口或官方端点；
+    夸克 Open token 只含 `access_token` / `refresh_token` 时自动补 OpenList 默认 `app_id` / `sign_key` 并写回 vault；
   - 天翼 189：账号密码（`newLogin` 同款 RSA 加密表单）/ Cookie；
   - 移动 139：账号密码（`step1~3` 同款，`Authorization = base64(pc:account:authToken)`）/
     Authorization（Basic）；触发 139 邮箱风控时自动发送短信验证码，前端补 `smsCode` 二次提交；
@@ -93,8 +102,9 @@
     网页 Bearer JWT；旧 token JSON / access_token / refresh_token 仅保留后端兼容；
   - 光鸭：两段式短信登录（必须提供 `client_id`，与 OpenList 一致）/ 网页 Bearer JWT；
     旧 token JSON 仅保留后端兼容；
-  - 123：扫码 / 手机号密码 / 网页 JWT；阿里：网页 Bearer token；百度 / 115：扫码 / 网页 Cookie
-    （旧 OpenList token JSON 仅保留后端兼容，不再出现在登录弹层）。
+  - 123：扫码 / 手机号密码 / 网页 JWT；阿里：网页 Bearer token；百度 / 115：扫码 / 网页 Cookie；
+    夸克：扫码 / Cookie / OpenList Token JSON；五家均可用 OpenList Token 含 refresh_token 的完整 JSON
+    （旧 OpenList token JSON 仅保留后端兼容）。
 
 ### 1.2.1 网盘片库驱动与 OpenList 上游对照
 
@@ -107,6 +117,7 @@
 |---|---|---|---|---|
 | `baidu` | `BaiduDriver` | `drivers/baidu_netdisk` | `List` / `Link` / `linkOfficial` | 另保留 Cookie 网页版（`loginStatus` / `api/list` / `filemetas`），与上游 token 版有差异；TV 真机目录已验证 |
 | `quark` / `uc` | `QuarkDriver` | `drivers/quark_uc` | `QuarkOrUC.List` / `Link` / `getDownloadLink` | 在线播放用 `/file/v2/play`（上游 `/file/v2/play/project` 实测报 `plf_invalid`）；夸克真机目录已验证，UC 待账号 |
+| `quark`（OpenList Token） | `QuarkOpenDriver` | `drivers/quark_open` | `QuarkOpen.List` / `Link` / `request` | `open-api-drive.quark.cn` + `x-pan-*` 签名；刷新走 `api.oplist.org/quarkyun/renewapi`；真实 OpenList token 已验证目录、Range 206、刷新，缺省参数自动补 OpenList 默认 AppID/SignKey |
 | `aliyun` | `AliyunDriver` | `drivers/aliyundrive_open` | `List` / `Link` / `getDriveInfo` | Token 刷新在 `PanAccounts`；仅 mock 刷新成功 + 真实失败验证，列表/直链待账号 |
 | `pan123` | `Pan123Driver` | `drivers/123_open` | `List` / `Link` / `getDownloadInfo` | OpenAPI 端点与上游一致；列表/直链待账号 |
 | `pan115` | `Pan115Driver` | `drivers/115`、`drivers/115_open` | `Pan115.List` / `Link`；`Open115.List` / `Link` | Cookie 端用 `proapi.115.com/app/chrome/downurl` + `Pan115Crypto` 加解密并透传 `Set-Cookie`；TV 真机目录已验证，播放待账号 |

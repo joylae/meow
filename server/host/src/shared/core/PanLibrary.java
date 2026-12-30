@@ -260,7 +260,8 @@ public final class PanLibrary {
         String p = trim(lib == null ? "" : lib.optString("provider", "")).toLowerCase(Locale.ROOT);
         switch (p) {
             case "baidu": return new BaiduDriver();
-            case "quark": return new QuarkDriver(false);
+            case "quark": return lib != null && lib.optBoolean("quarkOpen", false)
+                    ? new QuarkOpenDriver() : new QuarkDriver(false);
             case "uc": return new QuarkDriver(true);
             case "aliyun": return new AliyunDriver();
             case "pan115": return new Pan115Driver();
@@ -989,6 +990,130 @@ public final class PanLibrary {
             if (url.isEmpty()) throw new IOException(downloadErr.isEmpty() ? "夸克网盘未返回下载地址"
                     : (downloadErr.startsWith("夸克网盘") ? downloadErr : "夸克网盘：" + downloadErr));
             return remember(cacheKey, linkResult(url, h));
+        }
+    }
+
+    // ------------------------------------------------------------ 夸克 Open（OpenList Token）
+    /**
+     * 上游参考：OpenListTeam/OpenList quark_open 驱动（List / Link / request）。
+     * 只消费 OpenList Token 页授权得到的 access_token + refresh_token；
+     * 缺 app_id / sign_key 时补 OpenList 公开默认参数；renewapi 只返回新 token。
+     */
+    private static final class QuarkOpenDriver extends Driver {
+        private static final String API = "https://open-api-drive.quark.cn";
+        private static final String OPEN_UA = "go-resty/3.0.0-beta.1 (https://resty.dev)";
+
+        String defaultRoot() { return "0"; }
+
+        private String clientId(JSONObject lib) {
+            String s = trim(lib.optString("appId", ""));
+            if (s.isEmpty()) throw new IllegalArgumentException("夸克网盘 Open Token 缺少 app_id，请重新从 OpenList Token 页获取并粘贴完整 JSON");
+            return s;
+        }
+
+        private String signKey(JSONObject lib) {
+            String s = trim(lib.optString("signKey", ""));
+            if (s.isEmpty()) throw new IllegalArgumentException("夸克网盘 Open Token 缺少 sign_key，请重新从 OpenList Token 页获取并粘贴完整 JSON");
+            return s;
+        }
+
+        private String access(JSONObject lib) {
+            String s = trim(lib.optString("accessToken", ""));
+            if (s.isEmpty()) throw new IllegalArgumentException("夸克网盘 Open Token 缺少 accessToken，请重新登录");
+            return s;
+        }
+
+        private static String sha256Hex(String text) throws Exception {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] b = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(b.length * 2);
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            return sb.toString();
+        }
+
+        private JSONObject request(JSONObject lib, String method, String path, JSONObject body)
+                throws Exception {
+            String m = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
+            String appId = clientId(lib);
+            String signKey = signKey(lib);
+            String access = access(lib);
+            String tm = String.valueOf(System.currentTimeMillis());
+            String panToken = sha256Hex(m + "&" + path + "&" + tm + "&" + signKey);
+            String reqId = java.util.UUID.randomUUID().toString();
+            String url = API + path + "?req_id=" + enc(reqId) + "&access_token=" + enc(access);
+            Map<String, String> h = new LinkedHashMap<>();
+            h.put("Accept", "application/json, text/plain, */*");
+            h.put("User-Agent", OPEN_UA);
+            h.put("x-pan-tm", tm);
+            h.put("x-pan-token", panToken);
+            h.put("x-pan-client-id", appId);
+            h.put("Content-Type", "application/json; charset=utf-8");
+            JSONObject j = json(m, url, h, body == null ? null : body.toString());
+            int status = j.optInt("status", 200);
+            int errno = j.optInt("errno", 0);
+            String error = j.optString("error_info", j.optString("message", ""));
+            if (status >= 400 || errno != 0) {
+                // OpenList quark_open 在 access_token 失效时返回 status=-1, errno=11001/14001；
+                // 带上「登录已失效」，PanLibrary.withAuth 才会触发一次刷新并重试。
+                String prefix = (status == -1 && (errno == 11001 || errno == 14001))
+                        ? "夸克网盘开放接口 登录已失效 errno="
+                        : "夸克网盘开放接口 errno=";
+                throw new IOException(prefix + errno + (error.isEmpty() ? "" : " " + error));
+            }
+            return j;
+        }
+
+        List<Node> list(JSONObject lib, String fid) throws Exception {
+            List<Node> out = new ArrayList<>();
+            String parent = trim(fid).isEmpty() ? defaultRoot() : fid;
+            String cursorToken = "";
+            String cursorVersion = "";
+            for (int page = 1; page <= 40; page++) {
+                JSONObject body = new JSONObject()
+                        .put("parent_fid", parent)
+                        .put("size", 100)
+                        .put("sort", "file_name:asc");
+                if (!cursorToken.isEmpty()) {
+                    body.put("query_cursor", new JSONObject()
+                            .put("version", cursorVersion).put("token", cursorToken));
+                }
+                JSONObject j = request(lib, "POST", "/open/v1/file/list", body);
+                JSONObject data = j.optJSONObject("data");
+                JSONArray arr = data == null ? null : data.optJSONArray("file_list");
+                if (arr == null || arr.length() == 0) break;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e == null) continue;
+                    Node n = new Node();
+                    n.id = e.optString("fid", "");
+                    n.name = e.optString("filename", e.optString("file_name", ""));
+                    n.dir = "0".equals(e.optString("file_type", ""));
+                    n.size = e.optLong("size", 0);
+                    long mt = e.optLong("updated_at", e.optLong("created_at", 0));
+                    n.mtime = mt > 0 ? iso(mt) : "";
+                    out.add(n);
+                }
+                if (data == null || data.optBoolean("last_page", true)) break;
+                JSONObject cursor = data.optJSONObject("next_query_cursor");
+                if (cursor == null) break;
+                cursorToken = cursor.optString("token", "");
+                cursorVersion = cursor.optString("version", "");
+                if (cursorToken.isEmpty()) break;
+            }
+            return out;
+        }
+
+        Link link(JSONObject lib, String folderId, Node file) throws Exception {
+            JSONObject body = new JSONObject().put("fid", file.id);
+            JSONObject j = request(lib, "POST", "/open/v1/file/get_download_url", body);
+            JSONObject data = j.optJSONObject("data");
+            String url = trim(data == null ? "" : data.optString("download_url", ""));
+            if (url.isEmpty()) throw new IOException("夸克网盘未返回下载地址");
+            Link l = new Link();
+            l.url = url;
+            l.headers.put("Cookie", "x_pan_client_id=" + clientId(lib)
+                    + "; x_pan_access_token=" + access(lib));
+            return l;
         }
     }
 
@@ -2153,6 +2278,7 @@ public final class PanLibrary {
     private static final String[][] TEST_API_HOSTS = {
             {"pan.baidu.com", "baidu"},
             {"drive.quark.cn", "quark"},
+            {"open-api-drive.quark.cn", "quark"},
             {"pc-api.uc.cn", "uc"},
             {"openapi.alipan.com", "aliyun"},
             {"open-api.123pan.com", "pan123"},

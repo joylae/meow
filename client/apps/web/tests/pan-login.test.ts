@@ -172,7 +172,7 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
     w.unmount()
   })
 
-  it('Cookie/Token 型是粘贴框，夸克额外提供扫码与手动粘贴互切', async () => {
+  it('Cookie/Token 型是粘贴框，夸克额外提供扫码与粘贴 Cookie 互切', async () => {
     const cookieW = await openAt('baidu')
     expect(document.querySelector('textarea')).not.toBeNull()
     // Cookie/Token 方式同时给出手机扫码粘贴页入口
@@ -182,10 +182,10 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
 
     const qrW = await openAt('quark')
     const before = document.body.textContent || ''
-    expect(before).toContain('手动粘贴 Cookie')
+    expect(before).toContain('粘贴 Cookie')
     expect(document.querySelector('textarea')).toBeNull()
     const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-      (b.textContent || '').includes('手动粘贴 Cookie'),
+      (b.textContent || '').includes('粘贴 Cookie'),
     ) as HTMLButtonElement
     btn.click()
     await new Promise((r) => setTimeout(r, 10))
@@ -240,8 +240,10 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
 const STATUS_MULTI = vi.hoisted(() => ({
   ok: true,
   sites: [
-    { id: 'baidu', name: '百度网盘', kind: 'qr', methods: ['qr', 'cookie'], hint: '扫码或 Cookie', loggedIn: false },
+    { id: 'baidu', name: '百度网盘', kind: 'qr', methods: ['qr', 'cookie', 'token'], hint: '扫码或 Cookie', loggedIn: false },
     { id: 'cloud123', name: '123 云盘', kind: 'qr', methods: ['qr', 'password', 'token'], hint: '扫码 / 密码 / Token', loggedIn: false },
+    { id: 'ali', name: '阿里云盘', kind: 'token', methods: ['token'], hint: '粘贴 Token', loggedIn: false },
+    { id: 'quark', name: '夸克网盘', kind: 'qr', methods: ['qr', 'cookie', 'token'], hint: '扫码或 Cookie', loggedIn: false },
   ],
 }))
 
@@ -282,21 +284,72 @@ describe('网盘登录弹层：多方式切换与扫码状态', async () => {
     return w
   }
 
-  it('123 按 methods 显示三个方式并能切到手机号密码', async () => {
+  it('123 按 methods 显示四个方式并能切到账号密码', async () => {
     const w = await openWith('cloud123')
     const tabs = Array.from(document.querySelectorAll('button')).map((b) => b.textContent || '')
     expect(tabs.some((t) => t.includes('扫码登录'))).toBe(true)
-    expect(tabs.some((t) => t.includes('手机号 + 密码'))).toBe(true)
+    expect(tabs.some((t) => t.includes('账号密码'))).toBe(true)
     expect(tabs.some((t) => t.includes('粘贴 Token'))).toBe(true)
+    expect(tabs.some((t) => t.trim() === 'OpenList Token')).toBe(true)
     expect(document.querySelector('img[alt="登录二维码"]')).not.toBeNull()
     const pwd = Array.from(document.querySelectorAll('button')).find((b) =>
-      (b.textContent || '').includes('手机号 + 密码'),
+      (b.textContent || '').includes('账号密码'),
     ) as HTMLButtonElement
     pwd.click()
     await w.vm.$nextTick()
     expect(document.querySelector('input[type="tel"]')).not.toBeNull()
     expect(document.querySelector('input[type="password"]')).not.toBeNull()
     w.unmount()
+  })
+
+  it('百度提供 OpenList Token 入口并提示粘贴完整 JSON', async () => {
+    const w = await openWith('baidu')
+    const tabs = Array.from(document.querySelectorAll('button')).map((b) => b.textContent || '')
+    expect(tabs.some((t) => t.trim() === 'OpenList Token')).toBe(true)
+    const tokenTab = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === 'OpenList Token',
+    ) as HTMLButtonElement
+    tokenTab.click()
+    await w.vm.$nextTick()
+    expect(document.querySelector('textarea')?.getAttribute('placeholder')).toContain('refresh_token')
+    expect(document.body.textContent || '').toContain('OpenList Token 获取页')
+    w.unmount()
+  })
+
+  it('各网盘同一登录形态的称呼、占位和指南一致', async () => {
+    const w = await openWith('ali')
+    const aliTabs = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent || '').trim()).filter(Boolean)
+    expect(aliTabs).toContain('粘贴 Token')
+    expect(aliTabs).toContain('OpenList Token')
+    expect(aliTabs).not.toContain('扫码登录')
+    expect(aliTabs).not.toContain('粘贴 Cookie')
+    const aliOpen = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === 'OpenList Token',
+    ) as HTMLButtonElement
+    aliOpen.click()
+    await w.vm.$nextTick()
+    const aliPlaceholder = document.querySelector('textarea')?.getAttribute('placeholder')
+    const aliText = document.body.textContent || ''
+    expect(aliPlaceholder).toBe('{"access_token":"...","refresh_token":"..."}')
+    expect(aliText).toContain('获取 OpenList Token：')
+    expect(aliText).toContain('风险自负，猫窝不承担相关责任')
+    expect(aliText).not.toContain('含刷新令牌：片库访问时')
+    w.unmount()
+
+    const q = await openWith('quark')
+    const quarkTabs = Array.from(document.querySelectorAll('button')).map((b) => (b.textContent || '').trim())
+    expect(quarkTabs).toContain('扫码登录')
+    expect(quarkTabs).toContain('粘贴 Cookie')
+    expect(quarkTabs).toContain('OpenList Token')
+    expect(quarkTabs).not.toContain('粘贴 Token')
+    const qOpen = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').trim() === 'OpenList Token',
+    ) as HTMLButtonElement
+    qOpen.click()
+    await q.vm.$nextTick()
+    expect(document.querySelector('textarea')?.getAttribute('placeholder')).toBe(aliPlaceholder)
+    expect(document.body.textContent || '').toContain('获取 OpenList Token：')
+    q.unmount()
   })
 
   it('百度二维码用 img 渲染 data URL，scanned 时提示手机确认', async () => {

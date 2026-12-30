@@ -194,41 +194,38 @@ public final class PanRoutes {
      */
     private static final Pan[] PANS = new Pan[]{
             new Pan("quark", "夸克网盘", ".quark_cookie.txt", "qr",
-                    new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用手机夸克 APP 扫；也可粘贴含 __pus、__puus 的 Cookie"),
+                    new String[]{"qr", "cookie", "token"},
+                    "扫码登录，或粘贴 Cookie；需要自动续期时选「OpenList Token」"),
             new Pan("uc", "UC 网盘", ".uc_cookie.txt", "qr",
                     new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用 UC APP 扫；也可粘贴含 __pus、__puus 的 Cookie"),
+                    "扫码登录，或粘贴 Cookie"),
             new Pan("baidu", "百度网盘", ".baidu.txt", "qr",
-                    new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用百度网盘 APP 扫；也可粘贴含 BDUSS、STOKEN 的 Cookie"),
+                    new String[]{"qr", "cookie", "token"},
+                    "扫码登录，或粘贴 Cookie；需要自动续期时选「OpenList Token」"),
             new Pan("ali", "阿里云盘", ".aliyun.txt", "token",
                     new String[]{"token"},
-                    "粘贴阿里云盘网页登录的 Bearer token（只粘贴 Bearer 后那段 JWT 即可）"),
+                    "粘贴 Token，或选「OpenList Token」自动续期"),
             new Pan("cloud123", "123 云盘", ".cloud123.txt", "qr",
                     new String[]{"qr", "password", "token"},
-                    "点「扫码登录」，用 123 云盘 APP 或微信扫码；也可填手机号 + 密码，"
-                            + "或粘贴 123 云盘网页 JWT（eyJ...）"),
+                    "扫码登录、账号密码，或粘贴 Token / 选「OpenList Token」自动续期"),
             new Pan("pan115", "115 网盘", ".pan115.txt", "qr",
-                    new String[]{"qr", "cookie"},
-                    "点「扫码登录」，用 115 APP 扫；也可粘贴含 UID、CID、SEID 的 Cookie"),
+                    new String[]{"qr", "cookie", "token"},
+                    "扫码登录，或粘贴 Cookie；需要自动续期时选「OpenList Token」"),
             new Pan("mobile139", "中国移动云盘", ".mobile139.txt", "password",
                     new String[]{"password", "token"},
-                    "填移动云盘账号（手机号 / 邮箱）+ 密码登录；"
-                            + "也可粘贴 Authorization（Basic ...，可只填 Basic 后的内容）"),
+                    "账号密码登录，或粘贴 Token"),
             new Pan("xunlei", "迅雷网盘", ".xunlei.txt", "password",
                     new String[]{"password", "token"},
-                    "填迅雷账号（手机号 / 邮箱 / 用户名）+ 密码登录；"
-                            + "也可粘贴迅雷网页 Authorization 的 Bearer JWT（eyJ...）"),
+                    "账号密码登录，或粘贴 Token"),
             new Pan("guangya", "光鸭网盘", ".guangya.txt", "sms",
                     new String[]{"sms", "token"},
-                    "手机短信登录（需填写光鸭 API client_id）；也可粘贴网页 Authorization 的 Bearer JWT（eyJ...）"),
+                    "短信验证码登录，或粘贴 Token"),
             new Pan("cloud189", "天翼云盘", ".cloud189.txt", "password",
                     new String[]{"password", "cookie"},
-                    "填天翼账号（手机号 / 邮箱）+ 密码登录；也可粘贴浏览器 Cookie"),
+                    "账号密码登录，或粘贴 Cookie"),
             new Pan("bili", "哔哩哔哩", ".bili_cookie.txt", "cookie",
                     new String[]{"cookie"},
-                    "粘贴含 SESSDATA 的 B 站 Cookie；也可在首页选中 B 站源后点「登录/登出/配置」扫码登录"),
+                    "粘贴 Cookie；也可在首页选中 B 站源后扫码登录"),
     };
 
     private static Pan pan(String id) {
@@ -596,16 +593,17 @@ public final class PanRoutes {
     // ---------------------------------------------------------------- 手机扫码粘贴页
 
     private static String pastePlaceholder(Pan p) {
-        if ("ali".equals(p.id)) return "eyJhbGciOi...（阿里网页 Bearer token，可带 Bearer 前缀）";
-        if ("cloud123".equals(p.id)) return "eyJhbGciOi...（123 网页 JWT）";
-        if ("quark".equals(p.id)) return "__pus=...; __puus=...";
-        if ("uc".equals(p.id)) return "__pus=...; __puus=...";
-        if ("baidu".equals(p.id)) return "BDUSS=...; STOKEN=...（整段 Cookie 直接粘贴）";
-        if ("pan115".equals(p.id)) return "UID=...; CID=...; SEID=...";
-        if ("cloud189".equals(p.id)) return "COOKIE_LOGIN_USER=...; ...";
-        if ("mobile139".equals(p.id)) return "Basic cGM6...（Authorization，可省略 Basic 前缀）";
-        if ("xunlei".equals(p.id) || "guangya".equals(p.id)) return "eyJhbGciOi...（网页 Bearer token，可带 Bearer 前缀）";
-        if ("bili".equals(p.id)) return "SESSDATA=...";
+        if ("ali".equals(p.id) || "cloud123".equals(p.id)) {
+            return "Authorization: Bearer eyJhbGciOi... 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        }
+        if ("quark".equals(p.id)) return "__pus=xxxxxx; __puus=xxxxxx 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        if ("uc".equals(p.id)) return "__pus=xxxxxx; __puus=xxxxxx";
+        if ("baidu".equals(p.id)) return "BDUSS=xxxxxx; STOKEN=xxxxxx; ... 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        if ("pan115".equals(p.id)) return "UID=xxxxxx; CID=xxxxxx; SEID=xxxxxx 或 {\"access_token\":\"...\",\"refresh_token\":\"...\"}";
+        if ("cloud189".equals(p.id)) return "COOKIE_LOGIN_USER=xxxxxx; ...";
+        if ("mobile139".equals(p.id)) return "Authorization: Basic cGM6xxxxxx";
+        if ("xunlei".equals(p.id) || "guangya".equals(p.id)) return "Authorization: Bearer eyJhbGciOi...";
+        if ("bili".equals(p.id)) return "SESSDATA=xxxxxx; ...";
         return "粘贴 Cookie / Token";
     }
 
@@ -1016,7 +1014,7 @@ public final class PanRoutes {
             }
             // drive_id 不再强制要求：有 refresh_token 时首次访问前会自动换取，
             // 驱动也能从 user/default_drive_id 获取默认盘。
-            return v;
+            return withOpenListAliases(o);
         }
         if ("cloud123".equals(p.id)) {
             if (!json) {
@@ -1024,10 +1022,56 @@ public final class PanRoutes {
                 if (rawToken.isEmpty()) throw new IllegalArgumentException("123 云盘需要网页 JWT 或完整 token JSON");
                 return new JSONObject().put("access_token", rawToken).toString();
             }
-            return v;
+            return withOpenListAliases(new JSONObject(v));
         }
-        // 夸克/UC/百度：Cookie 串，原样写
+        if ("mobile139".equals(p.id)) {
+            String s = v;
+            if (s.regionMatches(true, 0, "Authorization:", 0, 14)) s = s.substring(14).trim();
+            if (s.isEmpty()) throw new IllegalArgumentException("中国移动云盘需要粘贴 Authorization（Basic ...）");
+            return s;
+        }
+        if ("baidu".equals(p.id) || "pan115".equals(p.id)) {
+            // OpenList APIPages 返回的完整 token JSON 里通常带 access_token / refresh_token，
+            // 自定义应用时字段名是 client_uid / client_key；统一补成驱动与刷新器认识的别名。
+            if (!json) return v;
+            return withOpenListAliases(new JSONObject(v));
+        }
+        if ("quark".equals(p.id)) {
+            if (!json) return v;
+            JSONObject o = new JSONObject(v);
+            String at = firstNonEmpty(o, "access_token", "accessToken");
+            String rt = firstNonEmpty(o, "refresh_token", "refreshToken");
+            if (at.isEmpty() && rt.isEmpty()) {
+                throw new IllegalArgumentException("夸克网盘 Token JSON 里没有 access_token / refresh_token，看着不像登录凭据");
+            }
+            if (rt.isEmpty()) {
+                throw new IllegalArgumentException("夸克网盘 OpenList Token 需要完整 JSON（含 refresh_token）才能自动续期，请重新从 OpenList Token 页复制");
+            }
+            if (!o.has("app_id")) {
+                String appId = firstNonEmpty(o, "client_uid", "clientId", "appId");
+                o.put("app_id", appId.isEmpty() ? core.PanAccounts.QUARK_DEFAULT_APP_ID : appId);
+            }
+            if (!o.has("sign_key")) {
+                String signKey = firstNonEmpty(o, "client_key", "clientSecret", "signKey");
+                o.put("sign_key", signKey.isEmpty() ? core.PanAccounts.QUARK_DEFAULT_SIGN_KEY : signKey);
+            }
+            return withOpenListAliases(o);
+        }
+        // UC：Cookie 串，原样写
         return v;
+    }
+
+    /** 兼容 OpenList Token（APIPages）字段命名：client_uid/client_key/secret_key → client_id/client_secret。 */
+    private static String withOpenListAliases(JSONObject o) throws Exception {
+        if (!o.has("client_id")) {
+            String cid = firstNonEmpty(o, "client_uid", "clientId", "clientID");
+            if (!cid.isEmpty()) o.put("client_id", cid);
+        }
+        if (!o.has("client_secret")) {
+            String secret = firstNonEmpty(o, "client_key", "clientSecret", "ClientSecret", "secret_key");
+            if (!secret.isEmpty()) o.put("client_secret", secret);
+        }
+        return o.toString();
     }
 
     /** 网页抓包常带 Authorization: Bearer 前缀；裸 token 落盘前去掉，驱动只拼一次 Bearer。 */
