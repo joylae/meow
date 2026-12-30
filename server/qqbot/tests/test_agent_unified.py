@@ -294,6 +294,31 @@ class ModelFirstTest(unittest.TestCase):
         self.assertEqual(answer.meta.get("auto_group_context"), 1)
         self.assertIn("肥猫源站不能读取配置地址", captured["all"])
 
+    def test_short_followup_prefetches_recent_self_context(self):
+        captured = {}
+        provider_kwargs = {}
+
+        def provider(group, member, **kwargs):
+            provider_kwargs.update(kwargs)
+            return {
+                "text": "提问者：今天下载了，自带豆瓣播放不了\n提问者：自己配地址也一样",
+                "images": [],
+                "image_notes": [],
+                "message_count": 2,
+            }
+
+        def fake_chat(config, messages, **kwargs):
+            captured["all"] = "\n".join(str(m.get("content") or "") for m in messages)
+            return {"content": "自带豆瓣播放不了先检查源配置和播放错误。\n依据：guide/library.md"}
+
+        self.engine.toolbox.context_provider = provider
+        with patch("meowbot.engine.llm.chat", side_effect=fake_chat):
+            answer = self.engine.answer("g", "u", "怎么导入原包\n👍")
+        self.assertEqual(answer.meta.get("auto_group_context"), 1)
+        self.assertEqual(answer.meta.get("auto_group_context_mode"), "short")
+        self.assertEqual(provider_kwargs.get("only_author"), "u")
+        self.assertIn("自带豆瓣播放不了", captured["all"])
+
     def test_explicit_no_evidence_skips_unrelated_citations(self):
         with patch(
             "meowbot.engine.llm.chat",

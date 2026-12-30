@@ -9,7 +9,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from meowbot.app import MeowClient, SeenSet  # noqa: E402
+from meowbot.app import HELP_TEXT, MeowClient, SeenSet  # noqa: E402
 from meowbot.cache import RecentMessages  # noqa: E402
 from meowbot.images import ImageStore  # noqa: E402
 from meowbot.diagnosis import DiagnosisStore  # noqa: E402
@@ -106,6 +106,89 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
         }
         await client.on_group_at_message_create(message, raw)
         self.assertEqual(sent, ["测试回答"])
+
+    async def test_bare_at_uses_recent_self_messages(self):
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = FakeEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        client.recent.put("g1", "m_prev1", "u1", "今天下载了，自带豆瓣播放不了")
+        client.recent.put("g1", "m_prev2", "u1", "自己配地址也一样")
+        client.recent.put("g1", "m_other", "u2", "其他群友闲聊")
+        sent = []
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            sent.append(text)
+            return "text"
+
+        client._send = fake_send
+        message = SimpleNamespace(
+            group_openid="g1",
+            author=SimpleNamespace(member_openid="u1"),
+            id="m_cur",
+            content="",
+            attachments=[],
+        )
+        raw = {
+            "id": "m_cur",
+            "group_openid": "g1",
+            "content": "",
+            "author": {"member_openid": "u1"},
+            "attachments": [],
+            "message_reference": {},
+        }
+        await client.on_group_at_message_create(message, raw)
+        self.assertEqual(sent, ["测试回答"])
+        self.assertIn("豆瓣播放不了", client.engine.last_question)
+        self.assertIn("自己配地址也一样", client.engine.last_question)
+        self.assertNotIn("其他群友闲聊", client.engine.last_question)
+        self.assertIn("豆瓣播放不了", client.engine.last_kwargs.get("current_question", ""))
+
+    async def test_bare_at_without_recent_context_keeps_help_text(self):
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = FakeEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        sent = []
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            sent.append(text)
+            return "text"
+
+        client._send = fake_send
+        message = SimpleNamespace(
+            group_openid="g1",
+            author=SimpleNamespace(member_openid="u1"),
+            id="m_empty",
+            content="",
+            attachments=[],
+        )
+        raw = {
+            "id": "m_empty",
+            "group_openid": "g1",
+            "content": "",
+            "author": {"member_openid": "u1"},
+            "attachments": [],
+            "message_reference": {},
+        }
+        await client.on_group_at_message_create(message, raw)
+        self.assertEqual(sent, [HELP_TEXT])
 
     async def test_pending_source_reply_is_merged(self):
         tmp = tempfile.TemporaryDirectory()
@@ -234,6 +317,15 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[图片×1]", snap["text"])
         self.assertEqual(len(snap["images"]), 5)
         self.assertIn("截图", snap["image_notes"][0])
+        self.assertEqual(snap["message_count"], 6)
+        only_u2 = client.context_snapshot(
+            "g1", "u1", only_author="u2", since_minutes=30, limit_messages=15,
+        )
+        self.assertEqual(only_u2["message_count"], 6)
+        only_none = client.context_snapshot(
+            "g1", "u1", only_author="u1", since_minutes=30, limit_messages=15,
+        )
+        self.assertEqual(only_none["message_count"], 0)
 
 
 if __name__ == "__main__":

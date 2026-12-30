@@ -824,10 +824,14 @@ class MeowClient(botpy.Client):
         keyword: str = "",
         include_images: bool = True,
         max_images: int = 2,
+        only_author: str = "",
     ) -> dict:
         """read_group_context 工具的数据源：由模型按需读取最近群消息/截图，不做关键词猜测。"""
         if getattr(self, "recent", None) is None:
-            return {"text": "", "images": [], "image_notes": [], "total_images": 0}
+            return {
+                "text": "", "images": [], "image_notes": [],
+                "total_images": 0, "message_count": 0,
+            }
         window_cap = max(30, int(getattr(self.config, "group_context_window", 1440) or 1440))
         message_cap = max(20, int(getattr(self.config, "group_context_limit", 120) or 120))
         since_minutes = max(1, min(window_cap, int(since_minutes or 30)))
@@ -843,6 +847,7 @@ class MeowClient(botpy.Client):
             if m.mid != exclude_mid
             and now - m.ts <= window
             and ((m.content or "").strip() or m.attachments)
+            and (not only_author or m.author == only_author)
         ]
         kw = (keyword or "").strip().lower()
         if kw:
@@ -857,6 +862,7 @@ class MeowClient(botpy.Client):
                 "images": [],
                 "image_notes": [],
                 "total_images": 0,
+                "message_count": 0,
             }
         labels: dict[str, str] = {}
 
@@ -941,6 +947,73 @@ class MeowClient(botpy.Client):
             "images": images,
             "image_notes": image_notes,
             "total_images": total_images,
+            "message_count": len(picked),
+        }
+
+    def _recent_self_context(
+        self, group_id: str, member_id: str, exclude_mid: str,
+        *, minutes: int = 10, limit: int = 8,
+    ) -> dict | None:
+        """单独 @bot（正文为空）时，接上本人最近在群里发的文字/图片。
+
+        只取本人在最近 10 分钟的公开消息，不混入其他群友的闲聊；有内容就交给模型
+        当追问回答，没有内容才退回固定帮助模板。
+        """
+        if not group_id or not member_id or getattr(self, "recent", None) is None:
+            return None
+        now = time.time()
+        try:
+            timeline = self.recent.timeline(group_id, before_ts=now, limit=200)
+        except Exception:
+            return None
+        mine = []
+        for m in timeline:
+            if m.mid == exclude_mid or m.author != member_id:
+                continue
+            if now - m.ts > max(1, minutes) * 60:
+                continue
+            text = re.sub(r"<@[^>]+>", "", (m.content or "")).strip()
+            if not text and not m.attachments:
+                continue
+            mine.append((m, text))
+        if not mine:
+            return None
+        mine = mine[-max(1, limit):]
+        texts = [
+            text for _, text in mine
+            if text and re.search(r"[\u4e00-\u9fffA-Za-z0-9]", text)
+        ]
+        has_media = any(m.attachments for m, _ in mine)
+        if not texts and not has_media:
+            return None
+        focus = " ".join(texts[-6:]).strip()[:800]
+        if not focus:
+            focus = "请看一下我最近发的截图，告诉我报错或需要处理的问题。"
+        try:
+            snap = self.context_snapshot(
+                group_id, member_id, exclude_mid=exclude_mid,
+                since_minutes=max(1, minutes), limit_messages=max(1, limit),
+                include_images=True, max_images=2, only_author=member_id,
+            )
+        except Exception:
+            return None
+        if not int((snap or {}).get("message_count") or 0):
+            return None
+        context_text = str((snap or {}).get("text") or "").strip()
+        notes = [str(x) for x in ((snap or {}).get("image_notes") or []) if str(x).strip()]
+        if notes:
+            context_text += "\n（相关截图：" + "；".join(notes[:2]) + "）"
+        prompt = (
+            "（用户刚才在群里发了几条消息，随后单独 @ 了你、没有写新问题。"
+            "系统已把 TA 最近的消息记录附在下面，请先判断 TA 最后在问什么并直接回答；"
+            "不要只回复用法帮助，也不要让 TA 重新 @ 你发一遍。\n"
+            + context_text
+            + "）"
+        )
+        return {
+            "question": prompt,
+            "focus": focus,
+            "images": [str(x) for x in ((snap or {}).get("images") or []) if str(x)],
         }
 
     def _miss_context(self, group: str, member: str, question: str, answer) -> dict:
@@ -2072,11 +2145,37 @@ class MeowClient(botpy.Client):
                     pending = None
                 else:
                     base = str(pending.get("question") or "").strip()
-                    if base and base not in question:
+                    if base and user_question and base not in question:
                         question = f"{base}\n用户补充：{user_question}".strip()
+                    elif base and not question:
+                        question = base
                     log.info(
                         "接上待补充 group=%s topic=%s missing=%s",
                         group_id, pending.get("topic"), pending.get("missing"),
+                    )
+
+            # 单独 @bot（正文为空、无图、无引用）：先接上本人最近在群里的消息，
+            # 再交给模型判断他要问什么；只有确实没有近期上下文才回帮助模板。
+            recovered_images: list[str] = []
+            if (
+                not question
+                and not quoted
+                and not (getattr(message, "attachments", None) or [])
+                and member_id
+                and group_id
+            ):
+                recovered = self._recent_self_context(
+                    group_id, member_id, message_id, minutes=10, limit=8,
+                )
+                if recovered:
+                    question = str(recovered.get("question") or "").strip()
+                    user_question = str(recovered.get("focus") or "").strip()
+                    recovered_images = list(recovered.get("images") or [])
+                    if user_question:
+                        preview = user_question[:40]
+                    log.info(
+                        "空 @bot 接上最近本人上下文 group=%s user=%s images=%s",
+                        group_id, member_id, len(recovered_images),
                     )
 
             # 泛问/无效内容：走固定模板，别让模型自由发挥
@@ -2117,9 +2216,11 @@ class MeowClient(botpy.Client):
                 if quoted_bundle.images:
                     log.info("引用消息图片 group=%s count=%s", group_id, len(quoted_bundle.images))
             images = bundle.images
+            if recovered_images:
+                images = (images + recovered_images)[: self.config.max_images]
             context_note = ""
-            # 不根据关键词自动注入群消息/截图：由模型在需要时调用 read_group_context 工具，
-            # 自己判断要不要看最近消息、要不要带图、带几张（默认 2，上限 12）。
+            # 普通提问不在此处注入群消息/截图：需要看近期消息/截图时，短追问由 engine 自动补上下文，
+            # 其余由模型按需调用 read_group_context 工具（默认带 2 张图，上限 12 张）。
             if bundle.texts or bundle.notes:
                 question = f"{question}\n\n{bundle.prompt_block()}".strip()
             if context_note:
