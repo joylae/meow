@@ -371,6 +371,28 @@ public class TvBridge {
     }
 
     /**
+     * KTV 本机房间的受限局域网桥：仅当 TV 上开启 KTV 房间时由前端调用。
+     * 返回 JSON {ok, baseUrl, port, msg}；老壳没有此方法时前端自动退回共享后端地址。
+     */
+    @JavascriptInterface
+    public String ktvBridgeStart() {
+        if (!trustedOrigin()) return "";
+        return KtvLanBridge.start();
+    }
+
+    @JavascriptInterface
+    public String ktvBridgeInfo() {
+        if (!trustedOrigin()) return "";
+        return KtvLanBridge.info();
+    }
+
+    @JavascriptInterface
+    public void ktvBridgeStop() {
+        if (!trustedOrigin()) return;
+        KtvLanBridge.stop();
+    }
+
+    /**
      * 用原生播放器打开一个地址。
      *
      * @param headers {@code k=v&k=v} 形式，值需 URL 编码

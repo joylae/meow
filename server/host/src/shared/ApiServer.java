@@ -1786,6 +1786,8 @@ public class ApiServer {
                 || path.equals("/api/webdav")
                 || path.startsWith("/api/pan/")
                 || path.startsWith("/api/library")
+                || path.startsWith("/api/music")
+                || path.startsWith("/api/ktv")
                 || path.startsWith("/api/cache")
                 || path.startsWith("/api/health/")
                 || path.startsWith("/api/transcode")
@@ -1947,7 +1949,7 @@ public class ApiServer {
         // DELETE 必须在这里列出来：浏览器对 DELETE 一定先发预检，不在列表里
         // 收藏删除会被 CORS 挡在预检阶段（请求根本到不了后端）。
         h.add("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS");
-        h.add("Access-Control-Allow-Headers", "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal");
+        h.add("Access-Control-Allow-Headers", "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal,X-Ktv-Token");
         h.add("Access-Control-Expose-Headers",
                 "Content-Length,Content-Range,Accept-Ranges,"
                         + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty,"
@@ -3065,6 +3067,19 @@ public class ApiServer {
             // ClassNotFoundException" 这种误导人的 500（实测）。
             if (path.startsWith("/api/state/")) {
                 sendJson(ex, 404, "{\"code\":-1,\"msg\":\"unknown state endpoint\"}");
+                return;
+            }
+            // 音乐与 KTV：同样是显式端点，必须在站点分派前截住（否则会被当成 site=music/ktv）。
+            if ("/api/music".equals(path) || path.startsWith("/api/music/")) {
+                routes.MusicRoutes.handle(ex);
+                return;
+            }
+            if ("/api/ktv".equals(path) || path.startsWith("/api/ktv/")) {
+                routes.KtvRoutes.handle(ex);
+                return;
+            }
+            if ("/ktv/remote".equals(path)) {
+                routes.KtvRoutes.handle(ex);
                 return;
             }
             // 这不是普通代理，是 jar 内 Proxy 类探测本地宿主的握手端点：

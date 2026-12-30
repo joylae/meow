@@ -21,6 +21,7 @@
     "lib/*",
     "package-lock.json",
     "package.json",
+    "lx-engine.js",
     "park-*.js",
     "README.md",
     "server.js",

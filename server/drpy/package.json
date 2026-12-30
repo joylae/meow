@@ -12,7 +12,6 @@
     "linkedom": "0.16.11"
   },
   "scripts": {
-    "test": "node tests/smoke.mjs && node tests/smoke.mjs --worker && node tests/compat.test.mjs && node tests/hgx.test.mjs && node tests/hpp.test.mjs && node tests/hongguo.test.mjs && node tests/hongguo-vertical.test.mjs && node tests/hongguo-danmaku.test.mjs && node tests/cat.test.mjs && node tests/bili.test.mjs && node tests/park-image.test.mjs && node tests/engine-pool.test.mjs",
-    "start": "node server.js"
+    "test": "node tests/smoke.mjs && node tests/smoke.mjs --worker && node tests/compat.test.mjs && node tests/hgx.test.mjs && node tests/hpp.test.mjs && node tests/hongguo.test.mjs && node tests/hongguo-vertical.test.mjs && node tests/hongguo-danmaku.test.mjs && node tests/cat.test.mjs && node tests/bili.test.mjs && node tests/park-image.test.mjs && node tests/engine-pool.test.mjs && node tests/lx.test.mjs",    "start": "node server.js"
   }
 }

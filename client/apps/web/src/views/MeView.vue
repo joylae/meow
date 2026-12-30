@@ -91,6 +91,14 @@ useSwipeTabs(rootEl, {
       <button
         type="button"
         class="shrink-0 rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition hover:border-accent/40 hover:text-accent"
+        title="音乐与 KTV"
+        @click="router.push({ name: 'music' })"
+      >
+        🎵 音乐
+      </button>
+      <button
+        type="button"
+        class="shrink-0 rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition hover:border-accent/40 hover:text-accent"
         title="PIN 门禁的私密收藏/历史（仅本机）"
         @click="router.push({ name: 'privateSpace' })"
       >

@@ -563,6 +563,20 @@ function pickSite(key: string) {
       <span class="nav-label">直播</span>
     </RouterLink>
 
+    <!-- 音乐：与直播/片库同级；独立路由承载曲库、在线源与 KTV 房间 -->
+    <RouterLink
+      to="/music"
+      class="hidden shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink md:flex"
+      title="音乐与 KTV"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 18V5l11-2v13" />
+        <circle cx="6" cy="18" r="3" />
+        <circle cx="17" cy="16" r="3" />
+      </svg>
+      <span class="nav-label">音乐</span>
+    </RouterLink>
+
     <!-- 本地片库：与点播并列。片库不是"一个在线源"，放源下拉里会被埋掉 -->
     <RouterLink
       to="/library"

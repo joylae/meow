@@ -165,3 +165,11 @@ server/host/src/android/graphics/Shader.java
 server/host/src/android/os/CountDownTimer.java
 server/host/src/android/util/TypedValue.java
 server/host/src/jvm/ChmodShim.java
+server/host/src/shared/core/MusicLibrary.java
+server/host/src/shared/core/MusicLog.java
+server/host/src/shared/core/MusicLx.java
+server/host/src/shared/core/MusicOnline.java
+server/host/src/shared/core/KtvRoomService.java
+server/host/src/shared/routes/MusicRoutes.java
+server/host/src/shared/routes/KtvRoutes.java
+server/host/src/shared/routes/KtvRemotePage.java

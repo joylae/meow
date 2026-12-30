@@ -62,6 +62,7 @@ const devSidebar = [
       { text: '弹幕', link: '/dev/danmaku' },
       { text: '片库与离线缓存', link: '/dev/library-cache' },
       { text: '本地目录片库与目录树', link: '/dev/library-local-browse' },
+      { text: '音乐与 KTV（落地方案）', link: '/dev/music-ktv-plan' },
       { text: '直播', link: '/dev/live' },
       { text: 'AI 助手', link: '/dev/ai-assistant' },
     ],

@@ -19,6 +19,7 @@ try {
     hgx: './hgx-engine',
     hpp: './hpp-engine',
     bili: './bili-engine',
+    lx: './lx-engine',
   }
   if (!files[name]) throw new Error('unknown engine: ' + name)
   engine = require(files[name])

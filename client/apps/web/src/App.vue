@@ -14,6 +14,7 @@ import AppHeader from '@/components/layout/AppHeader.vue'
 import DesktopTopChrome from '@/components/layout/DesktopTopChrome.vue'
 import ResizeHandles from '@/components/layout/ResizeHandles.vue'
 import MobileTabBar from '@/components/layout/MobileTabBar.vue'
+import MusicMiniBar from '@/components/music/MusicMiniBar.vue'
 import AiPanel from '@/components/ai/AiPanel.vue'
 import { isLightWallpaper } from '@/stores/wallpapers'
 import TvActionSheet from '@/components/common/TvActionSheet.vue'
@@ -1333,6 +1334,9 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
         />
       </RouterView>
     </main>
+
+    <!-- 音乐迷你播放条：跨页面保持播放，播放/直播/沉浸刷剧页不占画面 -->
+    <MusicMiniBar v-if="!isPlay && !isLive && !isShortPlay" />
 
     <!-- 手机底部一级入口（首页 / AI / 设置）。桌面与电视不显示，见组件内 CSS。 -->
     <MobileTabBar v-if="showTabBar" />

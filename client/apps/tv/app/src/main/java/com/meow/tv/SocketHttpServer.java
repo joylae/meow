@@ -122,8 +122,10 @@ public final class SocketHttpServer extends HttpServer {
                  *   表现成首页正常、一进搜索就「连不上后端」。预检是按
                  *   请求头白名单逐项比的，少一个就整条请求判死。
                  */
+                // X-Ktv-Token 必须与 ApiServer 的 Allow-Headers 同步，否则 TV 页面
+                // 打开 KTV 房间后所有带房间令牌的轮询都会在预检阶段 Failed to fetch。
                 h.set("Access-Control-Allow-Headers",
-                        "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal,Authorization");
+                        "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal,X-Ktv-Token,Authorization");
                 h.set("Access-Control-Max-Age", "86400");
                 ex.sendResponseHeaders(204, -1);
                 ex.close();

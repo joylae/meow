@@ -16,6 +16,7 @@
 | [弹幕](./danmaku.md) | 源自带直取、四源优先级、空态与降级、缓存、手选源沿用与调度 |
 | [片库与离线缓存](./library-cache.md) | WebDAV/SMB/local、Range、断点续传 |
 | [本地目录片库与目录树](./library-local-browse.md) | 授权目录接入（`TRIM_DATA_ACCESSIBLE_PATHS`）、四端选择器、根去重 |
+| [音乐与 KTV 落地方案](./music-ktv-plan.md) | 音乐→KTV 两阶段、各端兼容矩阵、跨端房间同步与广播、洛雪源载荷与安全边界（**方案稿**） |
 | [直播](./live.md) | 两源聚合、跨源合并、线路池 |
 | [AI 助手](./ai-assistant.md) | 工具、编排、哑 REST 边界 |
 | [配置系统](./config-system.md) | 导入、落盘、jar 加载、站点分派 |

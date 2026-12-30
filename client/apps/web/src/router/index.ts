@@ -65,6 +65,7 @@ const router = createRouter({
     { path: '/me', name: 'me', component: () => import('@/views/MeView.vue') },
     { path: '/history', name: 'history', component: () => import('@/views/HistoryView.vue') },
     { path: '/live', name: 'live', component: () => import('@/views/LiveView.vue') },
+    { path: '/music', name: 'music', component: () => import('@/views/MusicView.vue') },
     // 本地/NAS 片库：与「直播」同级，不混进源列表——首页只渲染当前一个源，
     // 做成源等于把片库藏进顶栏下拉里
     { path: '/library', name: 'library', component: () => import('@/views/LibraryView.vue') },
