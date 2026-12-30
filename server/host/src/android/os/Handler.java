@@ -34,6 +34,12 @@ public class Handler {
   public boolean postAtFrontOfQueue(Runnable r){ return post(r); }
   public boolean postAtTime(Runnable r, long uptimeMillis){ return post(r); }
   public boolean postAtTime(Runnable r, Object token, long uptimeMillis){ return post(r); }
+  public boolean sendMessage(Message msg) {
+    if (msg == null) return false;
+    if (msg.callback != null) return post(msg.callback);
+    return true;
+  }
+  public boolean sendEmptyMessage(int what) { return sendMessage(Message.obtain()); }
   public void removeCallbacks(Runnable r){}
   public void removeCallbacksAndMessages(Object token){}
 }

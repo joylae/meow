@@ -3,6 +3,7 @@ import android.app.Application;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -123,6 +124,8 @@ public final class LooperStubSelfTest {
         check("postAtFrontOfQueue returns true", h.postAtFrontOfQueue(latch::countDown));
         check("postAtTime(r, uptime) returns true", h.postAtTime(latch::countDown, 1L));
         check("postAtTime(r, token, uptime) returns true", h.postAtTime(latch::countDown, "tok", 1L));
+        check("sendMessage returns true", h.sendMessage(Message.obtain()));
+        check("sendEmptyMessage returns true", h.sendEmptyMessage(0));
         check("all posted runnables executed", latch.await(5, TimeUnit.SECONDS));
 
         if (failed > 0) {
