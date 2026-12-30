@@ -146,3 +146,4 @@ curl -fL https://raw.githubusercontent.com/upchr/meow/main/.agents/skills/meow-c
 - 后端地址与写操作令牌：[Web / Docker · 局域网访问与令牌](/guide/web-docker#局域网访问与令牌)
 - 排障日志与健康接口：[诊断手册](/reference/diagnostics)
 - 应用内 AI 助手（另一套工具集）：[AI 助手](/guide/ai)
+- 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)

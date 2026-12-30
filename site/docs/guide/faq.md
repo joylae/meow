@@ -2,12 +2,17 @@
 
 按症状查找。每条都给出「先查什么」而不是笼统的「检查网络」。
 
+- 还没装好、想先跟着做一遍：看 [快速开始](/guide/quick-start)。
+- 刚导完源包、不确定成功没有：看 [导入自检与排障](/guide/source-import-check)。
+
 ## 症状索引
 
 先在这张表里按现象定位，点进去看具体排查。
 
 | 你遇到的现象 | 看这一条 |
 |---|---|
+| 刚装完不知道下一步做什么 | [快速开始](/guide/quick-start) |
+| 导完源包不确定成功没有 / 只出来 2 个站 / 本地包没生效 | [导入自检与排障](/guide/source-import-check) |
 | 装完打开空白 / 一直「后端未连接」 | [装完打开是空白](#装完打开是空白-一直「后端未连接」) |
 | PC 插件列表为空 / 下载校验失败 | [PC 插件](#pc-插件列表为空-下载校验失败-显示已连接但插件未安装) |
 | 导入本地包报 `Permission denied` / 解压失败 | [安全软件拦截](#导入本地插件包报-permission-denied-解压失败) |
@@ -35,7 +40,7 @@
 ### 装完打开是空白 / 一直「后端未连接」
 
 PC 端这是**设计如此**：安装包不含后端插件。去 设置 →「本机插件」下载「影视后端」即可；
-插件源留空就使用内置官方源，不需要自己找源。装完前端会自动恢复，不用重启。
+默认使用内置官方源，不需要自己找源。装完前端会自动恢复，不用重启。
 
 Web 端检查 `web` 容器能否连到 `apiserver`：页面能开但接口 503，通常是
 `MEOW_APISERVER` 指向的容器名解析不到；重建容器时要带 `--network-alias apiserver`。
@@ -51,7 +56,7 @@ Web 端检查 `web` 容器能否连到 `apiserver`：页面能开但接口 503�
 
 ### PC 插件列表为空 / 下载校验失败 / 显示已连接但插件未安装
 
-- **列表为空**：插件源留空就是内置官方源；仍为空时看网络能否访问 GitHub，或点「粘贴 JSON」用本地清单。
+- **列表为空**：内置官方源默认生效，先点「检查更新」；仍为空时看网络能否访问 GitHub，或点「粘贴 JSON」用本地清单。
 - **下载校验失败**：清单里的 `sha256` 与实际 zip 不一致；换源或重新打包，不要用半截文件。
 - **显示已连接但插件列表是「未安装」**：可能连到了别的后端（幽灵后端）。先确认「连接 → 后端地址」是不是本机 9979；生产安装包不会出现。
 - **应用启动慢**：后端 JVM 冷启动 + 端口协商，属正常；插件健康检查超时是 45 秒。
@@ -69,7 +74,7 @@ Web 端检查 `web` 容器能否连到 `apiserver`：页面能开但接口 503�
 
 - **「已损坏，无法打开」**：应用在隔离区，执行 `xattr -dr com.apple.quarantine /Applications/猫窝.app` 后再开。
 - **双击没反应 / 一闪而过**：芯片下错了——Apple 芯片要 `arm64`，Intel 要 `x64`（`uname -m`）。
-- **插件列表是空的**：插件源留空即内置官方源；1.3.8 及以前不按架构读清单，升级到 1.3.9+（建议直接 1.6.4+，应用与插件更新也按芯片匹配），或手动下对应架构的 `*-darwin-<arch>.zip` 用「导入本地包」。
+- **插件列表是空的**：内置官方源默认生效，先点「检查更新」；1.3.8 及以前不按架构读清单，升级到 1.3.9+（建议直接 1.6.4+，应用与插件更新也按芯片匹配），或手动下对应架构的 `*-darwin-<arch>.zip` 用「导入本地包」。
 - 其余「后端未连接 / 装完还是旧版」与 PC 相同，见上一节。
 
 ### iPhone / iPad 装不上 / 签名失败 / 打开黑屏
@@ -115,7 +120,7 @@ iPhone / iPad 的问题见 [iPhone / iPad 装不上 / 签名失败 / 打开黑�
 先核对四件事：
 
 1. **地址填的是 `.js.md5` 入口**：例如 `https://example.com/cat/index.js.md5`，不是同目录的 `index.js`（那是引导脚本，按普通配置读取会失败）；
-2. **Node 运行时已安装并运行**：猫源引擎跑在 Node 里，QuickJS 不能替代；TV 去「设置 → 运行时模块」装 Node，PC 先装 Node 再装 drpy，Docker 用 drpy 容器；
+2. **Node 运行时已安装并运行**：猫源引擎跑在 Node 里，QuickJS 不能替代；TV 去「设置 → 运行时」装 Node，PC 先装 Node 再装 drpy，Docker 用 drpy 容器；
 3. **Docker 后端版本是 1.6.2 或更新**：猫源支持从 **1.6.2** 起提供。若报错是 `not a JSON config: Value <32 位 md5> of type java.lang.String cannot be converted to JSONObject`，说明当前 `meow-apiserver` 镜像还是旧版（或 `.env` 里 `MEOW_VERSION` 钉在旧版本）。执行 `docker compose pull && docker compose up -d` 更新（同时确认 `DRPY_VERSION=0.9.27` 或更新，且 compose 保留了 `DRPY_TRUST_PRIVATE: "1"`）；
 4. **运行环境能解析并访问猫源域名**：导入时会依次下载校验 `index.js.md5`、`index.js`、`index.config.js.md5`、`index.config.js` 以及远程真身 bundle；报 `getaddrinfo ENOTFOUND` / 超时说明当前网络或 DNS 解析不了入口，先检查设备网络、代理或安全 DNS 后重试。
 
@@ -469,3 +474,4 @@ PC 桌面端打开后日志页出现很多 `WARN` / `ERROR`，常见是启动后
 - 按证据查（日志、健康接口、错误类型）：[诊断手册](/reference/diagnostics)
 - 播放、弹幕与片库：[播放与弹幕](/guide/playback)、[片库与缓存](/guide/library)
 - 升级与备份：[升级与迁移](/guide/upgrade)、[备份与恢复](/guide/backup)
+- 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)
