@@ -296,7 +296,7 @@ https://example.com/cat/index.js.md5
 `key` 自动带 `cat_<源哈希>_` 前缀避免多个猫源互相覆盖）。常见误解：
 
 - **填的是 `.js.md5`，不是 `index.js`**：`index.js` 是引导脚本本体，不是配置入口。
-- 猫源需要 **Node 运行时**（TV 装 Node 模块；PC 先装 Node 再装 drpy；Docker 用 drpy 容器；
+- 猫源需要 **Node 运行时**（TV 装 Node 模块；PC 安装 drpy 会按清单自动级联下载 Node；Docker 用 drpy 容器；
   iOS 走随包 Node payload），QuickJS 不能运行猫源。
 - 首次导入会下载校验索引文件、引导脚本、配置和远程真身 bundle，耗时取决于网络；
   入口、引导文件或真身域名不可达/被 DNS 拦截时，导入会直接报错而不写入半截配置。

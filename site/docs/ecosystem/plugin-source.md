@@ -119,8 +119,8 @@ plugins/
 
 插件 zip 作为 Release 资产，清单里的 `url` 写绝对地址。
 注意 Release 资产会 302 到对象存储，不影响下载。**私有仓需要 token**：在
-设置 →「更新」→「应用更新」→「访问令牌」填一次（PC 存 `%APPDATA%/com.meow.player/plugin-token.txt`，
-插件源与应用更新共用）；填了 token 后清单与资产 URL 仍可写标准 Release 链接，
+设置 →「网络与加速」→「GitHub 加速」填一次（插件源与应用更新共用；PC 会同步存到
+`%APPDATA%/com.meow.player/plugin-token.txt`）；填了 token 后清单与资产 URL 仍可写标准 Release 链接，
 下载时会自动转成 API 资产端点。不填 token 时私有仓会 404，才需改用对象存储。
 
 ### 子目录部署

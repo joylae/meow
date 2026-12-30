@@ -134,5 +134,5 @@ PC / TV 的填写位置见 [PC 桌面端 · 连接后端](/guide/pc#方式二-�
 - 代理 / 网络出口：[连接与网络 · 代理](/guide/network#代理)
 - 容器细节与完整排障：开发文档 [Docker 部署](/dev/docker)
 - 令牌与 CORS 的完整说明：[.env.example](https://github.com/upchr/meow/blob/main/deploy/docker/.env.example) 的注释是最终依据
-- 源服务（默认源包 / 换自己的源包）：[源包与配置格式](/ecosystem/source-format)
+- 源服务（默认源包 / 换自己的源包）：[源服务镜像（使用 / 自制）](/ecosystem/source-service)
 - 记不住设置在哪：[设置速查](/guide/quick-start#设置速查)

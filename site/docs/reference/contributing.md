@@ -47,12 +47,13 @@ spider jar、站点配置、真实域名与 token 都不要贴。它们可能涉
 ### 提交前
 
 ```bash
-# 后端能编译、前端能构建
+# 在仓库根目录分别执行：后端能编译、前端能构建
 cd server/host && ./build.bat
-cd client && pnpm build
+cd ../..
+pnpm -C client build
 
 # 如果改了版本号、compose、清单，跑一遍自检
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/verify.ps1
+pwsh -NoProfile -File deploy/scripts/verify.ps1
 ```
 
 ### 不要提交
@@ -75,10 +76,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/verify.ps1
 有效的报告长这样：
 
 ```
-端：PC 1.1.5
+端：PC 1.7.0
 现象：导入源包后站点全红，搜索无结果
 health：ok=false, sites=0, spiderJar=false, configLoaded=false
-操作：设置 → 配置源 → 填 URL → 追加导入
+操作：设置 → 搜索与源 → 配置地址填 URL → 读取 → 确认导入（并入（追加））
 日志：ClassNotFoundException: com.example.Spider
 补充：同一份配置在 TV 上正常
 ```
