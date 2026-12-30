@@ -79,4 +79,15 @@ describe('源导入：切换为主、并入为辅', () => {
     expect(body).toContain('sameRepoUrl(e.url, r.url')
     expect(body).toContain('cfgUrl.value = dep.index')
   })
+
+  it('多仓读取/缓存不沿用旧「当前仓」，避免把要切的仓按钮藏掉', () => {
+    const cache = fnBody('async function loadDepotCache', 1200)
+    expect(cache).toContain("depotActive.value = r.detached ? '' : r.active || ''")
+    const preview = fnBody('async function doPreviewImport', 9000)
+    expect(preview).toContain("depotActive.value = ''")
+  })
+
+  it('预览文案与替换语义一致：没带程序包时切换会清掉当前包', () => {
+    expect(view).toContain("importMode === 'replace' ? '切换时会清掉当前包' : '继续用现在的'")
+  })
 })

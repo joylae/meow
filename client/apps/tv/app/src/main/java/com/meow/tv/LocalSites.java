@@ -347,7 +347,13 @@ public final class LocalSites {
         JSONObject out = new JSONObject(cur.toString());
 
         String sp = in.optString("spider", "");
-        if (!sp.isEmpty()) out.put("spider", absolutize(sp, base));
+        if (replace) {
+            // 整份替换时新配置没带顶层包必须清旧值，不能把旧 jar 留在配置里。
+            if (sp.isEmpty()) out.remove("spider");
+            else out.put("spider", absolutize(sp, base));
+        } else if (!sp.isEmpty()) {
+            out.put("spider", absolutize(sp, base));
+        }
 
         JSONArray inSites = in.optJSONArray("sites");
         if (inSites == null) inSites = new JSONArray();

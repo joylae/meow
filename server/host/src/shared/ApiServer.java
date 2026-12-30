@@ -23105,6 +23105,9 @@ public class ApiServer {
             JSONObject c = depotCacheRead();
             if (c == null) return;
             c.put("detached", detached);
+            // 已切走时旧 active 不再代表当前配置，留着会让下次探测/历史读取
+            // 把旧仓误标成「当前」，并把它的切换按钮藏掉。
+            if (detached) c.put("active", "");
             depotCacheWrite(c);
         } catch (Throwable ignored) {
         }
@@ -23323,10 +23326,27 @@ public class ApiServer {
          * Config 行、切仓直接选；我们这里等价地存一份索引清单，重启后
          * 设置页直接列出来，不必重新探测。
          */
-        JSONObject old = depotCacheRead();
+        /*
+         * 当前仓必须按**实际生效的配置**判断，不能沿用缓存里的旧 active：
+         * 用户换成别的单仓、或从历史重新读入多仓索引时，旧 active 可能还停在
+         * 很久以前的某个仓；继续沿用会把那个仓标成「当前」，前端随即隐藏它的
+         * 「切到这个仓」按钮，用户只能先切别的仓再切回来（实测复现）。
+         */
+        String current = activeSourceUrl();
         String active = "";
-        if (old != null && url.equals(old.optString("index", ""))) {
-            active = old.optString("active", "");
+        if (!current.isEmpty()) {
+            if (sameRepoUrl(current, url)) {
+                // 直接导入索引时后端取的是第一个可用仓，和 activeRepo 同口径。
+                if (!targets.isEmpty()) active = targets.get(0);
+            } else {
+                for (int i = 0; i < sorted.length(); i++) {
+                    JSONObject e = sorted.optJSONObject(i);
+                    if (e != null && sameRepoUrl(current, e.optString("url", ""))) {
+                        active = e.optString("url", "");
+                        break;
+                    }
+                }
+            }
         }
         JSONObject cache = new JSONObject()
                 .put("index", url)
@@ -25760,8 +25780,13 @@ public class ApiServer {
          * 与上面七表同一策略：本地缺失才补，已有的优先（用户手改的不覆盖）。
          */
         String importedSpider = doc.optString("spider", "");
-        if (!importedSpider.isEmpty()
-                && (replaceSpider || saved.optString("spider", "").isEmpty())) {
+        if (replaceSpider) {
+            // 整份替换时新配置没有顶层 spider 就必须清掉旧值；否则旧 jar 会
+            // 继续挂在配置里，切到无顶层包/只带站点级 jar 的配置时 jar 不跟随切换。
+            if (importedSpider.isEmpty()) saved.remove("spider");
+            else saved.put("spider", importedSpider);
+        } else if (!importedSpider.isEmpty()
+                && saved.optString("spider", "").isEmpty()) {
             saved.put("spider", importedSpider);
         }
         /*
