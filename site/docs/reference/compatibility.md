@@ -56,7 +56,7 @@ class jar），要么把 `spider` 直接指向 class jar。
 | iOS 客户端（未签名 IPA） | **1.2.22** | 端内 JVM；需 Apple ID 自签安装 |
 | 倒计时电源动作（关机 / 休眠 / 退出） | **1.2.22** | 电视关机需 root，无 root 自动改为退出 |
 | 多仓保存与一键切换 | **1.2.22** | 仓库列表存在后端 `config.depot.json` |
-| 内置红果短剧源 | **1.6.0** | 需 Node 运行时（TV 装 Node 模块；PC 先装 Node 再装 drpy；Docker 用 drpy 容器），缺运行时提示而不隐藏站点 |
+| 内置红果短剧源 | **1.6.0** | 需 Node 运行时（TV 装 Node 模块；PC 安装 drpy 时按清单自动级联下载 Node；Docker 用 drpy 容器），缺运行时提示而不隐藏站点 |
 | 红果短剧按当前集直取弹幕 | **1.6.2** | 旧版回退按标题的自动弹幕或手动选择 |
 | 猫源整包配置（`.js.md5`） | **1.6.2** | 需 Node 运行时与 drpy 插件 0.2.3+；旧版不识别该入口形态，会按普通配置读取失败 |
 | Windows / macOS 应用与插件更新按平台 / 架构匹配 | **1.6.4** | macOS 按芯片取对应 dmg 与 `packages-macos-*.json`，不再弹 Windows 包或另一种芯片的插件 |

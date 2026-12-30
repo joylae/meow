@@ -66,7 +66,7 @@ my-plugin.zip
 |---|---|
 | `{port}` | 端口协商后的实际端口 |
 | `{dataDir}` | 数据目录绝对路径 |
-| `{appData}` | `%APPDATA%/com.meow.player` |
+| `{appData}` | Windows `%APPDATA%/com.meow.player`；macOS `~/Library/Application Support/com.meow.player` |
 | `{pathSep}` | classpath 分隔符（Windows `;`，macOS/Linux `:`，仅 `args`） |
 | `{pluginDir}` | 插件目录绝对路径（仅 `inject` 的工具型插件） |
 

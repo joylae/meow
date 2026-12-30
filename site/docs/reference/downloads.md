@@ -106,7 +106,7 @@ Web 形态不下载安装包，直接拉镜像：
 | `chrplus/meow-drpy` | JS 源运行时（**独立版本线**，不跟应用版本） |
 | `chrplus/meow-pyrt` | Python 源运行时（**独立版本线**，跑 `.py` 源） |
 | `logvar/danmu-api` | 弹幕聚合（上游镜像，独立版本线） |
-| `chrplus/meow-sources` | 源服务：内置默认源集（**独立版本线**），见 [源包与配置格式](/ecosystem/source-format) |
+| `chrplus/meow-sources` | 源服务：内置默认源集（**独立版本线**），见 [源服务镜像（使用 / 自制）](/ecosystem/source-service) |
 
 - 默认拉 `latest`，跟随最新发布；要固定版本：`meow-web` / `meow-apiserver` 用 `MEOW_VERSION`，
   `meow-drpy` 用 `DRPY_VERSION`，`meow-pyrt` 用 `PYRT_VERSION`。

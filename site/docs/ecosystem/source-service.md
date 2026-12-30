@@ -188,7 +188,7 @@ python3 deploy/source-pack/validate.py --dir default-sources \
 
 `type: 0` 是 m3u / txt；`type: 3` 是走 spider 的直播实现。
 
-### 落地页的三个入口
+### 镜像提供的入口
 
 镜像已经提供：
 
