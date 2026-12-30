@@ -195,8 +195,20 @@ public final class Dex2Jvm {
             // 只看 spider 包里的 class：有些 dex jar 会顺带塞几个无关 .class，
             // 按"有任意 class"判成 JVM 会直接跳过转换。
             if (info.hasSpiderClass) return Converted.alreadyJvm();
-            if (info.hasNative) return Converted.nativeJar();
-            if (!info.hasDex) return Converted.noDex();
+            if (!info.hasDex) {
+                return info.hasNative ? Converted.nativeJar() : Converted.noDex();
+            }
+            /*
+             * 有 .so 不一定就是纯原生/加密壳：南风 Yoursmile.jar 带
+             * assets/libs/arm64-v8a/libstub.so 只为 Android 选 ABI，真正
+             * 的 spider 全在 classes.dex 里。以前见到 .so 就跳过 dex→class，
+             * 导致 PC/JVM 整包 ClassNotFoundException（TV 吃 dex 正常）。
+             * 只对真正的 Guard 壳保留原生路径（Jars.mount 会先解壳）；
+             * 其余 dex+任意 .so 的包仍尝试转换，能转出 spider 类就可用。
+             */
+            if (info.hasNative && !Jars.detectEncrypted(src).isEmpty()) {
+                return Converted.nativeJar();
+            }
 
             String sha = sha256(src);
             File dir = DataPaths.dir("jars/converted").toFile();
@@ -308,7 +320,13 @@ public final class Dex2Jvm {
                 if (info.hasSpiderClass && !info.hasNative) return fixClassJar(src);
                 return src;
             }
-            if (info.hasSpiderClass || info.hasNative) return src;
+            if (info.hasSpiderClass) return fixClassJar(src);
+            /*
+             * 与上面的 convert() 一致：只有真正的 Guard 壳才跳过转换。
+             * 带无害 ABI stub .so 的普通 dex jar（南风 Yoursmile.jar）
+             * 在 JVM 上必须转成 class jar，否则类加载必然失败。
+             */
+            if (info.hasNative && !Jars.detectEncrypted(src).isEmpty()) return src;
             /*
              * ★ inproc 放行（"tool==null 就走端内 dex2jar"）曾经加过，真机上直接
              * 卡死在开屏页：这条路径在启动/挂载阶段被每个 dex jar 调用一次，而

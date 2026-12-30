@@ -17576,7 +17576,9 @@ public class ApiServer {
     private static String[] fetchConfigSmart(String url, List<String> proxies) {
         if (isLocalPackUrl(url)) {
             String local = readLocalPackText(url);
-            if (local != null) return new String[]{local, url};
+            // 本地导入和网络导入走同一套解密：南风 XC 这类 2423 hex+AES 配置
+            // 在本地包里同样是加密正文，不解码会被误判成「不是可用配置」。
+            if (local != null) return new String[]{core.ConfigText.decode(local), url};
         }
         String raw = fetchTextAccel(url, IMPORT_TIMEOUT_MS, proxies);
         String eff = url;
@@ -24879,6 +24881,7 @@ public class ApiServer {
                 try {
                     if (Files.size(p) > 8L * 1024 * 1024) return;
                     String raw = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+                    raw = core.ConfigText.decode(raw);
                     JSONObject doc = parseJsonLooseRaw(raw);
                     if (doc == null) return;
                     JSONArray sites = doc.optJSONArray("sites");

@@ -79,4 +79,6 @@ public class Context {
 
   /** clipboard 必须给实例：jar 里拿到就 .setPrimaryClip()，返回 null 会 NPE。 */
   public ClipboardManager getClipboard() { return (ClipboardManager) getSystemService("clipboard"); }
+
+  public android.os.Looper getMainLooper() { return android.os.Looper.getMainLooper(); }
 }
