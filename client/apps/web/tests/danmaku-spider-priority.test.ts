@@ -70,13 +70,22 @@ describe('后端直取分支：缓存 + 响应头 + 回退', () => {
     expect(body).toContain('DANMAKU_INFLIGHT.add(cacheKey)')
   })
 
-  it('B 站直取补齐 UA/Referer，且合法空 XML 不误触发标题回退', () => {
+  it('B 站直取补齐 UA/Referer，合法空 XML 原样返回', () => {
     const i = server.indexOf('private static String fetchSpiderDanmakuXml')
     const body = server.slice(i, i + 1100)
     expect(body).toContain('BILI_DANMAKU_UA')
     expect(body).toContain('https://www.bilibili.com')
     expect(body).toContain('合法 XML 但 0 条弹幕也要原样返回')
     expect(body).not.toContain('return countTags(t) > 0 ? t : "";')
+  })
+
+  it('直取 0 条也触发标题搜索，回退无果仍保留 no-data', () => {
+    const i = server.indexOf('private static void handleDanmakuDirect')
+    const end = server.indexOf('private static String safeDmHeaderParam', i)
+    const body = server.slice(i, end > i ? end : i + 12000)
+    expect(body).toContain('if ((directCount == 0 || lowDirect) && !clean.isEmpty()) {')
+    expect(body).toContain('directValidEmpty')
+    expect(body).toContain('xml = directXml;')
   })
 
   it('sendDanmakuXml 统一下发 X-Danmaku-* 头', () => {

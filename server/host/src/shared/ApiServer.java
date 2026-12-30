@@ -12343,13 +12343,18 @@ public class ApiServer {
             return;
         }
         String clean = cleanName(name);
+        int wantYearRaw = parseIntSafe(q.getOrDefault("year", "").trim(), 0);
+        if (wantYearRaw <= 0) wantYearRaw = parseYearOf(name);
+        final int wantYear = wantYearRaw;
+        final int wantEp = Math.max(0, parseIntSafe(q.getOrDefault("episode", "").trim(), 0));
         /*
          * 搜索源与播放源分开：policy.danmakuApi 可能是 meow 后端的
          * /api/proxy/danmaku（播放 XML），手动搜索需要 JSON 候选，不能混用。
-         * 缓存键带上源集合的指纹：node 模块起来/换后端/改 policy 后旧缓存自动失效。
+         * 缓存键带上源集合的指纹和年份/集数上下文：同名不同年（如新聊斋 2005/2026）
+         * 排出来的顺序不同，不能共用一份缓存。
          */
         String[] searchHosts = danmakuSearchHosts();
-        String searchCacheKey = "dms|" + clean + "|"
+        String searchCacheKey = "dms|" + clean + "|y" + wantYear + "|e" + wantEp + "|"
                 + Integer.toHexString(java.util.Arrays.toString(searchHosts).hashCode());
         boolean searchFresh = "1".equals(q.getOrDefault("fresh", ""));
         if (!searchFresh) {
@@ -12380,15 +12385,27 @@ public class ApiServer {
         }
 
         // 2) 官方 API 直连 → via=direct
-        for (JSONObject o : searchOfficialSources(clean)) {
+        for (JSONObject o : searchOfficialSources(clean, wantEp, wantYear)) {
             o.put("via", "direct");
             if (seen.add("direct|" + o.optString("source") + "|" + o.optString("name"))) {
                 items.add(o);
             }
         }
 
-        // 3) 排序：episode 升序 → via(direct 先) → 源优先级 → name
+        // 3) 排序：目标年份优先（同名不同年），再 episode 升序 → via(direct 先) → 源优先级 → name
         items.sort((a, b) -> {
+            if (wantYear > 0) {
+                // 知道且同年 = 0；不知道年份 = 1（不误杀未来缺年份的源）；明确错年 = 2
+                int ya = danmakuCandidateYear(a), yb = danmakuCandidateYear(b);
+                int ra = ya == wantYear ? 0 : (ya > 0 ? 2 : 1);
+                int rb = yb == wantYear ? 0 : (yb > 0 ? 2 : 1);
+                if (ra != rb) return Integer.compare(ra, rb);
+            }
+            // 片名完全一致的真正片优先；纪录片/赏析/解说等衍生内容降权
+            // （实测搜《哪吒之魔童闹海》前排全是幕后纪录片和赏析，正片翻不到）
+            int ta = danmakuSearchTitleRank(clean, a.optString("name"));
+            int tb = danmakuSearchTitleRank(clean, b.optString("name"));
+            if (ta != tb) return Integer.compare(ta, tb);
             int ea = a.optInt("episode", 9999), eb = b.optInt("episode", 9999);
             if (ea != eb) return Integer.compare(ea, eb);
             int va = "direct".equals(a.optString("via")) ? 0 : 1;
@@ -12463,6 +12480,22 @@ public class ApiServer {
         long ttl = aggregatorTotal > 0 ? 5 * 60_000L : 30_000L;
         DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, ttl);
         sendText(ex, 200, payload, "application/json; charset=utf-8");
+    }
+
+    /** 手动搜索结果的片名匹配度：0 完全一致，1 正片前缀/包含，3+ 衍生内容，2 其它。 */
+    private static int danmakuSearchTitleRank(String clean, String candName) {
+        String wantKey = candidateNameKey(clean);
+        String key = candidateNameKey(candName);
+        if (wantKey.isEmpty() || key.isEmpty()) return 2;
+        String[] bad = {"纪录片", "幕后", "赏析", "解析", "解说", "解读", "拆解",
+                "混剪", "盘点", "预告", "花絮", "特辑", "速看", "reaction", "反应",
+                "发布会", "采访", "片段", "合集", "彩蛋", "影评", "吐槽", "未播"};
+        boolean derivative = false;
+        for (String b : bad) if (key.contains(b)) { derivative = true; break; }
+        if (key.equals(wantKey)) return derivative ? 3 : 0;
+        if (key.startsWith(wantKey)) return derivative ? 3 : 1;
+        if (key.contains(wantKey)) return derivative ? 4 : 2;
+        return derivative ? 5 : 2;
     }
 
     /** 源的尝试优先级（数字小的先）。 */
@@ -12563,6 +12596,7 @@ public class ApiServer {
                     // 上/中/下分段（综艺一期拆两集）：去重键与自动匹配都要用它，
                     // 否则「第1期 上」和「第1期 下」会被当成同一集只剩一条（2026-11-29）
                     .put("part", parseEpisodePart(n))
+                    .put("year", parseYearOf(n))
                     .put("host", host));
         }
         return out;
@@ -12600,6 +12634,13 @@ public class ApiServer {
             } catch (Exception ignored) {
             }
         }
+        /*
+         * Fongmi 候选名：`新聊斋(2026)【电视剧】from tencent - 【qq】 08:素秋(二)`。
+         * 分集号在「 - 」后面且可能带平台标签前缀；复用自动选集同款解析器，
+         * 避免手动搜索把整部剧 32 集全部判成 9999（随后被去重折叠成 1 条）。
+         */
+        int fongmi = fongmiCandidateEpisodeNo(name);
+        if (fongmi > 0) return fongmi;
         return 9999;
     }
 
@@ -12737,6 +12778,8 @@ public class ApiServer {
             int gotYear = parseYearOf(title);
             if (gotYear > 0) score += (gotYear == wantYear) ? 80 : -150;
         }
+        if (isSpinoffAnime(title)) score -= 260;
+        if (isVariantAnime(title)) score -= 80;
         return score;
     }
 
@@ -12757,6 +12800,27 @@ public class ApiServer {
         return 0;
     }
 
+    /** 年份字段可能来自 releaseDate（`20250129` / `2025-01-29`）或普通文本。 */
+    private static int parseReleaseDateYear(String s) {
+        if (s == null) return 0;
+        String t = s.trim();
+        if (t.length() >= 4) {
+            String head = t.substring(0, 4);
+            if (head.matches("\\d{4}")) {
+                int y = parseIntSafe(head, 0);
+                if (y >= 1900 && y <= 2099) return y;
+            }
+        }
+        return parseYearOf(t);
+    }
+
+    /** 手动搜索候选的年份：优先用响应里显式字段，否则从来源名（如「新聊斋(2026)」）解析。 */
+    private static int danmakuCandidateYear(JSONObject o) {
+        if (o == null) return 0;
+        int y = o.optInt("year", 0);
+        return y > 0 ? y : parseYearOf(o.optString("name", ""));
+    }
+
     /** 平台名归一：360 的 qiyi/qq/bilibili1/imgo 与聚合源的 iqiyi/tencent/... 对齐。 */
     private static String normDanmakuPlatform(String source, String platform) {
         String s = platform == null ? "" : platform.trim().toLowerCase();
@@ -12771,9 +12835,20 @@ public class ApiServer {
 
     /** 候选优先级：direct > aggregator；带 platform 的 360 候选 > 纯 cid 的腾讯搜索。 */
     private static int danmakuCandidateRank(JSONObject o) {
-        int r = "direct".equals(o.optString("via")) ? 10 : 0;
+        String via = o.optString("via");
+        String plat = normDanmakuPlatform(o.optString("source"), o.optString("platform"));
+        /*
+         * 腾讯直连是 cid（专辑 id）→ video_ids[集-1]，索引映射不可靠
+         * （实测《新聊斋》第 8 集映射到 1058 条，aggregator 同集 22373 条）。
+         * 同平台同集去重时让 aggregator 保留，避免把正常候选折叠掉；
+         * 若 aggregator 没有这一集，直连候选仍然保留。
+         */
+        boolean tencentCidDirect = "direct".equals(via) && "tencent".equals(plat)
+                && o.optString("url", "").contains("id=tencent:")
+                && o.optInt("episode", 9999) != 9999;
+        int r = "direct".equals(via) ? (tencentCidDirect ? -1 : 10) : 0;
         if (!o.optString("platform").isEmpty()) r += 3;
-        if ("iqiyi".equals(normDanmakuPlatform(o.optString("source"), o.optString("platform")))) r += 1;
+        if ("iqiyi".equals(plat)) r += 1;
         return r;
     }
 
@@ -12793,9 +12868,24 @@ public class ApiServer {
             // ★ 分段（上/中/下）必须进键（2026-11-29）：综艺一期拆两集时
             //   「第N期 上」「第N期 下」集号相同、平台相同，旧键会把「下」
             //   当成重复丢掉 —— 用户看到的就是"每期只有上期弹幕"。
-            String key = normDanmakuPlatform(o.optString("source"), o.optString("platform"))
-                    + "|" + o.optInt("episode", 9999)
-                    + "|" + o.optString("part", "");
+            //
+            // ★ 未知集号（9999）不能按平台折叠（2026-12-30）：分集名格式认不出时
+            //   整部剧 32 集全是 9999，旧键 `tencent|9999|` 把 32 条候选吞成 1 条
+            //   （《新聊斋》手动搜索只能看到一条且不是当前集）。未知集号的候选
+            //   保留所有不同条目，交给前端按名称/URL 区分。
+            String platform = normDanmakuPlatform(o.optString("source"), o.optString("platform"));
+            int episode = o.optInt("episode", 9999);
+            String key;
+            if (episode == 9999) {
+                key = platform + "|unknown|" + o.optString("name", "")
+                        + "|" + o.optString("url", "");
+            } else {
+                // 年份也进键：同名不同年版（新聊斋 2005/2026）同平台同集号不是同一条，
+                // 否则排序在前、年份正确的 2026 聚合候选会被稍后出现的无年份直连候选
+                // 按「direct 优先」替换掉，顺序还留在前排，年份优先就失效了。
+                key = platform + "|" + episode + "|" + o.optString("part", "")
+                        + "|y" + danmakuCandidateYear(o);
+            }
             int rank = danmakuCandidateRank(o);
             Integer prevRank = ranks.get(key);
             if (prevRank == null) {
@@ -12840,17 +12930,17 @@ public class ApiServer {
      * <p>异常退避：某一家抛异常（风控/网络）后 60 秒内跳过它；
      * **空结果不退避**——那通常只是"这部剧这家没有"，退避会误伤下一部剧。
      */
-    private static List<JSONObject> searchOfficialSources(String clean) {
+    private static List<JSONObject> searchOfficialSources(String clean, int wantEp, int wantYear) {
         List<JSONObject> out = new ArrayList<>();
         List<java.util.concurrent.Future<List<JSONObject>>> fs = new ArrayList<>();
         List<String> names = new ArrayList<>();
         if (!danmakuSourceDown("iqiyi")) {
             names.add("iqiyi");
-            fs.add(POOL.submit(() -> searchIqiyi(clean)));
+            fs.add(POOL.submit(() -> searchIqiyi(clean, wantYear)));
         }
         if (!danmakuSourceDown("tencent")) {
             names.add("tencent");
-            fs.add(POOL.submit(() -> searchTencent(clean)));
+            fs.add(POOL.submit(() -> searchTencent(clean, wantEp, wantYear)));
         }
         if (!danmakuSourceDown("360")) {
             names.add("360");
@@ -12974,7 +13064,7 @@ public class ApiServer {
      *
      * @return vid；360 没有这部剧、或这部剧不在腾讯时返回空串
      */
-    private static String tencentVidFrom360(String clean, int ep) {
+    private static String tencentVidFrom360(String clean, int ep, int wantYear) {
         try {
             List<JSONObject> cands = search360(clean);
             for (JSONObject o : cands) {
@@ -12982,6 +13072,8 @@ public class ApiServer {
                 // 候选的 id 形如 "tencent:<vid>:<集>"（360 的来源标记在 source 字段）
                 if (!id.startsWith("tencent:")) continue;
                 if (o.optInt("episode", 0) != ep) continue;
+                int cy = parseYearOf(o.optString("name", ""));
+                if (wantYear > 0 && cy > 0 && cy != wantYear) continue;
                 String[] p = id.split(":");
                 if (p.length >= 3) return p[1];
             }
@@ -13272,6 +13364,10 @@ public class ApiServer {
 
     /** 爱奇艺搜索：search.video.iqiyi.com → albumDocInfo.videoinfos（含 tvId / timeLength）。 */
     private static List<JSONObject> searchIqiyi(String clean) throws Exception {
+        return searchIqiyi(clean, 0);
+    }
+
+    private static List<JSONObject> searchIqiyi(String clean, int wantYear) throws Exception {
         List<JSONObject> out = new ArrayList<>();
         String searchUrl = IQIYI_SEARCH + URLEncoder.encode(clean, "UTF-8");
         /*
@@ -13300,6 +13396,7 @@ public class ApiServer {
         JSONObject best = null;
         JSONArray bestVids = null;
         String bestTitle = clean;
+        int bestYear = 0;
         int bestScore = Integer.MIN_VALUE;
         for (int i = 0; i < docs.length(); i++) {
             JSONObject album = docs.optJSONObject(i).optJSONObject("albumDocInfo");
@@ -13308,12 +13405,17 @@ public class ApiServer {
             JSONArray vids = album.optJSONArray("videoinfos");
             if (vids == null || vids.length() == 0) continue;
             String title = album.optString("albumTitle", clean);
-            int score = danmakuTitleScore(clean, title, vids.length(), 0, 0);
+            int iqYear = parseReleaseDateYear(album.optString("releaseDate", ""));
+            // 明确年份不符的直接排除：实测搜「新聊斋志异」(2005) 时爱奇艺可能把
+            // 1965 年同名电影排到最前，仅靠降权仍会在没有更好候选时被选中。
+            if (wantYear > 0 && iqYear > 0 && iqYear != wantYear) continue;
+            int score = danmakuTitleScore(clean, title, vids.length(), 0, wantYear);
             if (score > bestScore) {
                 bestScore = score;
                 best = album;
                 bestVids = vids;
                 bestTitle = title;
+                bestYear = iqYear;
             }
         }
         if (best == null || bestVids == null) return out;
@@ -13335,6 +13437,7 @@ public class ApiServer {
                     .put("source", "iqiyi")
                     .put("label", "爱爱")
                     .put("episode", ep)
+                    .put("year", bestYear)
                     .put("host", "iqiyi.com"));
         }
         return out;
@@ -13384,21 +13487,51 @@ public class ApiServer {
          */
         List<JSONObject> picked = new ArrayList<>();
         List<Integer> scores = new ArrayList<>();
-        for (int i = 0; i < list.length() && i < 5; i++) {
-            JSONObject doc = list.optJSONObject(i).optJSONObject("doc");
-            if (doc == null) continue;
-            String cid = doc.optString("id", "");
+        // 候选要带当前请求的集号：腾讯专辑级候选原来固定写死 `:1`，
+        // 第 8 集手动点「腾疼」实际拉的是第 1 集弹幕（同源同集按 :1 去重也会错）。
+        int candEp = wantEp > 0 ? wantEp : 1;
+        // 腾讯搜索把影片信息放在 item.videoInfo（doc 里通常只有 id）；
+        // 旧代码从 doc 取标题/年份，结果 title/year 都是空，排序与年份校验全部失效。
+        for (int i = 0; i < list.length() && i < 12; i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            JSONObject doc = item.optJSONObject("doc");
+            JSONObject vi = item.optJSONObject("videoInfo");
+            String cid = doc == null ? "" : doc.optString("id", "");
+            if (cid.isEmpty() && vi != null) {
+                JSONObject vd0 = vi.optJSONObject("videoDoc");
+                if (vd0 != null) cid = vd0.optString("id", "");
+            }
             if (cid.isEmpty()) continue;
-            String rawTitle = doc.optString("title", doc.optString("videoTitle", ""));
+            String rawTitle = vi == null ? "" : vi.optString("title", "");
+            if (rawTitle.isEmpty() && doc != null) {
+                rawTitle = doc.optString("title", doc.optString("videoTitle", ""));
+            }
+            if (rawTitle.isEmpty() && vi != null) {
+                JSONObject vd0 = vi.optJSONObject("videoDoc");
+                if (vd0 != null) rawTitle = vd0.optString("title", "");
+            }
             String title = rawTitle.replaceAll("<[^>]+>", "");
-            int eps = Math.max(doc.optInt("episodeCount", 0), doc.optInt("videoNum", 0));
+            int eps = 0;
+            if (doc != null) eps = Math.max(doc.optInt("episodeCount", 0), doc.optInt("videoNum", 0));
+            int cy = parseYearOf(title);
+            if (vi != null) {
+                eps = Math.max(eps, vi.optInt("videoNum", 0));
+                JSONObject sd = vi.optJSONObject("subjectDoc");
+                if (sd != null) eps = Math.max(eps, sd.optInt("videoNum", 0));
+                JSONObject vd = vi.optJSONObject("videoDoc");
+                if (vd != null) eps = Math.max(eps, vd.optInt("episodeCount", 0));
+                if (cy <= 0) cy = vi.optInt("year", 0);
+            }
+            if (cy <= 0 && doc != null) cy = doc.optInt("year", 0);
             picked.add(new JSONObject()
                     .put("name", clean + " · 腾疼")
-                    .put("url", "/api/proxy/danmaku/xml?id=tencent:" + cid + ":1")
-                    .put("id", "tencent:" + cid + ":1")
+                    .put("url", "/api/proxy/danmaku/xml?id=tencent:" + cid + ":" + candEp)
+                    .put("id", "tencent:" + cid + ":" + candEp)
                     .put("source", "tencent")
                     .put("label", "腾疼")
-                    .put("episode", 1)
+                    .put("episode", candEp)
+                    .put("year", cy)
                     .put("host", "v.qq.com"));
             scores.add(danmakuTitleScore(clean, title, eps, wantEp, wantYear));
         }
@@ -14169,11 +14302,20 @@ public class ApiServer {
             String key = parts[1];
             int ep = parseIntSafe(parts[2], 1);
             /*
-             * 已经是 vid（360 给的）→ 直接取；
-             * 是 cid（腾讯搜索给的纯数字）→ 先转 vid。
+             * 已经是 vid（360 给的，如 l4103tnmcwz）→ 直接取；
+             * 是 cid（官方搜索/聚合给的纯数字或 mzc00200...）→ 先转 vid。
+             *
+             * 取不到时再走另一条路一次：腾讯 id 形态会随接口代际变化，
+             * 只靠前缀判错就会静默返回空 XML（2026-12-30《新聊斋》实测
+             * mzc002008mqkh7a 被「含字母=vid」误判，整条官方腾讯直连为空）。
              */
-            if (looksLikeTencentVid(key)) return fetchTencentXml(key, ep);
-            return fetchTencentByCid(key, ep);
+            boolean vid = looksLikeTencentVid(key);
+            String xml = vid ? fetchTencentXml(key, ep) : fetchTencentByCid(key, ep);
+            if (vid && countTags(xml) == 0) {
+                String alt = fetchTencentByCid(key, ep);
+                if (countTags(alt) > 0) xml = alt;
+            }
+            return xml;
         }
         return "<?xml version=\"1.0\"?><i></i>";
     }
@@ -14181,13 +14323,17 @@ public class ApiServer {
     /**
      * 判断一个腾讯 id 是 vid 还是 cid。
      *
-     * <p>vid 的形态是「一个小写字母 + 若干数字」，如 {@code j4102tpddr4}、
-     * {@code k41020ir430}（也可能夹字母）；cid 是纯数字（13 位左右）。
-     * 判据取「含字母」——纯数字一定是 cid，含字母一定不是 cid。
+     * <p>vid 的形态是「字母 + 数字/字母」，如 {@code j4102tpddr4}、
+     * {@code k41020ir430}、{@code l4103tnmcwz}；cid 是纯数字（13 位左右）
+     * 或现代专辑 id {@code mzc002008mqkh7a}（字母开头、长度更长）。
+     * 不能简单用「含字母」判断——mzc 前缀的专辑 id 会被误当 vid 去请求
+     * 分片接口，结果静默为空。
      */
     private static boolean looksLikeTencentVid(String s) {
         if (s == null || s.isEmpty()) return false;
-        if (!s.matches("[A-Za-z0-9]{6,20}")) return false;
+        if (!s.matches("[A-Za-z0-9]{6,24}")) return false;
+        String low = s.toLowerCase(java.util.Locale.ROOT);
+        if (low.startsWith("mzc")) return false;
         return s.matches(".*[A-Za-z].*");
     }
 
@@ -14627,8 +14773,12 @@ public class ApiServer {
          */
         String firstResult = "";
         String firstSrc = "";
+        int bestCount = 0;
         List<Integer> pending = new ArrayList<>();
         for (int i = 0; i < futures.size(); i++) pending.add(i);
+        int aggIdx = srcNames.indexOf("aggregator");
+        boolean aggDone = aggIdx < 0;
+        long aggDoneAt = 0;
         long deadline = System.currentTimeMillis() + danmakuFirstScreenMs(order);
         while (!pending.isEmpty() && System.currentTimeMillis() < deadline) {
             boolean anyDone = false;
@@ -14637,17 +14787,33 @@ public class ApiServer {
                 if (!futures.get(idx).isDone()) continue;
                 pending.remove(k);
                 anyDone = true;
+                if (idx == aggIdx) {
+                    aggDone = true;
+                    aggDoneAt = System.currentTimeMillis();
+                }
                 String r = null;
                 try {
                     r = futures.get(idx).get(0, java.util.concurrent.TimeUnit.MILLISECONDS);
                 } catch (Exception ignored) {
                 }
-                if (r != null && !r.isEmpty() && firstResult.isEmpty()) {
+                if (r == null || r.isEmpty()) continue;
+                int cnt = countTags(r);
+                /*
+                 * 不再“谁先到就用谁”：官方小源常先返回但只有几十条
+                 * （实测 2026《新聊斋》爱奇艺首屏 16 条，聚合有 3 万条），
+                 * 首屏先展示极少量会给用户“弹幕丢了”的体感。这里等一个
+                 * 达到合格线（2000）的结果；聚合完成后最多再给其它源 1.5s，
+                 * 然后取当前最全的一份。后台补全逻辑不变。
+                 */
+                if (cnt > bestCount) {
+                    bestCount = cnt;
                     firstResult = r;
                     firstSrc = srcNames.get(idx);
                 }
             }
-            if (!firstResult.isEmpty()) break;   // 先到先用，剩下的交给后台
+            if (bestCount >= 2000) break;
+            if (aggDone && aggDoneAt > 0 && bestCount > 0
+                    && System.currentTimeMillis() - aggDoneAt >= 1500L) break;
             if (!anyDone) {
                 try {
                     Thread.sleep(50);
@@ -14676,9 +14842,17 @@ public class ApiServer {
             if (cacheEmpty) {
                 out = storeDanmaku(cacheKey, firstResult, sourceTagOf(firstSrc), sourceOut);
             } else {
-                out = firstResult == null ? "" : firstResult;
-                if (sourceOut != null) {
-                    sourceOut[0] = (out.isEmpty()) ? "none" : sourceTagOf(firstSrc);
+                int oldCnt = countTags(cachedNow);
+                int newCnt = countTags(firstResult);
+                // 新链路先选质量最优的一份（而不是先到先用）；若明显更全（≥1.2 倍）
+                // 就落盘替换旧缓存，否则旧的低量缓存会把修复后的结果一直挡住。
+                if (newCnt > 0 && newCnt * 5 >= oldCnt * 6) {
+                    out = storeDanmaku(cacheKey, firstResult, sourceTagOf(firstSrc), sourceOut);
+                } else {
+                    out = firstResult == null ? "" : firstResult;
+                    if (sourceOut != null) {
+                        sourceOut[0] = (out.isEmpty()) ? "none" : sourceTagOf(firstSrc);
+                    }
                 }
             }
         } else {
@@ -14999,7 +15173,7 @@ public class ApiServer {
             return "";
         }
         try {
-            String vid = tencentVidFrom360(clean, ep);
+            String vid = tencentVidFrom360(clean, ep, year);
             if (vid != null && !vid.isEmpty()) {
                 String s = fetchTencentXml(vid, ep);
                 if (!s.isEmpty()) {
@@ -15014,6 +15188,12 @@ public class ApiServer {
         try {
             List<JSONObject> tx = searchTencent(clean, ep, year);
             for (JSONObject cand : tx) {
+                int cy = cand.optInt("year", 0);
+                if (year > 0 && cy > 0 && cy != year) {
+                    System.err.println("[danmaku] tencent skip wrong-year candidate: " + cy
+                            + " (want " + year + ")");
+                    continue;
+                }
                 String cid = cand.optString("id", "").split(":").length > 1
                         ? cand.optString("id", "").split(":")[1] : "";
                 if (cid.isEmpty()) continue;
@@ -15707,6 +15887,8 @@ public class ApiServer {
                 if (!IQIYI_CHANNEL.matcher(album.optString("channel", "")).matches()) continue;
                 JSONArray vids = album.optJSONArray("videoinfos");
                 if (vids == null || vids.length() == 0) continue;
+                int iqYear = parseReleaseDateYear(album.optString("releaseDate", ""));
+                if (year > 0 && iqYear > 0 && iqYear != year) continue;
                 int score = danmakuTitleScore(clean, album.optString("albumTitle", clean),
                         vids.length(), ep, year);
                 if (score > bestScore) {
@@ -16893,8 +17075,8 @@ public class ApiServer {
          * 直取失败回退标题搜索原来串行：直取最坏等 10 秒，失败后才开始
          * 6–12 秒的标题搜索 → 用户十几秒没弹幕。
          * 现在直取超时缩短到 4 秒；超过 1.5 秒还没回来且带了片名时，后台
-         * 并行起标题搜索（hedge），直取一旦成功/合法空仍以直取结果为准，
-         * 只有直取失败才消费并行结果。
+         * 并行起标题搜索（hedge），直取一旦成功仍以直取结果为准，
+         * 只有直取失败/无弹幕才消费并行结果。
          */
         final java.util.concurrent.atomic.AtomicBoolean directDone =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -16912,7 +17094,7 @@ public class ApiServer {
                     if (directDone.get()) return;
                     hedgeStarted.set(true);
                     String[] src = new String[1];
-                    hedgeXml[0] = fetchDanmakuAuto(clean, epNo, src, false, prefer, year, part);
+                    hedgeXml[0] = fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, part);
                     hedgeSrc[0] = src[0];
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
@@ -16937,8 +17119,34 @@ public class ApiServer {
         } else {
             directDone.set(true);
         }
+        /*
+         * 有些直取源（实测 do=appdanmu 的《奔跑吧大湾区篇》第 6 期）返回的不是空 XML，
+         * 而是一条模板占位弹幕：`请遵守弹幕礼仪，祝您观影愉快~`。它会被当成
+         * “有 1 条数据”挡住标题回退，用户整集只看到这一条系统提示。
+         * 占位文本不是观众弹幕，统一按“无弹幕”处理，继续走标题搜索兜底。
+         */
+        boolean directPlaceholder = isDanmakuPlaceholderOnly(xml);
+        if (directPlaceholder) xml = "";
         boolean fallbackUsed = false;
-        if (xml.isEmpty() && !clean.isEmpty()) {
+        String directXml = directPlaceholder ? "<i></i>" : xml;
+        String directSource = source;
+        String directParams = params;
+        boolean directValidEmpty = directPlaceholder || (countTags(xml) == 0 && xml != null
+                && !xml.trim().isEmpty() && xml.trim().contains("<i"));
+        int directCount = countTags(xml);
+        // 直取只有几十条（实测某综艺 27 条，标题链有数千条）也尝试标题链，优于则替换；
+        // 标题链拿不到更多时仍保留直取本身，不丢已有数据。
+        boolean lowDirect = directCount > 0 && directCount < 50;
+        /*
+         * 直取返回 0 条也要尝试标题搜索（2026-12-30《新聊斋》）：源自带的
+         * do=appdanmu 返回合法空 XML，但标题搜索（带 year+episode）能拿到
+         * 完整 2026 版弹幕。旧逻辑只在 xml.isEmpty() 时回退，直取若在超时
+         * 内返回 <i></i> 就会一直停在「本集暂无弹幕」；现在以「有没有
+         * <d> 弹幕」为判据，和超时/耗时彻底解耦。
+         * 如果标题搜索也拿不到数据，而直取是合法空 XML，仍保留 no-data
+         * 语义（不误报失败、不触发 30 秒重试）；只有直取失败才标记 failed。
+         */
+        if ((directCount == 0 || lowDirect) && !clean.isEmpty()) {
             fallbackUsed = true;
             if (hedgeStarted.get()) {
                 try {
@@ -16951,13 +17159,33 @@ public class ApiServer {
             } else {
                 // 直取快速失败（<1.5s）或本身不是 http：不用等 hedge 延迟，立即走标题链
                 String[] src = new String[1];
-                xml = fetchDanmakuAuto(clean, epNo, src, false, prefer, year, part);
+                xml = fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, part);
                 source = src[0] == null ? "none" : src[0];
             }
-            params += "&fallback=1&q=" + urlEnc(clean) + "&ep=" + epNo;
-            if (!part.isEmpty()) params += "&part=" + urlEnc(part);
-            if (year > 0) params += "&year=" + year;
-            if (!prefer.isEmpty()) params += "&prefer=" + urlEnc(prefer);
+            int fbCount = countTags(xml);
+            if (fbCount > directCount) {
+                params += "&fallback=1&q=" + urlEnc(clean) + "&ep=" + epNo;
+                if (!part.isEmpty()) params += "&part=" + urlEnc(part);
+                if (year > 0) params += "&year=" + year;
+                if (!prefer.isEmpty()) params += "&prefer=" + urlEnc(prefer);
+            } else if (directCount > 0) {
+                // 标题链不比直取更全：保留直取的真实弹幕
+                xml = directXml;
+                source = directSource;
+                params = directParams;
+                fallbackUsed = false;
+            } else if (directValidEmpty) {
+                // 标题搜索也没有：回到直取的合法空 XML（源站明确无弹幕）
+                xml = directXml;
+                source = directSource;
+                params = directParams;
+                fallbackUsed = false;
+            } else {
+                params += "&fallback=1&q=" + urlEnc(clean) + "&ep=" + epNo;
+                if (!part.isEmpty()) params += "&part=" + urlEnc(part);
+                if (year > 0) params += "&year=" + year;
+                if (!prefer.isEmpty()) params += "&prefer=" + urlEnc(prefer);
+            }
         }
         String rawOut = xml == null ? "" : xml.trim();
         boolean hasData = countTags(rawOut) > 0;
@@ -16975,6 +17203,22 @@ public class ApiServer {
         String v = raw.trim();
         if (v.isEmpty() || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) return "";
         return v.length() > 512 ? v.substring(0, 512) : v;
+    }
+
+    /**
+     * 只有系统占位提示、没有任何真实弹幕的 XML。
+     * 注意不能把“合法空 XML”也算进来：空 XML 仍要保留 no-data 语义。
+     */
+    private static boolean isDanmakuPlaceholderOnly(String xml) {
+        if (xml == null || xml.isEmpty() || countTags(xml) <= 0) return false;
+        String plain = xml.replaceAll("(?is)<[^>]+>", "").replaceAll("\\s+", "");
+        if (plain.isEmpty()) return false;
+        boolean hasPlaceholder = plain.contains("请遵守弹幕礼仪")
+                || plain.contains("祝您观影愉快") || plain.contains("祝您观看愉快")
+                || plain.contains("弹幕礼仪");
+        if (!hasPlaceholder) return false;
+        // 占位弹幕通常只有这一条；若混在大量真实弹幕里则不受影响
+        return countTags(xml) <= 3;
     }
 
     private static final int DANMAKU_DIRECT_TIMEOUT_MS = 4_000;
@@ -16998,7 +17242,7 @@ public class ApiServer {
         String t = body.trim();
         if (!t.contains("<i") || !t.contains("</i>")) return "";
         // 合法 XML 但 0 条弹幕也要原样返回（区别于网络/解析失败）：
-        // 这样直取分支不会误触发标题搜索，避免把别的剧的同名集弹幕串进来。
+        // 调用方据此区分 no-data 与 failed；是否尝试标题搜索由上层按 <d> 数判断。
         return t;
     }
 
@@ -18023,18 +18267,32 @@ public class ApiServer {
         return -1;
     }
 
+    /** 去掉 Fongmi 候选分集段开头的平台标签（`【qq】`、`[qq]` 等），只留分集信息。 */
+    private static String stripFongmiLabelPrefix(String s) {
+        if (s == null) return "";
+        return s.replaceFirst("^(?:\\s*(?:【[^】]{0,24}】|\\[[^\\]]{0,24}\\]))+\\s*", "").trim();
+    }
+
     private static int fongmiCandidateEpisodeNo(String raw) {
         if (raw == null) return -1;
         String s = raw.trim();
         if (s.isEmpty()) return -1;
         String tail = fongmiEpisodeTail(s);
-        int explicit = fongmiExplicitEpisodeNo(tail.isEmpty() ? s : tail);
+        String core = stripFongmiLabelPrefix(tail);
+        int explicit = fongmiExplicitEpisodeNo(tail.isEmpty() ? s : core);
         if (explicit > 0) return explicit;
-        if (tail.isEmpty()) return -1;
+        if (tail.isEmpty()) {
+            // 没有 ` - ` 分隔时也支持 `【qq】 08:...` 这种行首分集格式
+            java.util.regex.Matcher lead = java.util.regex.Pattern
+                    .compile("^\\s*(\\d{1,4})\\s*[:：]").matcher(stripFongmiLabelPrefix(s));
+            if (lead.find()) return Math.max(1, parseIntSafe(lead.group(1), 1));
+            return -1;
+        }
+        if (core.isEmpty()) return -1;
         // 分集标题只有「纯数字 / 数字+集话期回 / 数字+分隔符」才取首个数字：
         // 4K、1080P、年份、日期里的数字不能被 parseEpisodeNo 的兜底误当集号。
-        java.util.regex.Matcher m = FONGMI_TAIL_NUM.matcher(tail);
-        if (!m.find() || FONGMI_TAIL_DATE.matcher(tail).matches()) return -1;
+        java.util.regex.Matcher m = FONGMI_TAIL_NUM.matcher(core);
+        if (!m.find() || FONGMI_TAIL_DATE.matcher(core).matches()) return -1;
         return Math.max(1, parseIntSafe(m.group(1), 1));
     }
 
@@ -18208,15 +18466,37 @@ public class ApiServer {
             }
             System.err.println("[danmaku] aggregator pick for [" + name + "] ep" + episode
                     + ": " + picks);
+            /*
+             * 同一集常有多个版本（会员版/彩蛋/加更/预告）。旧逻辑拿第一条集号
+             * 相符的就返回，容易选中低弹幕的衍生版；现在同集号里优先正片。
+             * 此外首候选若只拿到极少弹幕（实测某综艺 youku 21 条、其它源数千条），
+             * 再试一个候选取更全的一份，避免首屏被小源锁死。
+             */
+            String bestXml = null;
+            int bestCount = 0;
+            int tried = 0;
             for (int idx : order) {
                 JSONObject o = animes.optJSONObject(idx);
                 if (o == null) continue;
                 String animeId = o.optString("animeId", "");
                 if (animeId.isEmpty()) continue;
                 String xml = fetchDanmakuForAnime(host, animeId, episode, part);
-                if (xml != null) return xml;
+                if (xml == null) continue;
+                int cnt = countTags(xml);
+                if (cnt <= 0) continue;
+                if (cnt > bestCount) {
+                    bestCount = cnt;
+                    bestXml = xml;
+                }
+                tried++;
+                if (cnt >= 100 || tried >= 2) break;
             }
-            return null;
+            if (bestXml == null) return null;
+            if (bestCount < 100) {
+                System.err.println("[danmaku] aggregator low-count [" + name + "] ep" + episode
+                        + " best=" + bestCount + " (tried " + tried + " candidates)");
+            }
+            return bestXml;
         } catch (Throwable t) {
             return null;
         }
@@ -18253,7 +18533,13 @@ public class ApiServer {
              *   的却是「第 1 期下」。改为**先按集名里的集号 + 上/下分段匹配**，
              *   匹配不到才退回位置下标（普通番剧集名就是 第N集，结果一致）。
              */
-            int idx = -1;
+            /*
+             * 同一集号可能对应多个条目：电视剧的会员版/彩蛋，或电影条目里
+             * 每个平台各占一条（实测《哪吒之魔童闹海》电影有 youku/qiyi/qq/imgo/leshi 5 条，
+             * 集名都没有集号）。旧逻辑只取第一条，命中空源就整部候选失败。
+             * 现在按正片优先度排序后逐个试，首条拿到 ≥100 条就停；否则最多试 2 条择优。
+             */
+            List<int[]> matches = new ArrayList<>();
             for (int i = 0; i < eps.length(); i++) {
                 JSONObject e = eps.optJSONObject(i);
                 if (e == null) continue;
@@ -18264,11 +18550,10 @@ public class ApiServer {
                 String p = parseEpisodePart(title);
                 // 分段都未知 → 第一条集号相符的；都已知 → 必须相等
                 if (part == null || part.isEmpty() || p.isEmpty() || p.equals(part)) {
-                    idx = i;
-                    break;
+                    matches.add(new int[]{i, danmakuEpisodeVariantPenalty(title)});
                 }
             }
-            if (idx < 0) {
+            if (matches.isEmpty()) {
                 if (episode < 1 || episode > eps.length()) {
                     System.err.println("[danmaku] anime " + animeId + " has " + eps.length()
                             + " eps, want " + episode
@@ -18276,18 +18561,46 @@ public class ApiServer {
                             + " → skip candidate");
                     return null;
                 }
-                idx = episode - 1;
+                matches.add(new int[]{episode - 1, 0});
             }
-            int epId = eps.optJSONObject(idx).optInt("episodeId", -1);
-            if (epId < 0) return null;
-            String xml = fetchDanmakuAggText(host, host + "/api/v2/comment/" + epId
-                            + "?format=xml&withRelated=true&chConvert=1",
-                    20_000);
-            if (xml == null || !xml.contains("<d ") || !xml.contains("</i>")) return null;
-            return xml;
+            matches.sort((a, b) -> a[1] != b[1] ? Integer.compare(a[1], b[1])
+                    : Integer.compare(a[0], b[0]));
+            String bestXml = null;
+            int bestCnt = 0;
+            int tried = 0;
+            for (int[] m : matches) {
+                if (tried >= 2) break;
+                JSONObject e = eps.optJSONObject(m[0]);
+                if (e == null) continue;
+                int epId = e.optInt("episodeId", -1);
+                if (epId < 0) continue;
+                tried++;
+                String xml = fetchDanmakuAggText(host, host + "/api/v2/comment/" + epId
+                                + "?format=xml&withRelated=true&chConvert=1",
+                        20_000);
+                if (xml == null || !xml.contains("</i>")) continue;
+                int cnt = countTags(xml);
+                if (cnt <= 0) continue;
+                if (cnt > bestCnt) {
+                    bestCnt = cnt;
+                    bestXml = xml;
+                }
+                if (cnt >= 100) break;
+            }
+            return bestXml;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** 同集号多个版本时的正片优先度：越小越像正片。 */
+    private static int danmakuEpisodeVariantPenalty(String title) {
+        if (title == null) return 0;
+        String[] bad = {"会员版", "彩蛋", "花絮", "预告", "加更", "番外", "特辑",
+                "抢先", "精编", "纯享", "未播", "片段", "看点", "加长版", "导演剪辑",
+                "解说", "赏析", "reaction"};
+        for (String b : bad) if (title.contains(b)) return 1;
+        return 0;
     }
 
     /**
@@ -18452,9 +18765,10 @@ public class ApiServer {
      */
     private static boolean isSpinoffAnime(String raw) {
         if (raw == null) return false;
-        String[] bad = {"解说", "预告", "花絮", "特辑", "揭秘", "规则怪谈", "学者",
+        String[] bad = {"解说", "解析", "解读", "拆解", "赏析", "纪录片", "幕后",
+                "讲解", "细说", "预告", "花絮", "特辑", "揭秘", "规则怪谈", "学者",
                 "晚会", "混剪", "盘点", "速看", "合集", "片段", "彩蛋", "吐槽",
-                "影评", "反应", "reaction", "幕后", "采访", "发布会"};
+                "影评", "反应", "reaction", "采访", "发布会"};
         for (String b : bad) if (raw.contains(b)) return true;
         return false;
     }

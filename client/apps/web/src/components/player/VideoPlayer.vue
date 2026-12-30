@@ -241,6 +241,8 @@ const props = withDefaults(defineProps<{
   aheadStartSeconds?: number
   poster?: string
   danmakuUrl?: string
+  /** 剧集年份（详情页/播放页标题带下来的 v.vod_year），用于手动搜索同名不同年时优先正片 */
+  seriesYear?: string
   /** 父组件下发的预取状态摘要（诊断面板展示：下集地址/弹幕预热命中了没） */
   prefetchInfo?: string
   title?: string
@@ -7970,7 +7972,10 @@ async function runDmSearch() {
   dmServerSources.value = []
   dmFixedLabels.value = []
   try {
-    const r = await searchDanmaku(k)
+    const r = await searchDanmaku(k, {
+      year: props.seriesYear,
+      episode: currentEpNo() || episodeFromTitle(),
+    })
     dmResults.value = r.items
     dmServerSources.value = r.sources
     dmFixedLabels.value = r.fixed

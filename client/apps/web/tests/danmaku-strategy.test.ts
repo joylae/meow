@@ -19,8 +19,8 @@ describe('候选季/版本校验', () => {
     expect(backend).toContain('private static int danmakuTitleScore(')
     // 取弹幕时按「目标集号 + 年份」打分（2026-11-27 起）
     expect(backend).toContain('vids.length(), ep, year);')
-    // 手动搜索的候选列表没有目标集，两个维度都传 0
-    expect(backend).toContain('vids.length(), 0, 0);')
+    // 手动搜索的候选列表没有目标集，按目标年份排序
+    expect(backend).toContain('vids.length(), 0, wantYear);')
     // 旧实现：第一个频道匹配就 break / return
     expect(backend).not.toContain('break;   // 只取第一个正片')
   })
@@ -48,10 +48,17 @@ describe('候选季/版本校验', () => {
 
 describe('手动搜索：并发 + 缓存 + 去重', () => {
   it('三源并发，总预算 9 秒', () => {
-    expect(backend).toContain('fs.add(POOL.submit(() -> searchIqiyi(clean)));')
-    expect(backend).toContain('fs.add(POOL.submit(() -> searchTencent(clean)));')
+    expect(backend).toContain('fs.add(POOL.submit(() -> searchIqiyi(clean, wantYear)));')
+    // 2026-12-30：手动搜索把目标集号/年份传给腾讯搜索，按正片打分排序
+    expect(backend).toContain('fs.add(POOL.submit(() -> searchTencent(clean, wantEp, wantYear)));')
     expect(backend).toContain('fs.add(POOL.submit(() -> search360(clean)));')
     expect(backend).toContain('long deadline = System.currentTimeMillis() + 9_000L;')
+  })
+
+  it('手动搜索透传 year/episode，并优先同年份候选', () => {
+    expect(backend).toContain('q.getOrDefault("year", "")')
+    expect(backend).toContain('q.getOrDefault("episode", "")')
+    expect(backend).toContain('int ra = ya == wantYear ? 0 : (ya > 0 ? 2 : 1);')
   })
 
   it('搜索结果非空缓存 5 分钟、空结果 30 秒，支持 fresh=1 跳过', () => {
@@ -60,10 +67,12 @@ describe('手动搜索：并发 + 缓存 + 去重', () => {
     expect(backend).toContain('boolean searchFresh = "1".equals(q.getOrDefault("fresh", ""))')
   })
 
-  it('同平台同集去重，direct/360 优先', () => {
+  it('同平台同集去重，direct/360 优先，未知集号不折叠', () => {
     expect(backend).toContain('items = dedupeDanmakuCandidates(items)')
     expect(backend).toContain('private static int danmakuCandidateRank(JSONObject o)')
     expect(backend).toContain('} else if (rank > prevRank) {')
+    // 2026-12-30：分集解析失败时全是 9999，旧键把整部剧折叠成 1 条
+    expect(backend).toContain('platform + "|unknown|"')
   })
 
   it('官方源异常 60 秒冷却，空结果不退避', () => {

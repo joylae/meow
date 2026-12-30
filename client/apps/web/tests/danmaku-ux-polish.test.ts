@@ -64,11 +64,14 @@ describe('直取失败不串行长等：4 秒超时 + 并行 hedge', () => {
     expect(server).toContain('String body = fetchText(url, DANMAKU_DIRECT_TIMEOUT_MS')
   })
 
-  it('直取返回数据或合法空 XML 时优先直取，不消费 hedge；快速失败立即走标题链', () => {
+  it('直取无数据（含合法空 XML）也走标题回退；快速失败立即走标题链', () => {
     const i = server.indexOf('private static void handleDanmakuDirect')
     const end = server.indexOf('private static String safeDmHeaderParam', i)
-    const body = server.slice(i, end > i ? end : i + 8000)
-    expect(body).toContain('if (xml.isEmpty() && !clean.isEmpty()) {')
+    const body = server.slice(i, end > i ? end : i + 12000)
+    // 2026-12-30：判据从「xml 是否为空串」改成「有没有 <d> 弹幕」，
+    // 直取返回合法空 XML 但标题搜索有数据时也能正常回退。
+    expect(body).toContain('if ((directCount == 0 || lowDirect) && !clean.isEmpty()) {')
+    expect(body).toContain('directValidEmpty')
     expect(body).toContain('} else {\n                // 直取快速失败')
     expect(body).toContain('directDone.set(true);')
   })

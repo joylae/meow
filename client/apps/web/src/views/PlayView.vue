@@ -7931,6 +7931,7 @@ onBeforeUnmount(() => {
       :ahead-start-seconds="libraryStart"
       :auto-play="!castSession"
       :danmaku-url="danmakuUrl"
+      :series-year="titleYear || cachedYear"
       :prefetch-info="prefetchState"
       :title="`${displayTitle()}${epName ? ' · ' + epName : ''}`"
       :episodes="playlist"

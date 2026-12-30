@@ -1721,12 +1721,17 @@ export interface DanmakuSourceGroup {
  */
 export async function searchDanmaku(
   name: string,
+  opts?: { year?: string | number; episode?: string | number },
 ): Promise<{
   items: DanmakuCandidate[]
   sources: DanmakuSourceGroup[]
   fixed: string[]
 }> {
   const q = new URLSearchParams({ name })
+  // 同名不同年（如新聊斋 2005/2026）与当前集上下文：后端据此把正片排在前面
+  // 并交给腾讯搜索按年份/集数打分；不传时保持原行为（按集号升序）。
+  if (opts?.year != null && String(opts.year).trim()) q.set('year', String(opts.year).trim())
+  if (opts?.episode != null && String(opts.episode).trim()) q.set('episode', String(opts.episode).trim())
   const done = spanStart('danmaku.search')
   try {
     const r = await request<{
