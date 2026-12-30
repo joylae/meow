@@ -238,7 +238,7 @@ export async function runCheck(opts: { silent?: boolean } = {}): Promise<AppUpda
     if (up) logEvent('info', 'update', `发现应用更新 v${up.version}（当前 v${currentVersion()}）`)
     return up
   } catch (e: any) {
-    logEvent('warn', 'update', `检查应用更新失败：${e?.message || String(e)}`)
+    logEvent(opts.silent ? 'info' : 'warn', 'update', `检查应用更新失败：${e?.message || String(e)}`)
     // 静默模式的失败只留在控制台：启动时用户没在等结果
     if (opts.silent) {
       console.warn('[update] 自动检查失败：', e?.message || e)
@@ -274,7 +274,7 @@ async function runCheckIos(opts: { silent?: boolean }): Promise<AppUpdate | null
     if (up) logEvent('info', 'update', `发现 iOS 更新 v${up.version}（当前 v${currentVersion()}）`)
     return up
   } catch (e: any) {
-    logEvent('warn', 'update', `检查 iOS 更新失败：${e?.message || String(e)}`)
+    logEvent(opts.silent ? 'info' : 'warn', 'update', `检查 iOS 更新失败：${e?.message || String(e)}`)
     if (opts.silent) {
       console.warn('[update] iOS 侧载源检查失败：', e?.message || e)
       return null
@@ -331,7 +331,7 @@ async function runCheckFpk(opts: { silent?: boolean }): Promise<AppUpdate | null
     if (up) logEvent('info', 'update', `发现 fnOS 更新 v${up.version}（当前 v${res.current || currentVersion()}）`)
     return up
   } catch (e: any) {
-    logEvent('warn', 'update', `检查 fnOS 更新失败：${e?.message || String(e)}`)
+    logEvent(opts.silent ? 'info' : 'warn', 'update', `检查 fnOS 更新失败：${e?.message || String(e)}`)
     if (opts.silent) {
       console.warn('[update] fpk 自动检查失败：', e?.message || e)
       return null

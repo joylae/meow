@@ -66,7 +66,7 @@ describe('TV 网关先监听、后初始化 Guard/源包', () => {
   it('启动预热跳过 Guard 源，避免拉起 GoProxy/so', () => {
     const at = gws.indexOf('private static void warmupSpiders(boolean sync)')
     expect(at).toBeGreaterThan(0)
-    const seg = gws.slice(at, at + 5000)
+    const seg = gws.slice(at, at + 7000)
     expect(seg).toContain('baseKey.endsWith("Guard")')
     expect(seg).toContain('lazy-guard')
     expect(seg).toContain('lazyGuard=')

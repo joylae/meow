@@ -32,6 +32,18 @@ public final class Api {
     private Api() {
     }
 
+    /**
+     * 向客户端写回响应时的 socket/output 断开。
+     *
+     * <p>只有这里的响应写回会包成这个类型；上游读取/解析异常仍是普通 IOException，
+     * 外层 catch 才能精确区分「用户切页/退出主动断开」和「源站真挂了」。
+     */
+    public static final class ClientAbortException extends IOException {
+        public ClientAbortException(Throwable cause) {
+            super(cause == null ? null : cause.getMessage(), cause);
+        }
+    }
+
     // ---------------------------------------------------------------- 响应
 
     public static void sendJson(HttpExchange ex, int code, String body) throws IOException {
@@ -43,9 +55,13 @@ public final class Api {
         core.Trace.noteStatus(code);
         byte[] data = body.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", type);
-        ex.sendResponseHeaders(code, data.length);
-        try (OutputStream os = ex.getResponseBody()) {
-            os.write(data);
+        try {
+            ex.sendResponseHeaders(code, data.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(data);
+            }
+        } catch (IOException e) {
+            throw new ClientAbortException(e);
         }
     }
 
@@ -63,9 +79,13 @@ public final class Api {
     public static void sendBytes(HttpExchange ex, int code, byte[] data, String contentType) throws IOException {
         core.Trace.noteStatus(code);
         ex.getResponseHeaders().set("Content-Type", contentType);
-        ex.sendResponseHeaders(code, data.length);
-        try (OutputStream os = ex.getResponseBody()) {
-            os.write(data);
+        try {
+            ex.sendResponseHeaders(code, data.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(data);
+            }
+        } catch (IOException e) {
+            throw new ClientAbortException(e);
         }
     }
 

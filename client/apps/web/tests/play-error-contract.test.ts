@@ -112,9 +112,10 @@ describe('播放错误页与日志贯通（静态契约）', () => {
     expect(play).toContain('saveAttempts()')
   })
 
-  it('最终失败同时写本地事件与后端日志', () => {
+  it('最终失败同时写本地事件与后端日志，且级别统一为 error', () => {
     expect(play).toContain("logEvent('error', 'play', summary)")
-    expect(play).toContain("reportClientLog('warn'")
+    expect(play).toContain("reportClientLog('error', summary, 'play')")
+    expect(play).not.toContain("reportClientLog('warn'")
   })
 
   it('VideoPlayer 使用统一错误对象、fakeStream 标记与 DASH 错误监听', () => {

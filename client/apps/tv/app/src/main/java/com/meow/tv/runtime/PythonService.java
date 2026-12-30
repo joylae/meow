@@ -203,9 +203,15 @@ public class PythonService extends Service {
 
     private int pushScripts(File dir, int port, boolean force) {
         File[] files = dir.listFiles((d, n) -> n.endsWith(".py"));
-        android.util.Log.i(TAG, "pushScripts: dir=" + dir + " isDir=" + dir.isDirectory()
-                + " found=" + (files == null ? -1 : files.length));
-        if (files == null || files.length == 0) return 0;
+        int found = files == null ? -1 : files.length;
+        if (found <= 0) {
+            // 轮询每 3 秒一次：只在首次 force 打印，避免 logcat 被 found=0 刷满
+            if (force) {
+                android.util.Log.i(TAG, "pushScripts: dir=" + dir + " isDir=" + dir.isDirectory()
+                        + " found=" + found);
+            }
+            return 0;
+        }
         int ok = 0;
         for (File f : files) {
             try {
@@ -232,6 +238,10 @@ public class PythonService extends Service {
             } catch (Throwable t) {
                 android.util.Log.w(TAG, "push " + f.getName() + " failed: " + t);
             }
+        }
+        if (force || ok > 0) {
+            android.util.Log.i(TAG, "pushScripts: dir=" + dir + " found=" + found
+                    + " pushed=" + ok);
         }
         return ok;
     }

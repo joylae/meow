@@ -193,7 +193,7 @@ describe('AI 面板：线程池 / 转码 / 搜索诊断', () => {
 
   it('meow_logs 支持增量 sinceId', () => {
     expect(TOOLS).toContain('sinceId?: number')
-    expect(TOOLS).toContain('fetchServerLogs({ since, limit: 500 })')
+    expect(TOOLS).toContain('fetchServerLogs({ since, limit: 2000 })')
     expect(BRIDGE).toContain('sinceId: typeof a.sinceId')
   })
 })

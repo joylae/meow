@@ -16,6 +16,70 @@ import { recordUpdateHistory } from '@/stores/updateHistory'
 
 export type LogLevel = 'info' | 'warn' | 'error'
 
+/**
+ * 客户端网络记录 → 日志级别。
+ *
+ * - 主动取消（fetch AbortError / XHR abort）是用户操作，记 info；
+ * - 5xx 是服务端真实故障，必须升级为 error（旧实现所有非 2xx 一律 warn）；
+ * - 预览层 prefetch 的 4xx、壳信息 404 属于能力探测，不刷 warn；
+ * - 其他网络失败/4xx 保持 warn。
+ */
+export function classifyNetLogLevel(n: {
+  ok: boolean
+  status?: number | null
+  url?: string
+  error?: string | null
+}): LogLevel {
+  if (n.ok) return 'info'
+  const err = String(n.error || '')
+  const url = String(n.url || '')
+  if (n.status == null && (err === 'aborted' || /AbortError/i.test(err))) return 'info'
+  if (typeof n.status === 'number' && n.status >= 500) return 'error'
+  if (n.status === 403 && url.includes('/api/proxy/prefetch')) return 'info'
+  if (n.status === 404 && url.includes('/api/_shell/')) return 'info'
+  return 'warn'
+}
+
+/**
+ * 合并展示时去掉「客户端本地事件」在上报后端后的同文回显。
+ *
+ * 客户端为了离线和持久化会先写本地事件，同时 POST `/api/_clientlog` 让远端
+ * `/api/logs` 也能看到；两路合并时会出现同 tag/同级别/同正文的两条。
+ * 只在时间接近（默认 5 秒）且文本完全一致时去掉服务端那一份，
+ * 真正的两条独立日志（文案/时间不同）不会被误删。
+ */
+export function dropServerEchoes<
+  S extends { at: number; level: string; tag: string; text: string },
+  C extends { at: number; level: string; tag: string; text: string },
+>(server: S[], client: C[], windowMs = 5000): S[] {
+  if (!client.length) return server
+  const buckets = new Map<string, number[]>()
+  for (const c of client) {
+    const key = `${c.tag}\n${c.level}\n${c.text}`
+    const list = buckets.get(key)
+    if (list) list.push(c.at)
+    else buckets.set(key, [c.at])
+  }
+  return server.filter((s) => {
+    const times = buckets.get(`${s.tag}\n${s.level}\n${s.text}`)
+    if (!times) return true
+    return !times.some((t) => Math.abs(t - s.at) <= windowMs)
+  })
+}
+
+function stableLogKey(tag: string, text: string, seen: Map<string, number>): string {
+  const s = `${tag}\n${text}`
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  const base = `cli-host-${tag}-${(h >>> 0).toString(16)}`
+  const n = seen.get(base) || 0
+  seen.set(base, n + 1)
+  return n ? `${base}-${n}` : base
+}
+
 /** 统一的日志条目（服务端与客户端都归一成这个形状） */
 export interface LogItem {
   /** 稳定 key：svc-<id> / cli-<序号> */
@@ -219,21 +283,27 @@ export async function refreshNativeLogs(): Promise<void> {
   try {
     const raw = await tauriInvoke<string>('host_logs', { limit: 300 })
     const out: LogItem[] = []
+    // 原生日志是尾部快照（每次重新读整份文件）：按内容哈希做稳定 key，
+    // 并保留同一 key 上次的 at，避免 hostlog 文件 mtime 变化让整批日志
+    // 看起来"全新"，在合并视图里产生重复行。
+    const prevAt = new Map(desktopNativeCache.map((it) => [it.key, it.at]))
+    const seenKeys = new Map<string, number>()
     for (const line of String(raw || '').split('\n')) {
       const p = line.indexOf('|')
       const q = p < 0 ? -1 : line.indexOf('|', p + 1)
       const r = q < 0 ? -1 : line.indexOf('|', q + 1)
       if (p <= 0 || q <= 0 || r <= 0) continue
-      const at = Number(line.slice(0, p)) || 0
+      const parsedAt = Number(line.slice(0, p)) || 0
       const levelRaw = line.slice(p + 1, q)
       const level: LogLevel = levelRaw === 'error' || levelRaw === 'warn' ? levelRaw : 'info'
       const tag = line.slice(q + 1, r) || 'shell'
       const text = redactSensitive(line.slice(r + 1))
       if (!text) continue
+      const key = stableLogKey(tag, text, seenKeys)
       out.push({
-        key: `cli-host-${at}-${out.length}`,
+        key,
         origin: 'client',
-        at,
+        at: prevAt.get(key) ?? parsedAt,
         level,
         tag,
         text,
@@ -241,7 +311,7 @@ export async function refreshNativeLogs(): Promise<void> {
     }
     desktopNativeCache = out
   } catch {
-    desktopNativeCache = []
+    /* 读原生日志失败时保留上一次成功缓存，避免日志页/诊断包出现整批闪空 */
   }
 }
 
@@ -466,7 +536,7 @@ export function readClientLogs(): LogItem[] {
         key: `cli-net-${n.at}-${i}`,
         origin: 'client',
         at: n.at,
-        level: n.ok ? 'info' : 'warn',
+        level: classifyNetLogLevel(n),
         tag: 'net',
         text,
       })

@@ -15,6 +15,7 @@ import {
   clearClientLogs,
   clearHostLogs,
   clearServerLogs,
+  dropServerEchoes,
   fetchServerLogs,
   logEvent,
   readClientLogs,
@@ -226,10 +227,27 @@ const counts = computed(() => {
   return { total: items.value.length, err, warn, net }
 })
 
-/** 合并：服务端 + 客户端（错误/网络）+ 客户端自定义事件，按时间升序 */
-function merge(serverItems: LogItem[], keepFrom = 0): LogItem[] {
+/**
+ * 合并：服务端 + 客户端（错误/网络）+ 客户端自定义事件，按时间升序。
+ *
+ * 用 Map 按稳定 key 去重：poll 的增量/队尾更新与客户端快照可能重复携带同一条，
+ * 旧的数组直接拼接会让同一行出现两次并放大重复计数。
+ */
+function merge(serverItems: LogItem[]): LogItem[] {
   const client = [...readClientLogs(), ...readEvents()]
-  const merged = [...serverItems, ...client]
+  // 本地事件已同时上报 `_clientlog`：同文同级的服务端回显只留本地这条
+  const server = dropServerEchoes(serverItems, client)
+  const byKey = new Map<string, LogItem>()
+  for (const it of [...server, ...client]) {
+    const prev = byKey.get(it.key)
+    if (!prev) {
+      byKey.set(it.key, it)
+      continue
+    }
+    const newer = (it.lastAt ?? it.at) >= (prev.lastAt ?? prev.at) ? it : prev
+    byKey.set(it.key, { ...newer, at: Math.min(prev.at, it.at) })
+  }
+  const merged = [...byKey.values()]
   merged.sort((a, b) => a.at - b.at)
   // 上限 2000：与服务端缓冲一致，避免长时间开着页面吃内存
   return merged.length > 2000 ? merged.slice(merged.length - 2000) : merged
@@ -238,7 +256,7 @@ function merge(serverItems: LogItem[], keepFrom = 0): LogItem[] {
 async function refresh(quiet = false) {
   if (!quiet) loading.value = true
   await refreshNativeLogs()
-  const r = await fetchServerLogs({ limit: 500 })
+  const r = await fetchServerLogs({ limit: 2000 })
   serverState.value = r.state
   serverDetail.value = r.detail || ''
   if (r.state === 'ok' && r.data) {
@@ -282,7 +300,7 @@ async function poll() {
   if (!live.value || paused.value) return
   await refreshNativeLogs()
   {
-    const resp = await fetchServerLogs({ since: lastId.value, limit: 200, tail: 40 })
+    const resp = await fetchServerLogs({ since: lastId.value, limit: 2000, tail: 40 })
     serverState.value = resp.state
     if (resp.state !== 'ok' || !resp.data) {
       serverDetail.value = resp.detail || ''
@@ -337,10 +355,8 @@ async function poll() {
     const haveClient = new Set(items.value.filter((i) => i.origin === 'client').map((i) => i.key))
     const fresh = clientOnly.filter((c) => !haveClient.has(c.key))
     if (fresh.length) {
-      items.value = merge([
-        ...items.value.filter((i) => i.origin === 'server'),
-        ...fresh,
-      ])
+      // merge 内部会重新挂上当前全部客户端日志；这里只保留服务端条目，避免重复拼接
+      items.value = merge(items.value.filter((i) => i.origin === 'server'))
     }
   }
   schedule()

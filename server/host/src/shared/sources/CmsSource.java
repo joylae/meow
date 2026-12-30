@@ -42,6 +42,9 @@ public final class CmsSource {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     + "Chrome/120.0.0.0 Safari/537.36";
     private static final int CONNECT_MS = 3_000;
+    /** 本机 Node 运行时启动宽限：冷启动时 node 解压载荷需要数秒，首次 refused 不是真故障。 */
+    private static final long START_MS = System.currentTimeMillis();
+    private static final long LOCAL_START_GRACE_MS = 30_000L;
     /**
      * 默认读超时 6s。内置红果源走本机 Node 门面（签名请求 + 分页聚合），
      * 由 ApiServer 按调用传更长的读超时（ThreadLocal override，如 15s），
@@ -570,10 +573,23 @@ public final class CmsSource {
                 }
             }
         } catch (Throwable t) {
-            // 异常类名 + 消息一起打：Android 与 JVM 的报错文本不一样，
-            // 只写"失败"在两边都查不出原因
-            core.LogBuffer.warn("cms", base + " 请求异常: " + t.getClass().getSimpleName()
-                    + " " + String.valueOf(t.getMessage()));
+            /*
+             * 异常类名 + 消息一起打：Android 与 JVM 的报错文本不一样，
+             * 只写"失败"在两边都查不出原因。
+             *
+             * 本机 Node 门面（内置红果 / 猫源）在应用冷启动后要解压载荷才 listen；
+             * 首页抢先发出的 CMS 请求会撞一次 ConnectException。启动宽限内记 INFO
+             * "启动中暂未就绪"，30 秒后仍连不上才恢复 WARN，不掩盖 node 真没起来。
+             */
+            String detail = t.getClass().getSimpleName() + " " + String.valueOf(t.getMessage());
+            boolean localStarting = isLocalRuntimeBase(base)
+                    && t instanceof java.net.ConnectException
+                    && System.currentTimeMillis() - START_MS <= LOCAL_START_GRACE_MS;
+            if (localStarting) {
+                core.LogBuffer.info("cms", base + " 本地运行时启动中（暂未就绪）: " + detail);
+            } else {
+                core.LogBuffer.warn("cms", base + " 请求异常: " + detail);
+            }
             /*
              * 出站画像：CSM 站（api 是 http 地址）的失败最容易和"防火墙拦出站"
              * 混淆——用户看到的是返回空数据，日志里也只是一行异常。这里按
@@ -584,6 +600,14 @@ public final class CmsSource {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** 是否指向本机运行时（Node 门面/Park 等），冷启动时可能还没 listen。 */
+    private static boolean isLocalRuntimeBase(String base) {
+        String b = base == null ? "" : base.trim();
+        return b.startsWith("http://127.0.0.1:")
+                || b.startsWith("http://localhost:")
+                || b.startsWith("http://[::1]:");
     }
 
     private static String normalize(String api) {
