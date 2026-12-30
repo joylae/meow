@@ -101,8 +101,8 @@ describe('网页频道：前端路由与配置入口', () => {
   it('guide 说明沿用现有直播源入口，不新增导航', () => {
     expect(GUIDE).toContain('Newbox_webview.txt')
     expect(GUIDE).toContain('设置 →「直播源」')
-    expect(GUIDE).toContain('live.ottiptv.cc')
-    expect(GUIDE).toContain('没有新增菜单')
+    expect(GUIDE).toContain('入口仍是 设置 →「直播源」')
+    expect(GUIDE).toContain('带 `#genre#` 的 txt 当作直播源添加')
   })
 })
 
@@ -134,7 +134,7 @@ describe('网页频道：各端原生出口接线', () => {
     expect(TV_ACT).toContain('window.__meowTvCursorMove')
     expect(TV_ACT).toContain("'mouseover'")
     expect(TV_ACT).toContain("'mousemove'")
-    expect(GUIDE).toContain('围巾小熊')
+    expect(GUIDE).toContain('方向键移动虚拟鼠标')
     // 美化：概念稿三态围巾小熊（正常坐姿/悬浮举爪/点击趴地涟漪），围巾耳内跟随主题强调色
     expect(TV_ACT).toContain('R.drawable.tv_cursor_bear_normal')
     expect(TV_ACT).toContain('R.drawable.tv_cursor_bear_hover')
@@ -161,7 +161,7 @@ describe('网页频道：各端原生出口接线', () => {
     expect(TV_ACT).toContain('onKeyLongPress')
     expect(TV_ACT).toContain('finishToMeow()')
     expect(TV_ACT).toContain('长按返回键返回猫窝主界面')
-    expect(GUIDE).toContain('长按返回键')
+    expect(GUIDE).toContain('返回键后退')
     expect(BRIDGE).toContain('getComputedStyle(document.documentElement)')
     expect(BRIDGE).toContain("getPropertyValue('--color-accent')")
   })

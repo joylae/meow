@@ -39,6 +39,7 @@ server/host/src/android/os/Build.java
 server/host/src/android/os/Environment.java
 server/host/src/android/os/Handler.java
 server/host/src/android/os/Looper.java
+server/host/src/android/os/Message.java
 server/host/src/android/os/SystemClock.java
 server/host/src/android/preference/PreferenceManager.java
 server/host/src/android/provider/Settings.java
@@ -97,6 +98,7 @@ server/host/src/shared/core/Library.java
 server/host/src/shared/core/Pan115Crypto.java
 server/host/src/shared/core/PanAccounts.java
 server/host/src/shared/core/PanLibrary.java
+server/host/src/shared/core/PanLogin.java
 server/host/src/shared/core/PanVault.java
 server/host/src/shared/core/LibraryRoots.java
 server/host/src/shared/core/LogBuffer.java

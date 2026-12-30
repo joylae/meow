@@ -77,7 +77,8 @@ describe('设置页搜索：TV 与 Web 同为就地输入（2026-12-02 改）', 
 
 describe('AI 命令候选：限高可滚，不再被面板裁掉', () => {
   it('候选列表有 max-height + overflow-y-auto', () => {
-    expect(ai).toContain('max-h-[min(52vh,24rem)]')
+    expect(ai).toContain('max-height: 24rem')
+    expect(ai).toContain('max-height: min(52vh, 24rem)')
     expect(ai).toContain('overflow-y-auto')
     expect(ai).toContain('overscroll-contain')
   })

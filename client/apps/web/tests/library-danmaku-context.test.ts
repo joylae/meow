@@ -49,7 +49,7 @@ describe('片库 → 播放页带齐弹幕/预取所需的上下文', () => {
 
   it('播放页片库切集重算流地址（不调 fetchPlay）', () => {
     expect(PLAY).toContain('if (isLibraryPlay.value && libraryLib.value)')
-    expect(PLAY).toContain('libraryStream(libraryLib.value, file)')
+    expect(PLAY).toContain('libraryStream(libraryLib.value, file, !!(target as any).hls)')
     expect(PLAY).toContain('library: libraryLib.value')
   })
 
