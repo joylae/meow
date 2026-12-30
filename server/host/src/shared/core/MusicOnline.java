@@ -30,19 +30,39 @@ public final class MusicOnline {
         JSONArray items = new JSONArray();
         JSONArray errors = new JSONArray();
         JSONObject counts = new JSONObject();
+        final String key = kw;
         try {
-            int wy = addNetEase(kw, items, errors);
-            counts.put("wy", wy);
-            int tx = addQQSearch(kw, items, errors);
-            counts.put("tx", tx);
-            int kg = addKugouSearch(kw, items, errors);
-            counts.put("kg", kg);
-            int it = withItunes ? addITunes(kw, items, errors) : 0;
-            if (withItunes) counts.put("itunes", it);
-            boolean ok = (wy + tx + kg + it) > 0;
-            MusicLog.count("music.search", ok);
-            MusicLog.info("music", "online search kw=" + trim(kw, 40) + " wy=" + wy + " tx=" + tx
-                    + " kg=" + kg + " itunes=" + it + " errors=" + errors.length()
+            JSONArray wy = new JSONArray();
+            JSONArray tx = new JSONArray();
+            JSONArray kg = new JSONArray();
+            JSONArray kwRows = new JSONArray();
+            JSONArray it = new JSONArray();
+            Thread tWy = new Thread(() -> addNetEase(key, wy, new JSONArray()), "search-wy");
+            Thread tTx = new Thread(() -> addQQSearch(key, tx, new JSONArray()), "search-qq");
+            Thread tKg = new Thread(() -> addKugouSearch(key, kg, new JSONArray()), "search-kg");
+            Thread tKw = new Thread(() -> addKuwoSearch(key, kwRows, new JSONArray()), "search-kw");
+            Thread tIt = withItunes ? new Thread(() -> addITunes(key, it, new JSONArray()), "search-it") : null;
+            Thread[] ts = {tWy, tTx, tKg, tKw, tIt};
+            for (Thread t : ts) {
+                if (t == null) continue;
+                t.setDaemon(true);
+                t.start();
+            }
+            long deadline = System.currentTimeMillis() + 5000L;
+            for (Thread t : ts) joinUntil(t, deadline);
+            for (int i = 0; i < wy.length(); i++) items.put(wy.opt(i));
+            for (int i = 0; i < tx.length(); i++) items.put(tx.opt(i));
+            for (int i = 0; i < kg.length(); i++) items.put(kg.opt(i));
+            for (int i = 0; i < kwRows.length(); i++) items.put(kwRows.opt(i));
+            for (int i = 0; i < it.length(); i++) items.put(it.opt(i));
+            counts.put("wy", wy.length());
+            counts.put("tx", tx.length());
+            counts.put("kg", kg.length());
+            counts.put("kw", kwRows.length());
+            if (withItunes) counts.put("itunes", it.length());
+            MusicLog.count("music.search", items.length() > 0);
+            MusicLog.info("music", "online search kw=" + trim(kw, 40) + " wy=" + wy.length() + " tx=" + tx.length()
+                    + " kg=" + kg.length() + " kw=" + kwRows.length() + " itunes=" + it.length()
                     + " ms=" + (System.currentTimeMillis() - t0));
         } catch (Exception e) {
             MusicLog.count("music.search", false);
@@ -72,23 +92,43 @@ public final class MusicOnline {
         JSONArray out = new JSONArray();
         try {
             int lim = Math.max(1, Math.min(limit, 45));
+            final String key = kw;
             JSONArray wy = new JSONArray();
             JSONArray tx = new JSONArray();
             JSONArray kg = new JSONArray();
-            JSONArray err = new JSONArray();
-            addNetEase(kw, wy, err);
-            addQQSearch(kw, tx, err);
-            addKugouSearch(kw, kg, err);
+            JSONArray kwRows = new JSONArray();
+            Thread tWy = new Thread(() -> addNetEase(key, wy, new JSONArray()), "ktv-wy");
+            Thread tTx = new Thread(() -> addQQSearch(key, tx, new JSONArray()), "ktv-qq");
+            Thread tKg = new Thread(() -> addKugouSearch(key, kg, new JSONArray()), "ktv-kg");
+            Thread tKw = new Thread(() -> addKuwoSearch(key, kwRows, new JSONArray()), "ktv-kw");
+            Thread[] ts = {tWy, tTx, tKg, tKw};
+            for (Thread t : ts) {
+                t.setDaemon(true);
+                t.start();
+            }
+            long deadline = System.currentTimeMillis() + 4800L;
+            for (Thread t : ts) joinUntil(t, deadline);
             // 平台交错合并，避免限额全被第一个平台占满
-            for (int i = 0; out.length() < lim && (i < wy.length() || i < tx.length() || i < kg.length()); i++) {
+            for (int i = 0; out.length() < lim
+                    && (i < wy.length() || i < tx.length() || i < kg.length() || i < kwRows.length()); i++) {
                 if (i < wy.length() && out.length() < lim) out.put(wy.opt(i));
                 if (i < tx.length() && out.length() < lim) out.put(tx.opt(i));
                 if (i < kg.length() && out.length() < lim) out.put(kg.opt(i));
+                if (i < kwRows.length() && out.length() < lim) out.put(kwRows.opt(i));
             }
         } catch (Exception e) {
             MusicLog.warn("music", "ktv online search error: " + e.getMessage());
         }
         return out;
+    }
+
+    private static void joinUntil(Thread t, long deadlineMs) {
+        try {
+            long left = deadlineMs - System.currentTimeMillis();
+            if (left > 0) t.join(left);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     public static JSONArray searchBiliForKtv(String kw, int limit) {
@@ -116,6 +156,8 @@ public final class MusicOnline {
             JSONArray songs = result == null ? null : result.optJSONArray("songs");
             if (songs == null) return 0;
             int n = 0;
+            int start = items.length();
+            StringBuilder idList = new StringBuilder();
             for (int i = 0; i < songs.length() && n < 20; i++) {
                 JSONObject s = songs.optJSONObject(i);
                 if (s == null) continue;
@@ -135,8 +177,36 @@ public final class MusicOnline {
                 items.put(makeItem("wy", id, s.optString("name", "未知歌曲"), ar,
                         al == null ? "" : al.optString("name", ""),
                         al == null ? "" : al.optString("picUrl", ""),
-                        s.optLong("duration", 0), "", true, "网易云 / 洛雪源", extra, "audio"));
+                        s.optLong("duration", 0), "", true, "网易云", extra, "audio"));
+                if (idList.length() > 0) idList.append(',');
+                idList.append('"').append(id).append('"');
                 n++;
+            }
+            // 老搜索接口通常只给 picId 不给 picUrl：批量补一次专辑封面（一次请求，失败不影响结果）
+            if (n > 0 && idList.length() > 0) {
+                try {
+                    String detailUrl = "https://music.163.com/api/song/detail/?ids="
+                            + URLEncoder.encode("[" + idList + "]", "UTF-8");
+                    JSONObject dj = new JSONObject(httpGet(detailUrl, "https://music.163.com/", 3500));
+                    JSONArray ds = dj.optJSONArray("songs");
+                    if (ds != null) {
+                        java.util.Map<String, String> covers = new java.util.HashMap<>();
+                        for (int i = 0; i < ds.length(); i++) {
+                            JSONObject d = ds.optJSONObject(i);
+                            if (d == null) continue;
+                            JSONObject album = d.optJSONObject("album");
+                            String pic = album == null ? "" : album.optString("picUrl", "");
+                            if (!pic.isEmpty()) covers.put(d.optString("id", ""), pic);
+                        }
+                        for (int i = start; i < items.length(); i++) {
+                            JSONObject it = items.optJSONObject(i);
+                            if (it == null || !"wy".equals(it.optString("platform", ""))) continue;
+                            if (!it.optString("coverUrl", "").isEmpty()) continue;
+                            String pic = covers.get(it.optString("remoteId", ""));
+                            if (pic != null && !pic.isEmpty()) it.put("coverUrl", pic);
+                        }
+                    }
+                } catch (Exception ignored) {}
             }
             return n;
         } catch (Exception e) {
@@ -179,9 +249,11 @@ public final class MusicOnline {
                 extra.put("albumMid", albumMid);
                 if (s.has("id")) extra.put("songId", s.optLong("id", 0));
                 long dur = s.optLong("interval", 0) * 1000L;
+                String qqCover = albumMid.isEmpty() ? ""
+                        : "https://y.gtimg.cn/music/photo_new/T002R500x500M000" + albumMid + ".jpg";
                 items.put(makeItem("tx", mid, s.optString("name", s.optString("title", "未知歌曲")), ar,
-                        album == null ? "" : album.optString("name", ""), "", dur, "", true,
-                        "QQ 音乐 / 洛雪源", extra, "audio"));
+                        album == null ? "" : album.optString("name", ""), qqCover, dur, "", true,
+                        "QQ 音乐", extra, "audio"));
                 n++;
             }
             return n;
@@ -226,12 +298,65 @@ public final class MusicOnline {
                 long dur = s.optLong("duration", 0) * 1000L;
                 items.put(makeItem("kg", rid, s.optString("songname", "未知歌曲"), ar,
                         s.optString("album_name", ""), cover, dur, "", true,
-                        "酷狗 / 洛雪源", extra, "audio"));
+                        "酷狗", extra, "audio"));
                 n++;
             }
             return n;
         } catch (Exception e) {
             try { errors.put("kugou: " + trim(e.getMessage(), 100)); } catch (Exception ignored) {}
+            return 0;
+        }
+    }
+
+    /** 酷我公开搜索（参考 LenoMusicSources 的 kuwo_core 协议）。 */
+    private static int addKuwoSearch(String kw, JSONArray items, JSONArray errors) {
+        try {
+            String url = "https://www.kuwo.cn/search/searchMusicBykeyWord?vipver=1&client=kt&ft=music"
+                    + "&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1"
+                    + "&show_copyright_off=1&pn=0&rn=15&all=" + URLEncoder.encode(kw, "UTF-8");
+            JSONObject root = new JSONObject(httpGet(url, "https://www.kuwo.cn/", 4500));
+            JSONArray list = root.optJSONArray("abslist");
+            if (list == null) {
+                MusicLog.warn("music", "kuwo search no abslist: " + trim(root.toString(), 160));
+                return 0;
+            }
+            int n = 0;
+            for (int i = 0; i < list.length() && n < 15; i++) {
+                JSONObject s = list.optJSONObject(i);
+                if (s == null) continue;
+                String rid = s.optString("MUSICRID", "").replace("MUSIC_", "").trim();
+                if (rid.isEmpty()) continue;
+                String title = s.optString("SONGNAME", "未知歌曲");
+                String artistRaw = s.optString("ARTIST", "");
+                JSONArray ar = new JSONArray();
+                if (!artistRaw.isEmpty()) {
+                    for (String part : artistRaw.split("&")) {
+                        String a = part.trim();
+                        if (!a.isEmpty()) ar.put(a);
+                    }
+                }
+                String album = s.optString("ALBUM", "");
+                long dur = 0;
+                try {
+                    dur = Math.round(Double.parseDouble(s.optString("DURATION", "0")) * 1000);
+                } catch (Exception ignored) {}
+                String cover = s.optString("web_albumpic_short", "").trim();
+                if (cover.startsWith("120/")) cover = "500/" + cover.substring(4);
+                if (!cover.isEmpty() && !cover.startsWith("http://") && !cover.startsWith("https://")) {
+                    cover = "https://img2.kuwo.cn/star/albumcover/" + cover;
+                }
+                JSONObject extra = new JSONObject();
+                extra.put("rid", rid);
+                items.put(makeItem("kw", rid, title, ar, album, cover, dur, "", true,
+                        "酷我", extra, "audio"));
+                n++;
+            }
+            return n;
+        } catch (Exception e) {
+            MusicLog.warn("music", "kuwo search failed: " + trim(String.valueOf(e), 180));
+            try {
+                errors.put("kuwo: " + trim(e.getMessage(), 100));
+            } catch (Exception ignored) {}
             return 0;
         }
     }
@@ -369,7 +494,7 @@ public final class MusicOnline {
                 long dur = d.optLong("interval", 0) * 1000L;
                 out.put(makeItem("tx", mid, d.optString("songname", d.optString("songorig", "未知歌曲")), ar,
                         d.optString("albumname", ""), "", dur, "", true,
-                        "QQ 音乐 / 洛雪源", extra, "audio"));
+                        "QQ 音乐", extra, "audio"));
             }
         }
         synchronized (CHART_CACHE) {

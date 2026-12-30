@@ -173,3 +173,7 @@ server/host/src/shared/core/KtvRoomService.java
 server/host/src/shared/routes/MusicRoutes.java
 server/host/src/shared/routes/KtvRoutes.java
 server/host/src/shared/routes/KtvRemotePage.java
+server/host/src/shared/core/MusicBuiltin.java
+server/host/src/shared/core/MusicMuse.java
+server/host/src/shared/core/KtvDiscoveryLan.java
+server/host/src/shared/core/KtvLibrary.java

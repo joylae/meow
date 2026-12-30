@@ -33,6 +33,46 @@ export interface KtvQueueEntry {
   }
 }
 
+export interface KtvSongItem {
+  id?: string
+  title?: string
+  artists?: string[]
+  mediaKind?: string
+  sourceName?: string
+  coverUrl?: string
+  durationMs?: number
+  ktv?: {
+    mediaKind?: string
+    vocalMode?: string
+    accompanimentId?: string
+  }
+  platform?: string
+  remoteId?: string
+  album?: string
+  previewUrl?: string
+  sourceLabel?: string
+  extra?: Record<string, unknown>
+}
+
+export interface KtvSearchResult {
+  ok: boolean
+  localItems?: KtvSongItem[]
+  items?: KtvSongItem[]
+  online?: KtvSongItem[]
+  videos?: KtvSongItem[]
+  total?: number
+  q?: string
+  counts?: { local?: number; online?: number; videos?: number }
+}
+
+export interface KtvChartResult {
+  ok: boolean
+  name?: string
+  charts?: { id: string; name: string }[]
+  items?: KtvSongItem[]
+  msg?: string
+}
+
 export interface KtvPlayback {
   state: 'idle' | 'playing' | 'paused' | 'ended'
   positionMs: number
@@ -151,6 +191,68 @@ export function closeKtvRoom(id: string, token: string) {
     `/api/ktv/rooms/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
     token,
+  )
+}
+
+/** 应用内点歌台：本地曲库 + 在线音乐 + B 站 KTV 视频检索 */
+export function searchKtvSongs(q: string, opts: { scope?: 'all' | 'local' | 'music'; page?: number; pageSize?: number } = {}) {
+  const scope = opts.scope || 'all'
+  const page = opts.page || 1
+  const pageSize = opts.pageSize || 40
+  const params = new URLSearchParams({ q, scope, page: String(page), pageSize: String(pageSize) })
+  return req<KtvSearchResult>(`/api/ktv/songs?${params.toString()}`)
+}
+
+/** 应用内点歌台：热门榜单与榜单 tab 列表 */
+export function fetchKtvCharts(type = 'hot') {
+  return req<KtvChartResult>(`/api/ktv/charts?type=${encodeURIComponent(type)}`)
+}
+
+export interface KtvLibraryItem {
+  key?: string
+  trackId?: string
+  title?: string
+  artists?: string[]
+  mediaKind?: string
+  online?: KtvOnlineTrack
+  at?: number
+  singer?: string
+  entryId?: string
+}
+
+export interface KtvLibraryData {
+  ok?: boolean
+  favorites?: KtvLibraryItem[]
+  history?: KtvLibraryItem[]
+  comments?: { text: string; color?: string; style?: string; size?: string; sender?: string; at?: number; trackTitle?: string }[]
+}
+
+export function fetchKtvLibrary() {
+  return req<KtvLibraryData>('/api/ktv/library')
+}
+
+export function toggleKtvFavorite(item: {
+  trackId?: string
+  title: string
+  artists?: string[]
+  mediaKind?: string
+  online?: KtvOnlineTrack
+}) {
+  return req<{ ok: boolean; favorited?: boolean; key?: string; favorites?: KtvLibraryItem[]; msg?: string }>(
+    '/api/ktv/favorites',
+    { method: 'POST', body: JSON.stringify(item) },
+  )
+}
+
+/** 应用内点歌台：KTV 视频 / MV 优先列表（B 站视频 + 可选点歌机 Muse，q 留空给默认热榜） */
+export function fetchKtvVideos(q = '', lang = '', source: '' | 'bili' | 'muse' = '') {
+  const params = new URLSearchParams()
+  if (q) params.set('q', q)
+  if (lang) params.set('lang', lang)
+  if (source) params.set('source', source)
+  const qs = params.toString()
+  return req<{ ok?: boolean; items?: KtvSongItem[]; q?: string; msg?: string }>(
+    `/api/ktv/videos${qs ? `?${qs}` : ''}`,
   )
 }
 

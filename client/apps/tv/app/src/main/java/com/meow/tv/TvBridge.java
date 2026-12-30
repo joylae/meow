@@ -377,6 +377,7 @@ public class TvBridge {
     @JavascriptInterface
     public String ktvBridgeStart() {
         if (!trustedOrigin()) return "";
+        KtvLanBridge.attach(activity.getApplicationContext());
         return KtvLanBridge.start();
     }
 
@@ -390,6 +391,12 @@ public class TvBridge {
     public void ktvBridgeStop() {
         if (!trustedOrigin()) return;
         KtvLanBridge.stop();
+    }
+
+    @JavascriptInterface
+    public void ktvBridgeRoom(String roomId, String code, String name) {
+        if (!trustedOrigin()) return;
+        KtvLanBridge.setActiveRoom(roomId, code, name);
     }
 
     /**

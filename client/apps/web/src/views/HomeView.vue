@@ -224,6 +224,25 @@ const noSites = computed(
   () => online.value && store.phase === 'online' && store.sites.length === 0 && !store.error,
 )
 const router = useRouter()
+const recentKtv = ref<{ roomId: string; roomName: string; code: string; base: string } | null>(null)
+function loadRecentKtv() {
+  try {
+    const raw = localStorage.getItem('meow.ktv.remote.v2')
+    if (!raw) { recentKtv.value = null; return }
+    const o = JSON.parse(raw) as { roomId?: string; roomName?: string; code?: string; base?: string; token?: string }
+    recentKtv.value = o && o.roomId && o.base
+      ? { roomId: o.roomId, roomName: o.roomName || 'KTV 房间', code: o.code || '', base: o.base }
+      : null
+  } catch { recentKtv.value = null }
+}
+function openRecentKtv() {
+  void router.push({ path: '/music', query: { tab: 'ktv', remote: '1' } })
+}
+function dismissRecentKtv() {
+  recentKtv.value = null
+  try { localStorage.removeItem('meow.ktv.remote.v2') } catch { /* ignore */ }
+}
+onMounted(loadRecentKtv)
 
 /**
  * 首页首屏（2026-11-18 第二轮）。
@@ -2001,6 +2020,19 @@ watch(
     </template>
 
     <template v-else>
+      <div v-if="recentKtv" class="music-recent-ktv mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 max-sm:px-3">
+        <span class="grid h-9 w-9 place-items-center rounded-xl bg-accent/15 text-accent">♪</span>
+        <div class="min-w-0 grow">
+          <div class="truncate text-sm font-semibold text-ink">进行中的 KTV 房间 · {{ recentKtv.roomName }}</div>
+          <div class="mt-0.5 text-xs text-ink-3">房间码 {{ recentKtv.code || '—' }} · {{ recentKtv.base }}</div>
+        </div>
+        <button type="button" class="rounded-lg bg-accent px-3.5 py-2 text-sm font-semibold text-on-accent" @click="openRecentKtv()">
+          进入点歌台
+        </button>
+        <button type="button" class="rounded-lg border border-line px-2.5 py-2 text-xs text-ink-3" title="移除快捷入口" @click="dismissRecentKtv()">
+          ×
+        </button>
+      </div>
       <!-- 后端通但没有任何站点：去导入源，不要显示成"后端挂了" -->
       <EmptyState
         v-if="noSites"

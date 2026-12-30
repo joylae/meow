@@ -225,10 +225,24 @@ public final class MusicLx {
         return m;
     }
 
+    /** 把 Meow 的模糊音质档位映射成 LX 协议要求的 info.type（128k/320k/flac/flac24bit 等）。 */
+    private static String lxQuality(String q) {
+        String s = q == null ? "" : q.trim().toLowerCase(java.util.Locale.ROOT);
+        if (s.isEmpty()) return "320k";
+        if ("standard".equals(s) || "low".equals(s) || "normal".equals(s) || "128k".equals(s)) return "128k";
+        if ("higher".equals(s) || "high".equals(s) || "320k".equals(s)) return "320k";
+        if ("exhigh".equals(s) || "lossless".equals(s) || "flac".equals(s)) return "flac";
+        if ("hires".equals(s) || "atmos".equals(s) || "atmos_plus".equals(s) || "master".equals(s) || "flac24bit".equals(s)) return "flac24bit";
+        if ("192k".equals(s) || "ape".equals(s) || "wav".equals(s)) return s;
+        return "320k";
+    }
+
     private static JSONObject buildRequestInfo(JSONObject body) throws Exception {
         String platform = body.optString("platform", "");
         JSONObject info = new JSONObject();
-        info.put("type", "song");
+        // LX 的 musicUrl 请求里 info.type 是音质档位，不是资源类型；写成 "song" 会让源报
+        // "quality not supported: song" 或直接走到错误分支（实测 2026-12-30）。
+        info.put("type", lxQuality(body.optString("quality", "")));
         info.put("source", platform);
         info.put("musicInfo", buildMusicInfo(body));
         return info;
@@ -250,20 +264,36 @@ public final class MusicLx {
         if ("bili".equals(platform)) {
             return biliPlay(remoteId);
         }
+        if ("muse".equals(platform)) {
+            return MusicMuse.resolve(remoteId, body.optString("quality", "1080"));
+        }
         if (!("wy".equals(platform) || "tx".equals(platform) || "kg".equals(platform)
                 || "kw".equals(platform) || "mg".equals(platform) || "xm".equals(platform))) {
             return MusicLibrary.err("unsupported_platform", "不支持的平台：" + platform);
         }
+        JSONObject cfg = MusicBuiltin.resolverConfig();
+        boolean builtinOn = cfg.optBoolean("builtinEnabled", true);
+        boolean lxOn = cfg.optBoolean("lxEnabled", true);
+        JSONArray order = cfg.optJSONArray("order");
+        // 代码内重新读 config 后 order 可能不含显式测试路径；保证存在两项
+        if (order.length() == 0) {
+            order.put("builtin");
+            order.put("lx");
+        }
         JSONArray candidates = new JSONArray();
+        boolean anyEnabled = false;
+        boolean anyPlatform = false;
         String explicit = body.optString("lxSourceId", "").trim();
         if (!explicit.isEmpty()) {
+            // 显式指定源：兼容测试/排障，只试该洛雪源
             JSONObject one = MusicLibrary.lxSourceById(explicit, false);
             if (one == null) return MusicLibrary.err("lx_source_missing", "指定的洛雪源不存在或已停用");
             candidates.put(one);
-        } else {
+            builtinOn = false;
+            lxOn = true;
+        } else if (lxOn) {
             JSONArray enabled = MusicLibrary.enabledLxSources();
-            boolean anyEnabled = enabled.length() > 0;
-            boolean anyPlatform = false;
+            anyEnabled = enabled.length() > 0;
             for (int i = 0; i < enabled.length(); i++) {
                 JSONObject s = enabled.optJSONObject(i);
                 if (s == null) continue;
@@ -281,55 +311,89 @@ public final class MusicLx {
                 }
                 candidates.put(s);
             }
-            if (!anyEnabled) return MusicLibrary.err("lx_source_missing", "播放网易云/QQ/酷狗曲目需要先导入并启用洛雪源");
-            if (candidates.length() == 0 && anyPlatform == false) {
-                // 所有源都声明了平台但不包含当前平台
-                return MusicLibrary.err("lx_platform_unsupported",
-                        "当前洛雪源不支持 " + platformLabel(platform) + "，请导入支持该平台的源");
-            }
         }
         JSONObject info = buildRequestInfo(body);
-        JSONObject extra = new JSONObject();
-        extra.put("source", platform);
-        extra.put("info", info);
-        extra.put("quality", body.optString("quality", "standard"));
-        JSONArray attempts = new JSONArray();
-        for (int i = 0; i < candidates.length(); i++) {
-            JSONObject s = candidates.optJSONObject(i);
-            if (s == null) continue;
-            String sid = s.optString("id", "");
-            long t0 = System.currentTimeMillis();
-            JSONObject r = lxCall(sid, "musicUrl", extra);
-            if (r.optBoolean("ok", false)) {
-                String url = extractUrl(r.opt("result"));
-                if (url.isEmpty()) {
-                    attempts.put(sid + ": 返回地址为空");
-                    continue;
+        final JSONObject lxExtra = new JSONObject();
+        lxExtra.put("source", platform);
+        lxExtra.put("info", info);
+        lxExtra.put("quality", lxQuality(body.optString("quality", "")));
+
+        final String pf = platform;
+        final String rid = remoteId;
+        final JSONObject reqBody = body;
+        List<MusicBuiltin.Job> jobs = new ArrayList<>();
+        // 按用户配置顺序提交任务；实际并发执行，谁先返回可用地址用谁（先到先得）
+        for (int oi = 0; oi < order.length(); oi++) {
+            String provider = order.optString(oi, "");
+            if ("builtin".equals(provider) && builtinOn && MusicBuiltin.supports(platform)) {
+                jobs.add(new MusicBuiltin.Job("内置源", () -> {
+                    JSONObject r = MusicBuiltin.resolve(pf, rid, reqBody);
+                    return r.optBoolean("ok", false) ? r : null;
+                }));
+            } else if ("lx".equals(provider) && lxOn) {
+                for (int i = 0; i < candidates.length(); i++) {
+                    JSONObject s = candidates.optJSONObject(i);
+                    if (s == null) continue;
+                    final String sid = s.optString("id", "");
+                    final String sname = s.optString("name", sid);
+                    jobs.add(new MusicBuiltin.Job("洛雪源·" + sname, () -> {
+                        JSONObject r = lxCall(sid, "musicUrl", lxExtra);
+                        if (!r.optBoolean("ok", false)) return r;
+                        String url = extractUrl(r.opt("result"));
+                        if (url.isEmpty()) return MusicLibrary.err("empty_url", "返回地址为空");
+                        JSONObject out = MusicLibrary.ok("url", url).put("platform", pf);
+                        out.put("lyric", "");
+                        out.put("coverUrl", "");
+                        out.put("lxSourceId", sid);
+                        out.put("lxSourceName", sname);
+                        out.put("resolvedBy", "lx");
+                        out.put("format", "");
+                        return out;
+                    }));
                 }
-                String lyric = "";
-                JSONObject lr = lxCall(sid, "lyric", extra);
-                if (lr.optBoolean("ok", false)) {
-                    lyric = extractLyric(lr.opt("result"));
-                    if (!lyric.isEmpty()) MusicLibrary.saveLyricCache("online-" + platform + "-" + remoteId, lyric);
-                }
-                JSONObject out = MusicLibrary.ok("url", url).put("platform", platform);
-                out.put("lyric", lyric);
-                out.put("lxSourceId", sid);
-                out.put("lxSourceName", s.optString("name", ""));
-                out.put("attempts", attempts);
-                out.put("elapsedMs", System.currentTimeMillis() - t0);
-                MusicLog.info("music", "resolve ok platform=" + platform + " id=" + remoteId
-                        + " source=" + sid + " ms=" + (System.currentTimeMillis() - t0));
-                MusicLog.count("music.resolve", true);
-                return out;
             }
-            attempts.put(sid + ": " + trim(r.optString("msg", "解析失败"), 100));
+        }
+        if (jobs.isEmpty()) {
+            if (!builtinOn && !lxOn) {
+                return MusicLibrary.err("resolver_disabled",
+                        "内置源和洛雪源都已关闭，请到 音乐 → 来源与设置 启用至少一个播放解析源");
+            }
+            if (lxOn && !explicit.isEmpty()) {
+                return MusicLibrary.err("lx_source_missing", "指定的洛雪源不存在或已停用");
+            }
+            if (lxOn && candidates.length() == 0) {
+                if (!anyEnabled) return MusicLibrary.err("lx_source_missing", "还没有导入可用的洛雪源");
+                if (!anyPlatform) {
+                    return MusicLibrary.err("lx_platform_unsupported",
+                            "当前洛雪源不支持 " + platformLabel(platform) + "，请导入支持该平台的源");
+                }
+            }
+            return MusicLibrary.err("resolver_unavailable",
+                    "没有可用的播放解析源（内置源暂不支持 " + platformLabel(platform) + "，请导入对应洛雪源）");
+        }
+        long t0 = System.currentTimeMillis();
+        JSONObject win = MusicBuiltin.race(jobs, 12000L);
+        if (win.optBoolean("ok", false)) {
+            win.put("platform", platform);
+            if (!win.has("lyric")) win.put("lyric", "");
+            if (!win.has("coverUrl")) win.put("coverUrl", "");
+            win.put("elapsedMs", System.currentTimeMillis() - t0);
+            String by = win.optString("lxSourceName", win.optString("sourceLabel", "内置源"));
+            win.put("resolvedBy", win.optString("resolvedBy", "builtin"));
+            win.put("sourceName", by);
+            MusicLog.info("music", "resolve ok platform=" + platform + " id=" + remoteId
+                    + " by=" + by + " ms=" + win.optLong("elapsedMs", 0));
+            MusicLog.count("music.resolve", true);
+            return win;
         }
         MusicLog.count("music.resolve", false);
-        String msg = attempts.length() > 0 ? "所有洛雪源解析失败：" + attempts.join("; ") : "没有可用的洛雪源";
+        JSONArray attempts = win.optJSONArray("attempts");
+        String msg = attempts != null && attempts.length() > 0
+                ? "所有解析源失败：" + attempts.join("; ")
+                : "所有解析源解析失败";
         MusicLog.warn("music", "resolve failed platform=" + platform + " id=" + remoteId + " " + trim(msg, 200));
-        JSONObject out = MusicLibrary.err("lx_source_failed", msg);
-        out.put("attempts", attempts);
+        JSONObject out = MusicLibrary.err("resolve_failed", trim(msg, 300));
+        out.put("attempts", attempts == null ? new JSONArray() : attempts);
         return out;
     }
 
@@ -503,6 +567,8 @@ public final class MusicLx {
         out.put("lyric", "");
         if (r.has("width")) out.put("width", r.optInt("width", 0));
         if (r.has("height")) out.put("height", r.optInt("height", 0));
+        if (r.optJSONArray("qualities") != null) out.put("qualities", r.optJSONArray("qualities"));
+        if (r.optJSONArray("skips") != null) out.put("skips", r.optJSONArray("skips"));
         return out;
     }
 

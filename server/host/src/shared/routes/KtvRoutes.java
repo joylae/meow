@@ -1,8 +1,11 @@
 package routes;
 
+import core.KtvDiscoveryLan;
+import core.KtvLibrary;
 import core.KtvRoomService;
 import core.MusicLibrary;
 import core.MusicLog;
+import core.MusicMuse;
 import core.MusicOnline;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -42,6 +45,72 @@ public final class KtvRoutes {
                 Api.cors(ex);
                 ex.getResponseHeaders().set("Cache-Control", "no-store");
                 Api.sendText(ex, 200, KtvRemotePage.html(), "text/html; charset=utf-8");
+                return;
+            }
+            if ("/api/ktv/desc".equals(path)) {
+                if (!"GET".equalsIgnoreCase(method)) {
+                    send(ex, 405, MusicLibrary.err("method", "use GET"));
+                    return;
+                }
+                JSONObject out = new JSONObject();
+                out.put("ok", false);
+                JSONArray rooms = KtvRoomService.listRooms();
+                for (int i = 0; i < rooms.length(); i++) {
+                    JSONObject r = rooms.optJSONObject(i);
+                    if (r == null) continue;
+                    if (!"open".equals(r.optString("status", "open"))) continue;
+                    String id = r.optString("id", "");
+                    if (id.isEmpty()) continue;
+                    out.put("ok", true);
+                    out.put("roomId", id);
+                    out.put("roomName", r.optString("name", "Meow KTV 房间"));
+                    out.put("name", r.optString("name", "Meow KTV 房间"));
+                    out.put("code", r.optString("code", ""));
+                    out.put("udn", "uuid:meow-ktv-" + id);
+                    break;
+                }
+                if (!out.optBoolean("ok", false)) out.put("msg", "no active KTV room");
+                send(ex, out);
+                return;
+            }
+            if ("/api/ktv/discover".equals(path)) {
+                if (!"GET".equalsIgnoreCase(method)) {
+                    send(ex, 405, MusicLibrary.err("method", "use GET"));
+                    return;
+                }
+                Map<String, String> q = Api.query(ex);
+                int timeout = 2500;
+                try {
+                    timeout = Integer.parseInt(q.getOrDefault("timeout", "2500"));
+                } catch (Exception ignored) {
+                }
+                JSONArray rooms = KtvDiscoveryLan.discover(timeout);
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("rooms", rooms);
+                out.put("count", rooms.length());
+                send(ex, out);
+                return;
+            }
+            if ("/api/ktv/library".equals(path)) {
+                send(ex, KtvLibrary.snapshot());
+                return;
+            }
+            if ("/api/ktv/favorites".equals(path)) {
+                if (!"POST".equalsIgnoreCase(method)) {
+                    send(ex, 405, MusicLibrary.err("method", "use POST"));
+                    return;
+                }
+                send(ex, KtvLibrary.toggleFavorite(Api.readJson(ex)));
+                return;
+            }
+            if ("/api/ktv/history".equals(path)) {
+                if ("DELETE".equalsIgnoreCase(method)) {
+                    KtvLibrary.clearHistory();
+                    send(ex, new JSONObject().put("ok", true));
+                    return;
+                }
+                send(ex, KtvLibrary.snapshot());
                 return;
             }
             if ("/api/ktv/rooms".equals(path)) {
@@ -128,15 +197,48 @@ public final class KtvRoutes {
                     pageSize = Integer.parseInt(q.getOrDefault("pageSize", "60"));
                 } catch (Exception ignored) {
                 }
-                JSONObject local = MusicLibrary.listTracks(kw, "", "ktv", page, pageSize);
-                JSONArray online = new JSONArray();
-                JSONArray videos = new JSONArray();
+                // 本地、在线音乐、B 站视频/Muse 并行：本地先出结果，网络源最多等多路中最慢的一路，
+                // 不再把 在线音乐(3 平台) + B 站 + Muse 串行相加（原来最坏十几秒）。
+                long t0 = System.currentTimeMillis();
+                final String kwF = kw;
+                final JSONArray[] asyncOut = { new JSONArray(), new JSONArray() };
+                Thread tOnline = null;
+                Thread tVideos = null;
                 if (!kw.isEmpty() && !"local".equals(scope)) {
-                    online = MusicOnline.searchForKtv(kw, 20);
+                    tOnline = new Thread(() -> {
+                        try {
+                            asyncOut[0] = MusicOnline.searchForKtv(kwF, 20);
+                        } catch (Exception e) {
+                            MusicLog.warn("ktv", "search online failed: " + e.getMessage());
+                        }
+                    }, "ktv-search-online");
+                    tOnline.setDaemon(true);
+                    tOnline.start();
                     if (!"music".equals(scope)) {
-                        videos = MusicOnline.searchBiliForKtv(kw, 12);
+                        tVideos = new Thread(() -> {
+                            JSONArray v = new JSONArray();
+                            try {
+                                JSONArray bili = MusicOnline.searchBiliForKtv(kwF, 12);
+                                for (int i = 0; bili != null && i < bili.length(); i++) v.put(bili.opt(i));
+                                if (MusicMuse.enabled()) {
+                                    JSONArray muse = MusicMuse.search(kwF, 12);
+                                    for (int i = 0; muse != null && i < muse.length(); i++) v.put(muse.opt(i));
+                                }
+                            } catch (Exception e) {
+                                MusicLog.warn("ktv", "search videos failed: " + e.getMessage());
+                            }
+                            asyncOut[1] = v;
+                        }, "ktv-search-videos");
+                        tVideos.setDaemon(true);
+                        tVideos.start();
                     }
                 }
+                JSONObject local = MusicLibrary.listTracks(kw, "", "ktv", page, pageSize);
+                long deadline = t0 + 7000L;
+                joinUntil(tOnline, deadline);
+                joinUntil(tVideos, deadline);
+                JSONArray online = asyncOut[0];
+                JSONArray videos = asyncOut[1];
                 JSONArray localItems = local.optJSONArray("items");
                 int localTotal = local.optInt("total", 0);
                 local.put("localItems", localItems == null ? new JSONArray() : localItems);
@@ -155,8 +257,63 @@ public final class KtvRoutes {
                 local.put("counts", counts);
                 MusicLog.count("ktv.search", true);
                 MusicLog.info("ktv", "songs search q=" + kw + " local=" + localTotal
-                        + " online=" + online.length() + " videos=" + videos.length());
+                        + " online=" + online.length() + " videos=" + videos.length()
+                        + " ms=" + (System.currentTimeMillis() - t0));
                 send(ex, local);
+                return;
+            }
+            if ("/api/ktv/videos".equals(path)) {
+                Map<String, String> q = Api.query(ex);
+                String kw = q.getOrDefault("q", "").trim();
+                if (kw.isEmpty()) kw = "KTV 伴奏";
+                String lang = q.getOrDefault("lang", "").trim();
+                String source = q.getOrDefault("source", "").trim();
+                long vt0 = System.currentTimeMillis();
+                final String vkw = kw;
+                final String vlang = lang;
+                final boolean hasQuery = !q.getOrDefault("q", "").trim().isEmpty();
+                JSONArray items = new JSONArray();
+                if ("muse".equals(source)) {
+                    if (MusicMuse.enabled()) {
+                        items = hasQuery ? MusicMuse.search(vkw, 15, vlang) : MusicMuse.hot(15, vlang);
+                    }
+                } else if ("bili".equals(source)) {
+                    items = MusicOnline.searchBiliForKtv(vkw, 20);
+                } else {
+                    final JSONArray[] vref = { new JSONArray(), new JSONArray() };
+                    Thread tb = new Thread(() -> {
+                        try {
+                            vref[0] = MusicOnline.searchBiliForKtv(vkw, 20);
+                        } catch (Exception e) {
+                            MusicLog.warn("ktv", "videos bili failed: " + e.getMessage());
+                        }
+                    }, "ktv-videos-bili");
+                    tb.setDaemon(true);
+                    tb.start();
+                    Thread tm = new Thread(() -> {
+                        try {
+                            if (MusicMuse.enabled()) {
+                                vref[1] = hasQuery ? MusicMuse.search(vkw, 12, vlang) : MusicMuse.hot(15, vlang);
+                            }
+                        } catch (Exception e) {
+                            MusicLog.warn("ktv", "videos muse failed: " + e.getMessage());
+                        }
+                    }, "ktv-videos-muse");
+                    tm.setDaemon(true);
+                    tm.start();
+                    long deadline = vt0 + 7000L;
+                    joinUntil(tb, deadline);
+                    joinUntil(tm, deadline);
+                    items = vref[0];
+                    JSONArray muse = vref[1];
+                    for (int mi = 0; mi < muse.length(); mi++) items.put(muse.opt(mi));
+                }
+                JSONObject out = MusicLibrary.ok("items", items);
+                out.put("q", kw);
+                MusicLog.count("ktv.videos", items.length() > 0);
+                MusicLog.info("ktv", "videos q=" + kw + " n=" + items.length()
+                        + " ms=" + (System.currentTimeMillis() - vt0));
+                send(ex, out);
                 return;
             }
             if ("/api/ktv/charts".equals(path)) {
@@ -172,6 +329,17 @@ public final class KtvRoutes {
             System.out.println("[ktv] " + path + " error: " + e);
             MusicLog.error("ktv", path + " error: " + e.getMessage());
             send(ex, 500, MusicLibrary.err("internal", String.valueOf(e.getMessage())));
+        }
+    }
+
+    /** 限时等待后台搜索结果线程，超时不再阻塞响应（线程为 daemon，会随请求超时自行结束）。 */
+    private static void joinUntil(Thread t, long deadlineMs) {
+        if (t == null) return;
+        try {
+            long left = deadlineMs - System.currentTimeMillis();
+            if (left > 0) t.join(left);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 

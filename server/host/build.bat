@@ -8,4 +8,5 @@ REM cmd (GBK codepage) swallow line breaks after certain multibyte chars.
 dir /s /b src\*.java > sources.gen.txt
 javac -encoding UTF-8 -cp "libs/*" -d classes @sources.gen.txt
 if errorlevel 1 (echo BUILD FAILED) else (echo BUILD OK)
+if exist resources\*.gz copy /Y resources\*.gz classes\ >nul
 del sources.gen.txt

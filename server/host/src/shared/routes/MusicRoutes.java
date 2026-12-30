@@ -1,9 +1,11 @@
 package routes;
 
 import core.DataPaths;
+import core.MusicBuiltin;
 import core.MusicLibrary;
 import core.MusicLog;
 import core.MusicLx;
+import core.MusicMuse;
 import core.MusicOnline;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -285,6 +287,33 @@ public final class MusicRoutes {
                     return;
                 }
                 send(ex, MusicLx.resolve(Api.readJson(ex)));
+                return;
+            }
+            if ("/api/music/online/meta".equals(path)) {
+                if (!"POST".equalsIgnoreCase(method)) {
+                    send(ex, 405, MusicLibrary.err("method", "use POST"));
+                    return;
+                }
+                JSONObject body = Api.readJson(ex);
+                send(ex, MusicBuiltin.meta(body.optString("platform", ""), body.optString("remoteId", ""),
+                        body.optJSONObject("extra")));
+                return;
+            }
+            if ("/api/music/resolvers".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    send(ex, MusicBuiltin.updateConfig(Api.readJson(ex)));
+                } else {
+                    send(ex, MusicBuiltin.status());
+                }
+                return;
+            }
+            if ("/api/music/muse".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    JSONObject body = Api.readJson(ex);
+                    send(ex, MusicMuse.setEnabled(body.optBoolean("enabled", false)));
+                } else {
+                    send(ex, MusicMuse.status());
+                }
                 return;
             }
             if ("/api/music/diagnostics".equals(path)) {

@@ -184,8 +184,8 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   })
 
   it('沉浸刷剧隐藏全局顶栏/底栏/AI 球，只保留页面自己的退出与分类顶栏', () => {
-    expect(app).toContain('<AppHeader v-if="!isPlay && !isLive && !isShortPlay"')
-    expect(app).toContain('desktop && (isPlay || isLive || isShortPlay)')
+    expect(app).toContain('<AppHeader v-if="!isPlay && !isLive && !isShortPlay && !isMusic"')
+    expect(app).toContain('desktop && (isPlay || isLive || isShortPlay || isMusic)')
     expect(app).toContain("route.name === 'shortPlay'")
     const sp = read('views/ShortPlayView.vue')
     expect(sp).toContain('aria-label="退出沉浸刷剧"')

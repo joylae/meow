@@ -802,6 +802,8 @@ const isPlay = computed(() => route.name === 'play' || route.name === 'extPlay')
 const isLive = computed(() => route.name === 'live')
 /** 沉浸刷剧：全屏海报流，隐藏全局顶栏/底栏，保留页面自己的返回与分类顶栏 */
 const isShortPlay = computed(() => route.name === 'shortPlay')
+/** 音乐形态：独立沉浸页面，隐藏全局顶栏，页内保留「退出音乐」入口 */
+const isMusic = computed(() => route.name === 'music')
 
 /*
  * 全屏播放 / 直播 / 沉浸刷剧强制暗色：底色是视频画面或全屏海报，
@@ -1186,10 +1188,10 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
     -->
     <!-- B4：无边框窗口的缩放热区（仅 Tauri 壳） -->
     <ResizeHandles v-if="desktop" />
-    <!-- 播放/直播/沉浸刷剧页没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
-    <DesktopTopChrome v-if="desktop && (isPlay || isLive || isShortPlay)" />
+    <!-- 播放/直播/沉浸刷剧/音乐模式没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
+    <DesktopTopChrome v-if="desktop && (isPlay || isLive || isShortPlay || isMusic)" />
 
-    <AppHeader v-if="!isPlay && !isLive && !isShortPlay" class="relative z-20" />
+    <AppHeader v-if="!isPlay && !isLive && !isShortPlay && !isMusic" class="relative z-20" />
 
     <!--
       内核网络进程被回收 / 端内网关短暂断连的恢复横幅。

@@ -1,7 +1,10 @@
 package com.meow.tv;
 
+import android.content.Context;
+import android.net.wifi.WifiManager;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -9,13 +12,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -40,8 +46,40 @@ public final class KtvLanBridge {
     private static volatile ServerSocket server;
     private static volatile int boundPort = 0;
     private static volatile Thread acceptThread;
+    private static volatile Context appContext;
+    private static volatile WifiManager.MulticastLock multicastLock;
+    private static volatile Thread ssdpThread;
+    private static volatile MulticastSocket ssdpSocket;
+    private static volatile boolean ssdpRunning;
 
     private KtvLanBridge() {
+    }
+
+    static void attach(Context ctx) {
+        if (ctx != null) appContext = ctx.getApplicationContext();
+    }
+
+    private static void acquireMulticast() {
+        try {
+            Context ctx = appContext;
+            if (ctx == null || multicastLock != null) return;
+            WifiManager wm = (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            WifiManager.MulticastLock lock = wm.createMulticastLock("meow-ktv-lan");
+            lock.setReferenceCounted(false);
+            lock.acquire();
+            multicastLock = lock;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void releaseMulticast() {
+        try {
+            WifiManager.MulticastLock lock = multicastLock;
+            multicastLock = null;
+            if (lock != null && lock.isHeld()) lock.release();
+        } catch (Throwable ignored) {
+        }
     }
 
     public static synchronized String start() {
@@ -80,6 +118,8 @@ public final class KtvLanBridge {
             t.setDaemon(true);
             acceptThread = t;
             t.start();
+            acquireMulticast();
+            startSsdp();
             JSONObject out = infoJson(ip != null && !ip.isEmpty(), ip == null ? "无可用局域网地址" : "");
             if (ip != null && !ip.isEmpty()) out.put("baseUrl", "http://" + ip + ":" + chosen);
             Log.i(TAG, "KTV LAN bridge started on " + chosen + " ip=" + ip);
@@ -91,6 +131,8 @@ public final class KtvLanBridge {
     }
 
     public static synchronized void stop() {
+        stopSsdp();
+        releaseMulticast();
         ServerSocket s = server;
         server = null;
         boundPort = 0;
@@ -210,6 +252,14 @@ public final class KtvLanBridge {
                 writeText(out, 204, "text/plain", "");
                 return;
             }
+            String pathOnly = target;
+            int qi = pathOnly.indexOf('?');
+            if (qi >= 0) pathOnly = pathOnly.substring(0, qi);
+            if ("/api/ktv/desc".equals(pathOnly)) {
+                JSONObject desc = descJson(boundPort);
+                writeText(out, 200, "application/json; charset=utf-8", desc.toString());
+                return;
+            }
             if (!allowedPath(target)) {
                 writeText(out, 403, "application/json", "{\"ok\":false,\"msg\":\"ktv bridge: forbidden path\"}");
                 return;
@@ -276,6 +326,7 @@ public final class KtvLanBridge {
                     + "Content-Type: " + respType + "\r\n"
                     + "Content-Length: " + data.length + "\r\n"
                     + "Cache-Control: no-store\r\n"
+                    + CORS_HEADERS
                     + "Connection: close\r\n\r\n";
             byte[] hb = head.getBytes(StandardCharsets.UTF_8);
             byte[] all = new byte[hb.length + data.length];
@@ -301,15 +352,233 @@ public final class KtvLanBridge {
         return "OK";
     }
 
+    private static final String CORS_HEADERS =
+            "Access-Control-Allow-Origin: *\r\n"
+            + "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+            + "Access-Control-Allow-Headers: Content-Type, X-Ktv-Token, X-Meow-Token\r\n"
+            + "Access-Control-Max-Age: 600\r\n";
+
     private static void writeText(OutputStream out, int code, String type, String text) throws IOException {
         byte[] data = text.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 " + code + " " + statusText(code) + "\r\n"
                 + "Content-Type: " + type + "\r\n"
                 + "Content-Length: " + data.length + "\r\n"
+                + CORS_HEADERS
                 + "Connection: close\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.UTF_8));
         if (data.length > 0) out.write(data);
         out.flush();
+    }
+
+    private static volatile long roomCacheAt = 0;
+    private static volatile JSONObject roomCache = null;
+    private static volatile String activeRoomId = "";
+    private static volatile String activeRoomCode = "";
+    private static volatile String activeRoomName = "";
+
+    /** 由页面显式告知当前显示的 KTV 房间，避免网关里残留的旧房间抢先被广播。 */
+    static void setActiveRoom(String roomId, String code, String name) {
+        activeRoomId = roomId == null ? "" : roomId.trim();
+        activeRoomCode = code == null ? "" : code.trim();
+        activeRoomName = name == null ? "" : name.trim();
+        roomCache = null;
+        roomCacheAt = 0;
+    }
+
+    /** 从本机网关读取当前开放房间（用于 SSDP 描述与手机应用发现）。 */
+    private static JSONObject fetchCurrentRoom() {
+        long now = System.currentTimeMillis();
+        JSONObject cached = roomCache;
+        if (cached != null && now - roomCacheAt < 700) return cached;
+        if (!activeRoomId.isEmpty()) {
+            try {
+                JSONObject out = new JSONObject();
+                out.put("id", activeRoomId);
+                out.put("name", activeRoomName.isEmpty() ? "Meow KTV 房间" : activeRoomName);
+                out.put("code", activeRoomCode);
+                return out;
+            } catch (Exception ignored) {
+            }
+        }
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL("http://127.0.0.1:" + LOCAL_PORT + "/api/ktv/rooms");
+            c = (HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(800);
+            c.setReadTimeout(1000);
+            c.setRequestMethod("GET");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0 && bo.size() < 65536) bo.write(buf, 0, n);
+            in.close();
+            JSONObject o = new JSONObject(bo.toString("UTF-8"));
+            JSONArray arr = o.optJSONArray("rooms");
+            if (arr == null) return null;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject r = arr.optJSONObject(i);
+                if (r == null) continue;
+                if (!"open".equals(r.optString("status", "open"))) continue;
+                if (r.optString("id", "").isEmpty()) continue;
+                JSONObject out = new JSONObject();
+                out.put("id", r.optString("id", ""));
+                out.put("name", r.optString("name", "Meow KTV 房间"));
+                out.put("code", r.optString("code", ""));
+                roomCache = out;
+                roomCacheAt = System.currentTimeMillis();
+                return out;
+            }
+            roomCache = null;
+            roomCacheAt = System.currentTimeMillis();
+            return null;
+        } catch (Throwable t) {
+            return cached;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static JSONObject descJson(int port) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject room = fetchCurrentRoom();
+            if (room == null) {
+                out.put("ok", false);
+                out.put("msg", "no active KTV room");
+                return out;
+            }
+            String id = room.optString("id", "");
+            String ip = pickLanIp();
+            out.put("ok", true);
+            out.put("roomId", id);
+            out.put("roomName", room.optString("name", "Meow KTV 房间"));
+            out.put("name", room.optString("name", "Meow KTV 房间"));
+            out.put("code", room.optString("code", ""));
+            out.put("udn", "uuid:meow-ktv-" + id);
+            out.put("port", port);
+            if (ip != null && !ip.isEmpty()) out.put("baseUrl", "http://" + ip + ":" + port);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------ SSDP（供移动端应用发现）
+
+    private static synchronized void startSsdp() {
+        if (ssdpRunning) return;
+        ssdpRunning = true;
+        Thread t = new Thread(() -> ssdpLoop(), "meow-ktv-ssdp");
+        t.setDaemon(true);
+        ssdpThread = t;
+        t.start();
+    }
+
+    private static synchronized void stopSsdp() {
+        ssdpRunning = false;
+        MulticastSocket s = ssdpSocket;
+        ssdpSocket = null;
+        if (s != null) {
+            try {
+                s.close();
+            } catch (Exception ignored) {
+            }
+        }
+        Thread t = ssdpThread;
+        ssdpThread = null;
+        if (t != null) t.interrupt();
+    }
+
+    private static void ssdpLoop() {
+        MulticastSocket sock = null;
+        try {
+            sock = new MulticastSocket(null);
+            sock.setReuseAddress(true);
+            sock.bind(new InetSocketAddress(1900));
+            sock.setSoTimeout(800);
+            InetSocketAddress group = new InetSocketAddress("239.255.255.250", 1900);
+            boolean joined = false;
+            Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
+            while (ifs != null && ifs.hasMoreElements()) {
+                NetworkInterface ni = ifs.nextElement();
+                try {
+                    if (!ni.isUp() || ni.isLoopback()) continue;
+                    sock.joinGroup(group, ni);
+                    joined = true;
+                } catch (Exception ignored) {
+                }
+            }
+            if (!joined) {
+                try {
+                    sock.joinGroup(group, null);
+                } catch (Exception ignored) {
+                }
+            }
+            ssdpSocket = sock;
+            byte[] buf = new byte[2048];
+            while (ssdpRunning && !sock.isClosed()) {
+                DatagramPacket p = new DatagramPacket(buf, buf.length);
+                try {
+                    sock.receive(p);
+                } catch (SocketTimeoutException te) {
+                    continue;
+                } catch (Exception e) {
+                    if (!ssdpRunning || sock.isClosed()) break;
+                    continue;
+                }
+                String msg = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
+                if (!msg.startsWith("M-SEARCH")) continue;
+                String st = ssdpHeader(msg, "st");
+                if (!st.contains("urn:meow:device:Ktv:1")) continue;
+                JSONObject room = fetchCurrentRoom();
+                if (room == null) continue;
+                String ip = pickLanIp();
+                int port = boundPort;
+                if (ip == null || ip.isEmpty() || port <= 0) continue;
+                String loc = "http://" + ip + ":" + port + "/api/ktv/desc";
+                String uid = "uuid:meow-ktv-" + room.optString("id", "");
+                String resp = "HTTP/1.1 200 OK\r\n"
+                        + "CACHE-CONTROL: max-age=30\r\n"
+                        + "EXT:\r\n"
+                        + "LOCATION: " + loc + "\r\n"
+                        + "SERVER: Linux UPnP/1.0 MeowKtv/1.0\r\n"
+                        + "ST: urn:meow:device:Ktv:1\r\n"
+                        + "USN: " + uid + "::urn:meow:device:Ktv:1\r\n"
+                        + "\r\n";
+                byte[] out = resp.getBytes(StandardCharsets.UTF_8);
+                try {
+                    sock.send(new DatagramPacket(out, out.length, p.getAddress(), p.getPort()));
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            if (ssdpRunning) Log.w(TAG, "ssdp stopped: " + t.getMessage());
+        } finally {
+            if (sock != null) {
+                try {
+                    sock.close();
+                } catch (Exception ignored) {
+                }
+            }
+            ssdpSocket = null;
+            ssdpRunning = false;
+        }
+    }
+
+    private static String ssdpHeader(String text, String name) {
+        for (String line : text.split("\r\n")) {
+            int c = line.indexOf(':');
+            if (c > 0 && line.substring(0, c).trim().equalsIgnoreCase(name)) {
+                return line.substring(c + 1).trim();
+            }
+        }
+        return "";
     }
 
     private static String readLine(InputStream in) throws IOException {

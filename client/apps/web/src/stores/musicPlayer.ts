@@ -2,6 +2,7 @@ import { reactive } from 'vue'
 import {
   addHistory,
   fetchLyrics,
+  fetchOnlineMeta,
   musicStreamUrl,
   onlineResolve,
   saveLyrics,
@@ -31,6 +32,7 @@ export const musicPlayer = reactive({
   shuffle: false,
   error: '',
   ready: false,
+  lyricLoading: false,
 })
 
 let audio: HTMLAudioElement | null = null
@@ -154,11 +156,12 @@ async function resolvePlayable(track: PlayableTrack): Promise<PlayableTrack> {
     if (!r.ok || !r.url) throw new Error(r.msg || '在线播放地址解析失败')
     return {
       ...track,
+      coverUrl: track.coverUrl || r.coverUrl || '',
       resolvedUrl: r.url,
       online: true,
       lyricText: r.lyric || track.lyricText || '',
       lyricSource: r.lyric ? 'online' : track.lyricSource,
-      resolvedExt: 'mp3',
+      resolvedExt: r.format || 'mp3',
       streamFormat: r.format || track.streamFormat || '',
     }
   }
@@ -166,8 +169,32 @@ async function resolvePlayable(track: PlayableTrack): Promise<PlayableTrack> {
 }
 
 async function loadLyricsFor(track: PlayableTrack): Promise<void> {
-  if (track.lyricText) {
+  if (track.lyricText && (!track.online || track.coverUrl)) {
     musicPlayer.current = { ...track, lyricText: track.lyricText, lyricSource: track.lyricSource || 'online' }
+    return
+  }
+  if (track.online && track.platform && track.remoteId) {
+    const token = loadingToken
+    musicPlayer.lyricLoading = true
+    if (musicPlayer.current?.id === track.id && !track.lyricText) {
+      musicPlayer.current = { ...musicPlayer.current, lyricText: '', lyricSource: 'none' }
+    }
+    try {
+      const m = await fetchOnlineMeta(track)
+      if (loadingToken === token && musicPlayer.current?.id === track.id) {
+        const next = { ...musicPlayer.current }
+        if (m.lyric && !next.lyricText) {
+          next.lyricText = m.lyric
+          next.lyricSource = 'online'
+        }
+        if (m.coverUrl && !next.coverUrl) next.coverUrl = m.coverUrl
+        musicPlayer.current = next
+      }
+    } catch {
+      /* 封面/歌词补全失败不影响播放 */
+    } finally {
+      if (loadingToken === token) musicPlayer.lyricLoading = false
+    }
     return
   }
   if (track.online && !track.id.startsWith('tr-')) {
@@ -311,6 +338,20 @@ export function toggleShuffle() {
 export function playQueueItem(idx: number) {
   const t = musicPlayer.queue[idx]
   if (t) void playTrack(t, musicPlayer.queue, idx)
+}
+
+export function moveQueueItem(from: number, to: number) {
+  const q = musicPlayer.queue
+  if (from < 0 || from >= q.length || to < 0 || to >= q.length || from === to) return
+  const cur = musicPlayer.current
+  const [item] = q.splice(from, 1)
+  if (!item) return
+  q.splice(to, 0, item)
+  if (cur) {
+    const idx = q.indexOf(cur)
+    if (idx >= 0) musicPlayer.index = idx
+  }
+  persist()
 }
 
 export function removeQueueItem(idx: number) {

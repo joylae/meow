@@ -100,7 +100,15 @@
             android:windowSoftInputMode="adjustResize|stateAlwaysHidden"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
             android:theme="@style/Theme.MeowMain"
-            android:launchMode="singleTask" />
+            android:launchMode="singleTask">
+            <!-- 手机扫码 H5 的「在 Meow 打开」：meow://ktv/open#/music?tab=ktv&remote=1... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="meow" android:host="ktv" />
+            </intent-filter>
+        </activity>
 
         <!-- 配置页：独立 Activity，保证任何情况下都能退出（不会困在白屏） -->
         <activity

@@ -18,7 +18,12 @@ import {
   fetchLxFromUrl,
   fetchLxSources,
   fetchMusicDiagnostics,
+  fetchMusicResolvers,
+  fetchMuseStatus,
+  saveLyrics,
+  setMuseEnabled,
   testLxSource,
+  updateMusicResolvers,
   updateLxSource,
   fetchMusicSources,
   fetchPlaylists,
@@ -32,12 +37,14 @@ import {
   type LxSource,
   type MusicDownload,
   type MusicPlaylist,
+  type MusicResolverStatus,
   type MusicRuntimeInfo,
   type MusicSource,
   type MusicTrack,
 } from '@/api/music'
 import {
   musicPlayer,
+  moveQueueItem,
   nextTrack,
   playQueueItem,
   playTrack,
@@ -53,6 +60,7 @@ import {
 } from '@/stores/musicPlayer'
 import { findActiveLineIndex, formatTime, parseLyrics } from '@/utils/lyrics'
 import KtvStage from '@/components/music/KtvStage.vue'
+import PillSelect from '@/components/common/PillSelect.vue'
 
 type Tab = 'library' | 'online' | 'playlists' | 'ktv' | 'settings'
 const TABS: { id: Tab; label: string }[] = [
@@ -80,6 +88,11 @@ function setTab(t: Tab) {
   if (t !== 'library') q.tab = t
   if (route.query.now === '1') q.now = '1'
   void router.replace({ path: '/music', query: q })
+}
+
+function exitMusic() {
+  if (window.history.length > 1) router.back()
+  else void router.push({ name: 'home' })
 }
 
 watch(
@@ -111,6 +124,25 @@ const pageSize = 80
 const libQuery = ref('')
 const sourceFilter = ref('')
 const kindFilter = ref<'all' | 'audio' | 'mv'>('all')
+const sourceFilterOptions = computed(() => [
+  { value: '', label: '全部来源' },
+  ...sources.value.map((s) => ({ value: s.id, label: s.name || s.id })),
+])
+const kindFilterOptions = [
+  { value: 'all', label: '音频 + MV' },
+  { value: 'audio', label: '仅音频' },
+  { value: 'mv', label: '仅 MV' },
+]
+function onSourceFilterChange(v: string | number) {
+  sourceFilter.value = String(v)
+  page.value = 1
+  void loadLibrary()
+}
+function onKindFilterChange(v: string | number) {
+  kindFilter.value = v as 'all' | 'audio' | 'mv'
+  page.value = 1
+  void loadLibrary()
+}
 const loadingTracks = ref(false)
 const scanning = ref(false)
 const libError = ref('')
@@ -258,6 +290,14 @@ const favoriteTracks = computed(() => {
 })
 
 const activePlaylist = computed(() => playlists.value.find((p) => p.id === activePlaylistId.value) || null)
+type CollectionView = 'playlist' | 'favorites' | 'history'
+const collectionView = ref<CollectionView>('playlist')
+
+function selectCollection(v: CollectionView) {
+  collectionView.value = v
+  if (v === 'history') void loadHistory()
+  if (v === 'playlist' && activePlaylistId.value) void loadActivePlaylist()
+}
 
 async function resolveTracks(ids: string[]): Promise<MusicTrack[]> {
   const out: MusicTrack[] = []
@@ -307,6 +347,7 @@ async function loadActivePlaylist() {
 }
 
 async function selectPlaylist(id: string) {
+  collectionView.value = 'playlist'
   activePlaylistId.value = id
   await loadActivePlaylist()
 }
@@ -320,7 +361,10 @@ async function onCreatePlaylist() {
     playlists.value = r.playlists || []
     newPlaylistName.value = ''
     const created = playlists.value[playlists.value.length - 1]
-    if (created) activePlaylistId.value = created.id
+    if (created) {
+      activePlaylistId.value = created.id
+      collectionView.value = 'playlist'
+    }
     toast('已创建歌单')
   } catch (e) {
     toast(e instanceof Error ? e.message : '创建失败')
@@ -334,6 +378,7 @@ async function onDeletePlaylist(id: string) {
     playlists.value = r.playlists || []
     if (activePlaylistId.value === id) activePlaylistId.value = playlists.value[0]?.id || ''
     await loadActivePlaylist()
+    if (!activePlaylistId.value) collectionView.value = 'favorites'
   } catch (e) {
     toast(e instanceof Error ? e.message : '删除失败')
   }
@@ -481,6 +526,10 @@ async function doOnlineSearch() {
       parts.push(`酷狗 ${c.kg}`)
       stats.push({ kind: 'kg', label: '酷狗', count: c.kg })
     }
+    if (c.kw) {
+      parts.push(`酷我 ${c.kw}`)
+      stats.push({ kind: 'kw', label: '酷我', count: c.kw })
+    }
     if (c.itunes) {
       parts.push(`公开试听 ${c.itunes}`)
       stats.push({ kind: 'itunes', label: '公开试听', count: c.itunes })
@@ -511,15 +560,26 @@ function lxCan(platform: string): boolean {
   return false
 }
 
+function onlineResolvable(track: MusicTrack): boolean {
+  if (track.previewUrl) return true
+  const platform = track.platform || ''
+  if (resolverStatus.value.builtinEnabled !== false && builtinPlatforms().includes(platform)) return true
+  if (resolverStatus.value.lxEnabled !== false && lxCan(platform)) return true
+  return false
+}
+
 function playOnline(track: MusicTrack) {
-  if (track.lxCapable && !track.previewUrl && !lxCan(track.platform || 'wy')) {
-    if (!lxSources.value.some((s) => s.enabled)) {
-      toast('播放在线曲目需要先导入并启用洛雪源（来源与设置 → 洛雪源）')
+  if (track.lxCapable && !track.previewUrl && !onlineResolvable(track)) {
+    if (resolverStatus.value.builtinEnabled === false && resolverStatus.value.lxEnabled !== false && !lxSources.value.some((s) => s.enabled)) {
+      toast('内置源已关闭，且还没有导入可用的洛雪源（来源与设置）')
+    } else if (resolverStatus.value.builtinEnabled === false && resolverStatus.value.lxEnabled === false) {
+      toast('内置源和洛雪源都已关闭，请先在 来源与设置 启用至少一个')
     } else {
-      const label = track.platform === 'tx' ? 'QQ 音乐' : track.platform === 'kg' ? '酷狗' : '该平台'
-      toast(`当前洛雪源不支持 ${label}，请导入支持该平台的源或切换其他结果`)
+      toast('当前没有可用的播放解析源，请检查 来源与设置 中的内置源/洛雪源开关')
     }
+    return
   }
+  nowOpen.value = true
   void playTrack({ ...track, online: true })
 }
 
@@ -702,8 +762,120 @@ async function onDeleteLx(id: string, name: string) {
 // ------------------------------------------------------------ 正在播放
 
 const nowOpen = ref(route.query.now === '1')
+const nowLyricOffsetMs = ref(0)
 const nowLyric = computed(() => parseLyrics(musicPlayer.current?.lyricText || ''))
-const nowActiveLine = computed(() => findActiveLineIndex(nowLyric.value.lines, musicPlayer.positionMs))
+const nowActiveLine = computed(() => findActiveLineIndex(nowLyric.value.lines, musicPlayer.positionMs + nowLyricOffsetMs.value))
+const lyricEditing = ref(false)
+const lyricDraft = ref('')
+const lyricSaving = ref(false)
+function openLyricEditor() {
+  lyricDraft.value = musicPlayer.current?.lyricText || ''
+  lyricEditing.value = true
+}
+async function onSaveLyric() {
+  const cur = musicPlayer.current
+  if (!cur || lyricSaving.value) return
+  lyricSaving.value = true
+  try {
+    const r = await saveLyrics(cur.id, lyricDraft.value)
+    if (!r.ok) throw new Error('保存歌词失败')
+    ;(cur as { lyricText?: string; hasLyrics?: boolean }).lyricText = lyricDraft.value
+    ;(cur as { hasLyrics?: boolean }).hasLyrics = !!lyricDraft.value.trim()
+    lyricEditing.value = false
+    toast('歌词已保存')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存歌词失败')
+  } finally {
+    lyricSaving.value = false
+  }
+}
+function shiftNowLyricOffset(delta: number) {
+  nowLyricOffsetMs.value = Math.max(-5000, Math.min(5000, nowLyricOffsetMs.value + delta))
+}
+
+const queueDragFrom = ref(-1)
+function onQueueDrop(to: number) {
+  if (queueDragFrom.value >= 0) moveQueueItem(queueDragFrom.value, to)
+  queueDragFrom.value = -1
+}
+function moveQueueBy(idx: number, delta: number) {
+  moveQueueItem(idx, idx + delta)
+}
+
+const settingsPane = ref<'all' | 'sources' | 'lx' | 'offline' | 'diag'>('all')
+const resolverStatus = ref<MusicResolverStatus>({
+  ok: true,
+  builtinEnabled: true,
+  lxEnabled: true,
+  order: ['builtin', 'lx'],
+  builtinPlatforms: ['wy', 'kg', 'kw', 'tx'],
+})
+const resolverBusy = ref(false)
+const resolverOrder = computed(() => {
+  const raw = resolverStatus.value.order || ['builtin', 'lx']
+  const out: string[] = []
+  for (const k of raw) if ((k === 'builtin' || k === 'lx') && !out.includes(k)) out.push(k)
+  for (const k of ['builtin', 'lx']) if (!out.includes(k)) out.push(k)
+  return out
+})
+function resolverEnabled(key: string): boolean {
+  return key === 'builtin' ? resolverStatus.value.builtinEnabled !== false : resolverStatus.value.lxEnabled !== false
+}
+function resolverLabel(key: string): string {
+  return key === 'builtin' ? '内置源' : '洛雪源'
+}
+async function loadResolvers() {
+  try { resolverStatus.value = await fetchMusicResolvers() } catch { /* 保留默认：内置源开启 */ }
+}
+async function patchResolvers(patch: { builtinEnabled?: boolean; lxEnabled?: boolean; order?: string[] }) {
+  if (resolverBusy.value) return
+  resolverBusy.value = true
+  try {
+    const r = await updateMusicResolvers(patch)
+    if (r.ok === false) throw new Error(r.msg || '保存失败')
+    resolverStatus.value = r
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存解析源设置失败')
+  } finally {
+    resolverBusy.value = false
+  }
+}
+function toggleResolver(key: string) {
+  if (key === 'builtin') void patchResolvers({ builtinEnabled: !resolverEnabled('builtin') })
+  else void patchResolvers({ lxEnabled: !resolverEnabled('lx') })
+  toast(`${resolverLabel(key)}已${resolverEnabled(key) ? '关闭' : '启用'}`)
+}
+function moveResolver(key: string, delta: number) {
+  const arr = [...resolverOrder.value]
+  const i = arr.indexOf(key)
+  const j = i + delta
+  if (i < 0 || j < 0 || j >= arr.length) return
+  const [item] = arr.splice(i, 1)
+  arr.splice(j, 0, item)
+  void patchResolvers({ order: arr })
+}
+function builtinPlatforms(): string[] {
+  return resolverStatus.value.builtinPlatforms || ['wy', 'kg', 'kw', 'tx']
+}
+const museStatus = ref<{ enabled?: boolean; loaded?: boolean; count?: number; error?: string } | null>(null)
+const museBusy = ref(false)
+async function loadMuse() {
+  try { museStatus.value = await fetchMuseStatus() } catch { /* ignore */ }
+}
+async function toggleMuse() {
+  if (museBusy.value) return
+  museBusy.value = true
+  try {
+    const next = !museStatus.value?.enabled
+    const r = await setMuseEnabled(next)
+    museStatus.value = r
+    toast(next ? '已启用点歌机曲库（麦动 Muse）' : '已关闭点歌机曲库（麦动 Muse）')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '切换失败')
+  } finally {
+    museBusy.value = false
+  }
+}
 const nowLyricWindow = computed(() => {
   const lines = nowLyric.value.lines
   if (!lines.length) return []
@@ -795,6 +967,7 @@ async function downloadCurrent() {
 function playFromLibrary(track: MusicTrack, list: MusicTrack[] = tracks.value) {
   const idx = list.findIndex((t) => t.id === track.id)
   const queue: PlayableTrack[] = list.map((t) => ({ ...t }))
+  nowOpen.value = true
   void playTrack({ ...track }, queue, idx >= 0 ? idx : 0)
 }
 
@@ -840,6 +1013,8 @@ onMounted(async () => {
     loadPlaylists(),
     loadHistory(),
     loadDownloads(),
+    loadMuse(),
+    loadResolvers(),
     loadLx(),
     loadDiagnostics(),
   ])
@@ -880,11 +1055,12 @@ onBeforeUnmount(() => {
           {{ t.label }}
         </button>
       </div>
+      <button type="button" class="music-exit" @click="exitMusic()">退出音乐</button>
     </div>
 
     <!-- 曲库 -->
     <section v-if="tab === 'library'" class="music-section">
-      <div class="music-toolbar">
+      <div class="music-toolbar music-toolbar-card">
         <input
           v-model="libQuery"
           class="music-input grow"
@@ -892,15 +1068,18 @@ onBeforeUnmount(() => {
           @input="onQueryInput"
           @keydown.enter="loadLibrary()"
         />
-        <select v-model="sourceFilter" class="music-select" @change="page = 1; loadLibrary()">
-          <option value="">全部来源</option>
-          <option v-for="s in sources" :key="s.id" :value="s.id">{{ s.name }}</option>
-        </select>
-        <select v-model="kindFilter" class="music-select" @change="page = 1; loadLibrary()">
-          <option value="all">音频 + MV</option>
-          <option value="audio">仅音频</option>
-          <option value="mv">仅 MV</option>
-        </select>
+        <PillSelect
+          :model-value="sourceFilter"
+          :options="sourceFilterOptions"
+          aria-label="按来源筛选"
+          @update:model-value="onSourceFilterChange"
+        />
+        <PillSelect
+          :model-value="kindFilter"
+          :options="kindFilterOptions"
+          aria-label="按类型筛选"
+          @update:model-value="onKindFilterChange"
+        />
         <button type="button" class="music-btn accent" :disabled="scanning" @click="onScan()">
           {{ scanning ? '扫描中…' : '重新扫描' }}
         </button>
@@ -931,6 +1110,10 @@ onBeforeUnmount(() => {
         <div v-else class="music-list card-panel">
           <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id }">
             <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t)">▶</button>
+            <div class="music-row-cover" :class="{ ph: !t.coverUrl }" aria-hidden="true">
+              <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
+              <span v-else>{{ (t.title || '♪').trim().slice(0, 1) || '♪' }}</span>
+            </div>
             <div class="music-row-main">
               <div class="music-row-title">
                 {{ t.title }}
@@ -962,11 +1145,11 @@ onBeforeUnmount(() => {
 
     <!-- 在线 -->
     <section v-else-if="tab === 'online'" class="music-section">
-      <div class="music-toolbar">
+      <div class="music-toolbar music-toolbar-card">
         <input
           v-model="onlineKeyword"
           class="music-input grow"
-          placeholder="搜索歌名 / 歌手：网易云 · QQ 音乐 · 酷狗 · 公开试听"
+          placeholder="搜索歌名 / 歌手：网易云 · QQ 音乐 · 酷狗 · 酷我 · 公开试听"
           @keydown.enter="doOnlineSearch()"
         />
         <button type="button" class="music-btn accent" :disabled="onlineLoading" @click="doOnlineSearch()">
@@ -981,10 +1164,35 @@ onBeforeUnmount(() => {
         </template>
         <span v-else-if="onlineInfo" class="music-note">{{ onlineInfo }}</span>
         <span v-if="onlineErrors.length" class="music-err">部分源失败：{{ onlineErrors.join('；') }}</span>
-        <span v-if="!lxSources.length" class="music-note">
-          还没导入洛雪源：
-          <button type="button" class="music-link" @click="setTab('settings')">去导入</button>
+        <span v-if="resolverStatus.builtinEnabled === false && !lxSources.length && (onlineSearched || onlineItems.length)" class="music-note">
+          内置源已关闭且未导入洛雪源：
+          <button type="button" class="music-link" @click="setTab('settings')">去设置</button>
         </span>
+      </div>
+      <div v-if="!onlineSearched && !onlineItems.length && !onlineLoading" class="music-online-hero card-panel">
+        <div class="music-online-hero-ico" aria-hidden="true">◎</div>
+        <div class="music-online-hero-title">搜遍全网音乐</div>
+        <p class="music-online-hero-hint">
+          输入歌名或歌手，一次搜索网易云、QQ 音乐、酷狗、酷我与公开试听；内置源开箱即可解析播放，导入洛雪源可作为补充或回退。
+        </p>
+        <div class="music-online-providers">
+          <span>网易云</span><span>QQ 音乐</span><span>酷狗</span><span>酷我</span><span>公开试听</span><span>洛雪源</span>
+        </div>
+        <div class="music-online-quick">
+          <button
+            v-for="kw in ['周杰伦', '晴天', '林俊杰', '陈奕迅']"
+            :key="kw"
+            type="button"
+            class="music-quick-chip"
+            @click="onlineKeyword = kw; doOnlineSearch()"
+          >
+            {{ kw }}
+          </button>
+        </div>
+        <div class="music-online-hero-actions">
+          <button type="button" class="music-btn accent" @click="onlineKeyword = '周杰伦'; doOnlineSearch()">立即搜索体验</button>
+          <button v-if="!lxSources.length" type="button" class="music-btn" @click="setTab('settings')">导入洛雪源</button>
+        </div>
       </div>
       <div v-if="onlineLoading" class="music-loading">正在搜索在线源…</div>
       <div v-else-if="onlineSearched && !onlineItems.length" class="music-empty card-panel">
@@ -1004,94 +1212,178 @@ onBeforeUnmount(() => {
             <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}<span v-if="t.album"> · {{ t.album }}</span></div>
           </div>
           <span v-if="t.durationMs" class="music-row-dur">{{ formatTime(t.durationMs) }}</span>
-          <button type="button" class="music-btn small" @click="playlistTarget = t">＋歌单</button>
+          <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click="playlistTarget = t">＋</button>
         </div>
       </div>
     </section>
 
     <!-- 歌单 / 收藏 / 历史 -->
     <section v-else-if="tab === 'playlists'" class="music-section">
-      <div class="music-playlist-grid">
-        <aside class="card-panel music-playlist-side">
-          <div class="music-side-title">歌单</div>
-          <button
-            v-for="p in playlists"
-            :key="p.id"
-            type="button"
-            class="music-pl-item"
-            :class="{ on: activePlaylistId === p.id }"
-            @click="selectPlaylist(p.id)"
-          >
-            <span class="grow">{{ p.name }}</span>
-            <span class="music-count">{{ p.trackIds?.length || 0 }}</span>
-          </button>
-          <div v-if="!playlists.length" class="music-side-empty">还没有歌单</div>
-          <div class="music-pl-create">
-            <input v-model="newPlaylistName" class="music-input" placeholder="新歌单名称" @keydown.enter="onCreatePlaylist()" />
-            <button type="button" class="music-btn small accent" @click="onCreatePlaylist()">新建</button>
+      <div class="music-lib">
+        <aside class="music-lib-rail">
+          <div class="music-rail-head">
+            <div class="music-rail-title">音乐库</div>
+            <div class="music-rail-sub">收藏、歌单与最近播放</div>
           </div>
-
-          <div class="music-side-title" style="margin-top: 1rem">收藏</div>
-          <button type="button" class="music-pl-item" @click="playFavorites()">
-            <span class="grow">我的收藏</span>
-            <span class="music-count">{{ favorites.length }}</span>
-          </button>
-          <div class="music-side-title" style="margin-top: 1rem">最近播放</div>
-          <div class="music-side-empty">{{ history.length ? `最近 ${history.length} 首` : '暂无记录' }}</div>
+          <div class="music-rail-group">
+            <div class="music-rail-label">我的音乐</div>
+            <button
+              type="button"
+              class="music-rail-nav"
+              :class="{ on: collectionView === 'favorites' }"
+              @click="selectCollection('favorites')"
+            >
+              <span class="music-rail-ico">♥</span>
+              <span class="grow">我的收藏</span>
+              <span class="music-count">{{ favorites.length }}</span>
+            </button>
+            <button
+              type="button"
+              class="music-rail-nav"
+              :class="{ on: collectionView === 'history' }"
+              @click="selectCollection('history')"
+            >
+              <span class="music-rail-ico">◷</span>
+              <span class="grow">最近播放</span>
+              <span class="music-count">{{ history.length }}</span>
+            </button>
+          </div>
+          <div class="music-rail-group music-rail-playlists">
+            <div class="music-rail-headline">
+              <span class="music-rail-label">我的歌单</span>
+              <span class="music-count">{{ playlists.length }}</span>
+            </div>
+            <div class="music-rail-list">
+              <button
+                v-for="p in playlists"
+                :key="p.id"
+                type="button"
+                class="music-rail-nav"
+                :class="{ on: collectionView === 'playlist' && activePlaylistId === p.id }"
+                @click="selectPlaylist(p.id)"
+              >
+                <span class="music-rail-ico">♪</span>
+                <span class="grow music-rail-name">{{ p.name }}</span>
+                <span class="music-count">{{ p.trackIds?.length || 0 }}</span>
+              </button>
+              <div v-if="!playlists.length" class="music-rail-empty">还没有歌单，在下面创建</div>
+            </div>
+            <div class="music-rail-create">
+              <input
+                v-model="newPlaylistName"
+                class="music-input"
+                placeholder="新建歌单名称"
+                @keydown.enter="onCreatePlaylist()"
+              />
+              <button type="button" class="music-btn accent" :disabled="!newPlaylistName.trim()" @click="onCreatePlaylist()">
+                ＋ 新建
+              </button>
+            </div>
+          </div>
         </aside>
 
-        <div class="card-panel">
-          <template v-if="activePlaylist">
-            <div class="music-section-head">
-              <div class="music-section-title">{{ activePlaylist.name }}</div>
-              <div class="music-section-actions">
-                <button type="button" class="music-btn small" :disabled="!playlistTracks.length" @click="playPlaylist()">播放歌单</button>
-                <button type="button" class="music-btn small danger" @click="onDeletePlaylist(activePlaylist.id)">删除歌单</button>
+        <div class="music-lib-main">
+          <template v-if="collectionView === 'playlist'">
+            <template v-if="activePlaylist">
+              <div class="music-lib-hero">
+                <div class="music-hero-ico">♪</div>
+                <div class="music-hero-text">
+                  <div class="music-hero-kicker">歌单</div>
+                  <h2 class="music-hero-title">{{ activePlaylist.name }}</h2>
+                  <div class="music-hero-sub">{{ playlistTracks.length }} 首歌曲 · 按歌单顺序播放</div>
+                </div>
+                <div class="music-hero-actions">
+                  <button type="button" class="music-btn accent" :disabled="!playlistTracks.length" @click="playPlaylist()">
+                    ▶ 播放歌单
+                  </button>
+                  <button type="button" class="music-btn small danger" @click="onDeletePlaylist(activePlaylist.id)">删除</button>
+                </div>
               </div>
-            </div>
-            <div v-if="!playlistTracks.length" class="music-empty-inline">歌单还没有歌曲，在曲库/在线列表点「＋」加入。</div>
-            <div v-for="t in playlistTracks" :key="t.id" class="music-row">
-              <button type="button" class="music-row-play" @click="playFromLibrary(t, playlistTracks)">▶</button>
-              <div class="music-row-main">
-                <div class="music-row-title">{{ t.title }}</div>
-                <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}</div>
+              <div v-if="!playlistTracks.length" class="music-lib-empty">
+                <div class="music-lib-empty-ico">＋</div>
+                <div class="music-lib-empty-title">歌单里还没有歌曲</div>
+                <p class="music-lib-empty-hint">去曲库或在线列表，点歌曲右侧的「＋」就能加进来。</p>
+                <button type="button" class="music-btn accent" @click="setTab('library')">去曲库挑歌</button>
               </div>
-              <button type="button" class="music-btn small" @click="removeTrackFromActive(t)">移除</button>
+              <div v-else class="music-lib-tracks">
+                <div v-for="t in playlistTracks" :key="t.id" class="music-row">
+                  <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, playlistTracks)">▶</button>
+                  <div class="music-row-main">
+                    <div class="music-row-title">{{ t.title }}</div>
+                    <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
+                  </div>
+                  <button type="button" class="music-icon-btn" title="从歌单移除" @click="removeTrackFromActive(t)">－</button>
+                </div>
+              </div>
+            </template>
+            <div v-else class="music-lib-empty music-lib-empty-tall">
+              <div class="music-lib-empty-ico">♪</div>
+              <div class="music-lib-empty-title">创建第一个歌单</div>
+              <p class="music-lib-empty-hint">在左侧输入名称新建歌单；之后从曲库或在线歌曲点「＋」即可加入。</p>
+              <button type="button" class="music-btn accent" @click="setTab('library')">去曲库听歌</button>
             </div>
           </template>
-          <div v-else class="music-empty-inline">选择或创建一个歌单</div>
-        </div>
-      </div>
 
-      <div class="music-two-col">
-        <div class="card-panel">
-          <div class="music-section-head">
-            <div class="music-section-title">我的收藏</div>
-            <button type="button" class="music-btn small" :disabled="!favoriteTracks.length" @click="playFavorites()">播放</button>
-          </div>
-          <div v-if="!favorites.length" class="music-empty-inline">还没收藏歌曲，在曲库或在线列表点星标。</div>
-          <div v-for="t in favoriteTracks" :key="t.id" class="music-row">
-            <button type="button" class="music-row-play" @click="playFromLibrary(t, favoriteTracks)">▶</button>
-            <div class="music-row-main">
-              <div class="music-row-title">{{ t.title }}</div>
-              <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}</div>
+          <template v-else-if="collectionView === 'favorites'">
+            <div class="music-lib-hero">
+              <div class="music-hero-ico">♥</div>
+              <div class="music-hero-text">
+                <div class="music-hero-kicker">我的音乐</div>
+                <h2 class="music-hero-title">我的收藏</h2>
+                <div class="music-hero-sub">{{ favorites.length }} 首收藏</div>
+              </div>
+              <div class="music-hero-actions">
+                <button type="button" class="music-btn accent" :disabled="!favoriteTracks.length" @click="playFavorites()">
+                  ▶ 播放全部
+                </button>
+              </div>
             </div>
-            <button type="button" class="music-icon-btn on" title="取消收藏" @click="toggleFav(t)">★</button>
-          </div>
-        </div>
-        <div class="card-panel">
-          <div class="music-section-head">
-            <div class="music-section-title">最近播放</div>
-            <button type="button" class="music-btn small" @click="loadHistory()">刷新</button>
-          </div>
-          <div v-if="!historyTracks.length" class="music-empty-inline">暂无播放记录</div>
-          <div v-for="t in historyTracks" :key="t.id" class="music-row">
-            <button type="button" class="music-row-play" @click="playFromLibrary(t, historyTracks)">▶</button>
-            <div class="music-row-main">
-              <div class="music-row-title">{{ t.title }}</div>
-              <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}</div>
+            <div v-if="!favorites.length" class="music-lib-empty">
+              <div class="music-lib-empty-ico">♥</div>
+              <div class="music-lib-empty-title">还没有收藏歌曲</div>
+              <p class="music-lib-empty-hint">在曲库或在线列表点星标，喜欢的歌会出现在这里。</p>
+              <button type="button" class="music-btn accent" @click="setTab('library')">去曲库看看</button>
             </div>
-          </div>
+            <div v-else class="music-lib-tracks">
+              <div v-for="t in favoriteTracks" :key="t.id" class="music-row">
+                <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, favoriteTracks)">▶</button>
+                <div class="music-row-main">
+                  <div class="music-row-title">{{ t.title }}</div>
+                  <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
+                </div>
+                <button type="button" class="music-icon-btn on" title="取消收藏" @click="toggleFav(t)">★</button>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="music-lib-hero">
+              <div class="music-hero-ico">◷</div>
+              <div class="music-hero-text">
+                <div class="music-hero-kicker">我的音乐</div>
+                <h2 class="music-hero-title">最近播放</h2>
+                <div class="music-hero-sub">{{ historyTracks.length }} 首最近播放</div>
+              </div>
+              <div class="music-hero-actions">
+                <button type="button" class="music-btn small" @click="loadHistory()">刷新</button>
+              </div>
+            </div>
+            <div v-if="!historyTracks.length" class="music-lib-empty">
+              <div class="music-lib-empty-ico">◷</div>
+              <div class="music-lib-empty-title">还没有播放记录</div>
+              <p class="music-lib-empty-hint">在曲库、在线或歌单里播放任意歌曲，这里会自动记录最近听过的歌。</p>
+              <button type="button" class="music-btn accent" @click="setTab('library')">去曲库听歌</button>
+            </div>
+            <div v-else class="music-lib-tracks">
+              <div v-for="t in historyTracks" :key="t.id" class="music-row">
+                <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, historyTracks)">▶</button>
+                <div class="music-row-main">
+                  <div class="music-row-title">{{ t.title }}</div>
+                  <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
     </section>
@@ -1103,8 +1395,15 @@ onBeforeUnmount(() => {
 
     <!-- 来源与设置 -->
     <section v-else class="music-section">
-      <div class="music-two-col">
-        <div class="card-panel">
+      <div class="music-settings-tabs" role="tablist" aria-label="音乐设置分组">
+        <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'all' }" @click="settingsPane = 'all'">全部</button>
+        <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'sources' }" @click="settingsPane = 'sources'">音乐目录</button>
+        <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'lx' }" @click="settingsPane = 'lx'">洛雪与点歌机</button>
+        <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'offline' }" @click="settingsPane = 'offline'">下载与离线</button>
+        <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'diag' }" @click="settingsPane = 'diag'">诊断</button>
+      </div>
+      <div v-show="settingsPane === 'all' || settingsPane === 'sources' || settingsPane === 'lx'" class="music-two-col" :class="{ single: settingsPane !== 'all' }">
+        <div v-show="settingsPane === 'all' || settingsPane === 'sources'" class="card-panel">
           <div class="music-section-head">
             <div>
               <div class="music-section-title">音乐目录</div>
@@ -1140,7 +1439,7 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <div class="card-panel">
+        <div v-show="settingsPane === 'all' || settingsPane === 'lx'" class="card-panel">
           <div class="music-section-head">
             <div>
               <div class="music-section-title">洛雪（LX）音乐源</div>
@@ -1149,6 +1448,19 @@ onBeforeUnmount(() => {
               </p>
             </div>
             <span class="music-count-pill">{{ lxSources.filter((s) => s.enabled).length }} / {{ lxSources.length }} 启用</span>
+          </div>
+          <div class="music-muse-row">
+            <div class="grow">
+              <div class="music-source-name">点歌机曲库（麦动 Muse，可选源）<span class="music-badge">{{ museStatus?.enabled ? '已启用' : '未启用' }}</span></div>
+              <p class="music-note music-card-hint">
+                启用后 KTV 视频搜索会合并 Muse 点歌机曲库，并在解析时自动跳过不可用的占位线路。
+                <template v-if="museStatus?.error"> · {{ museStatus.error }}</template>
+                <template v-else-if="museStatus?.enabled"> · 已加载 {{ museStatus?.count ?? 0 }} 首</template>
+              </p>
+            </div>
+            <button type="button" class="music-btn small" :class="{ accent: !museStatus?.enabled }" :disabled="museBusy" @click="toggleMuse()">
+              {{ museBusy ? '切换中…' : museStatus?.enabled ? '关闭' : '启用' }}
+            </button>
           </div>
           <div class="music-lx-import">
             <div class="music-mode-tabs" role="tablist" aria-label="洛雪源导入方式">
@@ -1212,12 +1524,46 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <div v-else class="music-empty-inline">尚未导入洛雪源</div>
+          <div v-else class="music-empty-inline">尚未导入洛雪源（可选；内置源已可直接解析主流平台）</div>
+        </div>
+
+        <div v-show="settingsPane === 'all' || settingsPane === 'lx'" class="card-panel music-resolver-card">
+          <div class="music-section-head">
+            <div>
+              <div class="music-section-title">播放解析源</div>
+              <p class="music-note music-card-hint">
+                在线曲目解析时，内置源与下方洛雪源会并发尝试，谁先返回可用地址用谁；可分别启停并调整优先级。
+              </p>
+            </div>
+            <span class="music-count-pill">{{ resolverOrder.filter((k) => resolverEnabled(k)).length }}/2 启用</span>
+          </div>
+          <div class="music-source-list">
+            <div v-for="(key, idx) in resolverOrder" :key="key" class="music-source-item music-resolver-item">
+              <div class="grow">
+                <div class="music-source-name">
+                  {{ idx + 1 }}. {{ key === 'builtin' ? '内置源' : '洛雪源' }}
+                  <span class="music-badge" :class="resolverEnabled(key) ? 'ok' : 'off'">{{ resolverEnabled(key) ? '已启用' : '已关闭' }}</span>
+                </div>
+                <div class="music-source-path">
+                  <template v-if="key === 'builtin'">网易云 / QQ 音乐 / 酷狗 / 酷我（内置直链协议，开箱即用，无需导入）</template>
+                  <template v-else>用户导入的 LX 脚本（当前 {{ lxSources.filter((s) => s.enabled).length }} 个启用；{{ lxSources.length ? '仍可继续导入/管理' : '暂未导入，可选' }}）</template>
+                </div>
+              </div>
+              <div class="music-lx-actions">
+                <button type="button" class="music-btn small" :disabled="idx === 0 || resolverBusy" @click="moveResolver(key, -1)">上移</button>
+                <button type="button" class="music-btn small" :disabled="idx === resolverOrder.length - 1 || resolverBusy" @click="moveResolver(key, 1)">下移</button>
+                <button type="button" class="music-btn small" :class="{ accent: !resolverEnabled(key) }" :disabled="resolverBusy" @click="toggleResolver(key)">{{ resolverEnabled(key) ? '关闭' : '启用' }}</button>
+              </div>
+            </div>
+          </div>
+          <p class="music-note music-card-hint">
+            内置源当前覆盖：{{ builtinPlatforms().map((p) => ({ wy: '网易云', tx: 'QQ 音乐', kg: '酷狗', kw: '酷我' } as Record<string, string>)[p] || p).join(' / ') }}；咪咕等其它平台走洛雪源。两者全部关闭时在线曲目将无法播放。
+          </p>
         </div>
       </div>
 
-      <div class="music-two-col">
-        <div class="card-panel">
+      <div v-show="settingsPane === 'all' || settingsPane === 'offline' || settingsPane === 'diag'" class="music-two-col" :class="{ single: settingsPane !== 'all' }">
+        <div v-show="settingsPane === 'all' || settingsPane === 'offline'" class="card-panel">
           <div class="music-section-head">
             <div class="music-section-title">离线下载</div>
             <button type="button" class="music-btn small" @click="loadDownloads()">刷新</button>
@@ -1237,7 +1583,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="card-panel">
+        <div v-show="settingsPane === 'all' || settingsPane === 'diag'" class="card-panel">
           <div class="music-section-head">
             <div class="music-section-title">音乐诊断</div>
             <div class="music-section-actions">
@@ -1309,6 +1655,7 @@ onBeforeUnmount(() => {
     <Teleport to="body">
       <div v-if="nowOpen && musicPlayer.current" class="now-mask" role="dialog" aria-modal="true" aria-label="正在播放" data-tv-scope data-tv-keep-open @click.self="closeNow">
         <div class="now-panel">
+          <div v-if="musicPlayer.current.coverUrl" class="now-backdrop" :style="{ backgroundImage: `url(${musicPlayer.current.coverUrl})` }" aria-hidden="true"></div>
           <div class="now-head">
             <div class="now-head-title">正在播放</div>
             <button type="button" class="music-btn" data-tv-first @click="closeNow">收起</button>
@@ -1324,13 +1671,31 @@ onBeforeUnmount(() => {
               <div class="now-source">{{ viaText }}{{ musicPlayer.current.ext ? ` · ${musicPlayer.current.ext.toUpperCase()}` : '' }}</div>
             </div>
             <div class="now-lyrics">
-              <div class="now-lyrics-title">歌词</div>
-              <div v-if="!nowLyric.lines.length" class="music-empty-inline">
-                {{ musicPlayer.current.online ? '在线曲目暂无歌词（可导入含 lyric 动作的洛雪源）' : '暂无歌词，可把同名 .lrc 放在歌曲旁后重新扫描' }}
+              <div class="now-lyrics-head">
+                <div class="now-lyrics-title">歌词</div>
+                <div class="now-lyrics-tools">
+                  <button type="button" class="music-btn small" title="歌词提前 0.5 秒" @click="shiftNowLyricOffset(-500)">词 -0.5</button>
+                  <span class="now-lyric-offset">{{ nowLyricOffsetMs > 0 ? '+' : '' }}{{ (nowLyricOffsetMs / 1000).toFixed(1) }}s</span>
+                  <button type="button" class="music-btn small" title="歌词延后 0.5 秒" @click="shiftNowLyricOffset(500)">词 +0.5</button>
+                  <button type="button" class="music-btn small" @click="openLyricEditor()">编辑</button>
+                </div>
               </div>
-              <div v-for="ln in nowLyricWindow" :key="ln.timeMs + ln.text" class="now-lyric-line" :class="{ active: ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs }">
-                {{ ln.text }}
+              <div v-if="lyricEditing" class="now-lyric-editor">
+                <textarea v-model="lyricDraft" class="music-textarea" rows="6" placeholder="粘贴 LRC 歌词，例如：[00:12.00]歌词内容" />
+                <div class="music-section-actions">
+                  <button type="button" class="music-btn small accent" :disabled="lyricSaving" @click="onSaveLyric()">{{ lyricSaving ? '保存中…' : '保存歌词' }}</button>
+                  <button type="button" class="music-btn small" @click="lyricEditing = false">取消</button>
+                </div>
               </div>
+              <template v-else>
+                <div v-if="musicPlayer.lyricLoading && !nowLyric.lines.length" class="music-empty-inline">正在获取歌词与封面…</div>
+                <div v-else-if="!nowLyric.lines.length" class="music-empty-inline">
+                  {{ musicPlayer.current.online ? '在线曲目暂无歌词（可点「编辑」粘贴歌词）' : '暂无歌词，可点「编辑」粘贴歌词或放同名 .lrc 后重新扫描' }}
+                </div>
+                <div v-for="ln in nowLyricWindow" :key="ln.timeMs + ln.text" class="now-lyric-line" :class="{ active: ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs }">
+                  {{ ln.text }}
+                </div>
+              </template>
             </div>
           </div>
           <div class="now-progress-row">
@@ -1373,12 +1738,14 @@ onBeforeUnmount(() => {
               <button type="button" class="music-btn small" :disabled="!musicPlayer.queue.length" @click="playQueueItem(0)">从头播放</button>
             </div>
             <div v-if="!musicPlayer.queue.length" class="music-empty-inline">队列为空</div>
-            <div v-for="(q, qi) in musicPlayer.queue" :key="q.id + '-' + qi" class="music-row" :class="{ playing: qi === musicPlayer.index }">
+            <div v-for="(q, qi) in musicPlayer.queue" :key="q.id + '-' + qi" class="music-row now-queue-row" :class="{ playing: qi === musicPlayer.index }" draggable="true" @dragstart="queueDragFrom = qi" @dragover.prevent @drop="onQueueDrop(qi)">
               <button type="button" class="music-row-play" @click="playQueueItem(qi)">▶</button>
               <div class="music-row-main">
                 <div class="music-row-title">{{ q.title }}</div>
                 <div class="music-row-sub">{{ (q.artists || []).join(' / ') }}</div>
               </div>
+              <button type="button" class="music-icon-btn" title="上移" :disabled="qi === 0" @click="moveQueueBy(qi, -1)">↑</button>
+              <button type="button" class="music-icon-btn" title="下移" :disabled="qi === musicPlayer.queue.length - 1" @click="moveQueueBy(qi, 1)">↓</button>
               <button type="button" class="music-icon-btn" title="移出队列" @click="removeQueueItem(qi)">✕</button>
             </div>
           </div>
@@ -1460,6 +1827,27 @@ onBeforeUnmount(() => {
   color: var(--color-on-accent);
   font-weight: 600;
 }
+.music-exit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2.25rem;
+  padding: 0 0.95rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  color: var(--color-ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.music-exit:hover {
+  color: var(--color-ink);
+  background: var(--color-card-hover);
+  border-color: var(--color-accent);
+}
 .music-section {
   display: flex;
   flex-direction: column;
@@ -1470,6 +1858,17 @@ onBeforeUnmount(() => {
   gap: 0.5rem;
   flex-wrap: wrap;
   align-items: center;
+}
+.music-toolbar-card {
+  padding: 0.5rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  background: var(--color-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.02);
+}
+.music-toolbar-card .music-input,
+.music-toolbar-card .music-select {
+  background: var(--color-surface);
 }
 .grow {
   flex: 1;
@@ -1535,15 +1934,7 @@ onBeforeUnmount(() => {
 .music-btn:active:not(:disabled) {
   transform: scale(0.98);
 }
-.music-btn:focus-visible,
-.music-tab:focus-visible,
-.music-mode-tab:focus-visible,
-.music-row-play:focus-visible,
-.music-icon-btn:focus-visible,
-.music-link:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
+/* 焦点框统一交给 tv-nav 的 .meow-tv-focus，避免 outline 与 box-shadow 环叠加 */
 .music-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -1805,16 +2196,428 @@ onBeforeUnmount(() => {
   gap: 0.75rem;
   align-items: start;
 }
+.music-two-col.single { grid-template-columns: minmax(0, 1fr); }
+.music-settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+.music-settings-tab {
+  height: 2rem;
+  padding: 0 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: transparent;
+  color: var(--color-ink-3);
+  font-size: var(--fs-mini);
+  cursor: pointer;
+}
+.music-settings-tab.on {
+  color: var(--color-bg);
+  background: var(--color-accent);
+  border-color: transparent;
+  font-weight: 700;
+}
+.music-muse-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.65rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.7rem;
+  border: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.03);
+}
+.music-muse-row .music-source-name { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.music-row-cover {
+  flex: 0 0 auto;
+  width: 2.1rem;
+  height: 2.1rem;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 0.75rem;
+  color: var(--color-ink-3);
+}
+.music-row-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .music-playlist-grid {
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr);
   gap: 0.75rem;
   align-items: start;
 }
+
+/* ---------------- 音乐库：歌单 / 收藏 / 最近播放统一主从布局 ---------------- */
+.music-lib {
+  display: grid;
+  grid-template-columns: 22% minmax(0, 1fr);
+  min-height: 30rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1.25rem;
+  overflow: hidden;
+  background: var(--color-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025), 0 24px 48px -38px rgba(0, 0, 0, 0.9);
+}
+.music-lib-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+  padding: 1rem 0.8rem;
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-line);
+}
+.music-rail-head {
+  padding: 0.1rem 0.3rem 0.25rem;
+}
+.music-rail-title {
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: var(--color-ink);
+}
+.music-rail-sub {
+  margin-top: 0.18rem;
+  font-size: var(--fs-mini);
+  color: var(--color-ink-3);
+}
+.music-rail-label {
+  padding: 0 0.35rem;
+  margin-bottom: 0.3rem;
+  font-size: var(--fs-mini);
+  letter-spacing: 0.08em;
+  color: var(--color-ink-3);
+}
+.music-rail-headline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 0.4rem;
+  margin-bottom: 0.3rem;
+}
+.music-rail-headline .music-rail-label {
+  margin-bottom: 0;
+}
+.music-rail-nav {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.55rem;
+  border: 1px solid transparent;
+  border-radius: 0.75rem;
+  background: transparent;
+  color: var(--color-ink-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.music-rail-nav:hover {
+  background: var(--color-card-hover);
+  color: var(--color-ink);
+}
+.music-rail-nav.on {
+  background: var(--color-card);
+  border-color: var(--color-line);
+  color: var(--color-ink);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.music-rail-ico {
+  width: 1.65rem;
+  height: 1.65rem;
+  border-radius: 0.5rem;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  background: var(--color-card-hover);
+  color: var(--color-accent);
+  font-size: var(--fs-mini);
+}
+.music-rail-nav.on .music-rail-ico {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+.music-rail-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.music-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-height: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+.music-rail-empty {
+  padding: 0.35rem 0.45rem;
+  font-size: var(--fs-mini);
+  line-height: 1.6;
+  color: var(--color-ink-3);
+}
+.music-rail-create {
+  display: flex;
+  gap: 0.35rem;
+  margin-top: 0.55rem;
+}
+.music-rail-create .music-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.65rem;
+  font-size: var(--fs-mini);
+}
+.music-rail-create .music-btn {
+  min-height: 2.25rem;
+  padding: 0.35rem 0.65rem;
+  border-radius: 0.65rem;
+  font-size: var(--fs-mini);
+}
+.music-lib-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1.1rem 1.2rem 1.25rem;
+}
+.music-lib-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  background: linear-gradient(120deg, var(--color-surface), var(--color-card));
+}
+.music-lib-hero::after {
+  content: '';
+  position: absolute;
+  right: -2.2rem;
+  top: -2.4rem;
+  width: 8.5rem;
+  height: 8.5rem;
+  border-radius: 50%;
+  background: var(--color-accent);
+  opacity: 0.08;
+  pointer-events: none;
+}
+.music-hero-ico {
+  position: relative;
+  z-index: 1;
+  width: 3.1rem;
+  height: 3.1rem;
+  border-radius: 0.95rem;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: 1.45rem;
+  font-weight: 800;
+  box-shadow: 0 14px 26px -16px var(--color-accent);
+}
+.music-hero-text {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+}
+.music-hero-kicker {
+  font-size: var(--fs-mini);
+  color: var(--color-accent);
+  letter-spacing: 0.08em;
+}
+.music-hero-title {
+  margin: 0.12rem 0 0;
+  font-size: var(--fs-title);
+  font-weight: 800;
+  color: var(--color-ink);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.music-hero-sub {
+  margin-top: 0.2rem;
+  font-size: var(--fs-mini);
+  color: var(--color-ink-3);
+}
+.music-hero-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.music-lib-tracks {
+  display: flex;
+  flex-direction: column;
+}
+.music-lib-tracks .music-row {
+  padding: 0.6rem 0.25rem;
+}
+.music-lib-empty {
+  flex: 1;
+  min-height: 16rem;
+  margin-top: 0.1rem;
+  padding: 2.2rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  border: 1px dashed var(--color-line);
+  border-radius: 1rem;
+  background: var(--color-surface);
+}
+.music-lib-empty-tall {
+  min-height: 24rem;
+}
+.music-lib-empty-ico {
+  width: 3.6rem;
+  height: 3.6rem;
+  border-radius: 1.1rem;
+  display: grid;
+  place-items: center;
+  margin-bottom: 0.75rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  color: var(--color-accent);
+  font-size: 1.6rem;
+  box-shadow: 0 16px 28px -20px var(--color-accent);
+}
+.music-lib-empty-title {
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  color: var(--color-ink);
+}
+.music-lib-empty-hint {
+  max-width: 27rem;
+  margin: 0.4rem auto 0.95rem;
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  color: var(--color-ink-2);
+}
+
+/* 在线页首次进入：设计过的搜索引导空态，而不是大片留白 */
+.music-online-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 2.2rem 1.4rem 2.3rem;
+  border-radius: 1.2rem;
+  background: linear-gradient(180deg, var(--color-card), var(--color-surface));
+}
+.music-online-hero-ico {
+  width: 3.8rem;
+  height: 3.8rem;
+  border-radius: 1.2rem;
+  display: grid;
+  place-items: center;
+  margin-bottom: 0.8rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  color: var(--color-accent);
+  font-size: 1.8rem;
+  box-shadow: 0 16px 28px -20px var(--color-accent);
+}
+.music-online-hero-title {
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  color: var(--color-ink);
+}
+.music-online-hero-hint {
+  max-width: 32rem;
+  margin: 0.45rem auto 0;
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  color: var(--color-ink-2);
+}
+.music-online-providers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+  margin: 0.9rem 0 0.55rem;
+}
+.music-online-providers span {
+  padding: 0.22rem 0.65rem;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-card);
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
+}
+.music-online-quick {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+  margin: 0.35rem 0 1.05rem;
+}
+.music-quick-chip {
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+.music-quick-chip:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-card);
+}
+.music-online-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
 @media (max-width: 860px) {
   .music-two-col,
   .music-playlist-grid {
     grid-template-columns: 1fr;
+  }
+  .music-lib {
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+  .music-lib-rail {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-line);
+    padding: 0.85rem;
+  }
+  .music-rail-list {
+    max-height: none;
+  }
+  .music-lib-main {
+    padding: 0.85rem;
+  }
+  .music-lib-hero {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .music-hero-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+  .music-lib-empty-tall {
+    min-height: 15rem;
   }
 }
 .music-side-title {
@@ -1953,6 +2756,7 @@ onBeforeUnmount(() => {
   margin-bottom: 0.4rem;
 }
 .now-panel {
+  position: relative;
   width: 58rem;
   max-width: 100%;
   max-height: 88vh;
@@ -1962,6 +2766,39 @@ onBeforeUnmount(() => {
   border-radius: 1.2rem;
   padding: 1rem 1.1rem 1.2rem;
   box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.9);
+}
+/* 用当前曲目封面给「正在播放」铺一层模糊海报氛围，缺封面时不渲染 */
+.now-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  filter: blur(56px) saturate(1.15);
+  opacity: 0.26;
+  pointer-events: none;
+}
+.now-panel > *:not(.now-backdrop) {
+  position: relative;
+  z-index: 1;
+}
+.music-resolver-item {
+  flex-wrap: wrap;
+}
+/* 「全部」两列布局时把播放解析源排在右列（洛雪卡下方），与洛雪源分组同列 */
+.music-resolver-card {
+  grid-column: 2;
+}
+.music-two-col.single .music-resolver-card {
+  grid-column: auto;
+}
+.music-count-pill {
+  font-size: var(--fs-mini);
+  color: var(--color-ink-2);
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+  white-space: nowrap;
 }
 .now-head {
   display: flex;
@@ -2036,6 +2873,40 @@ onBeforeUnmount(() => {
   color: var(--color-ink-3);
   margin-bottom: 0.3rem;
 }
+.now-lyrics-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.now-lyrics-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-bottom: 0.3rem;
+}
+.now-lyric-offset {
+  min-width: 2.6rem;
+  text-align: center;
+  font-size: 0.68rem;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.now-lyric-editor { display: flex; flex-direction: column; gap: 0.45rem; }
+.music-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 0.6rem;
+  border: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-ink);
+  padding: 0.5rem 0.6rem;
+  font-size: var(--fs-mini);
+  line-height: 1.6;
+  resize: vertical;
+}
+.now-queue-row[draggable='true'] { cursor: grab; }
 .now-lyric-line {
   font-size: var(--fs-base);
   color: var(--color-ink-3);
@@ -2330,6 +3201,170 @@ onBeforeUnmount(() => {
     max-width: none;
     flex: 1 1 100%;
   }
+  /* 竖屏：头部分两行且 tabs 横向滚动；列表触控目标放大、隐藏次要序号 */
+  .music-page {
+    padding: 0.55rem 0.75rem calc(11.8rem + env(safe-area-inset-bottom));
+  }
+  .music-head {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    margin: 0 -0.75rem 0.6rem;
+    padding: 0.5rem 0.75rem 0.55rem;
+    background: var(--color-base);
+    border-bottom: 1px solid var(--color-line);
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .music-head-title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-lg);
+  }
+  .music-logo {
+    width: 1.9rem;
+    height: 1.9rem;
+    border-radius: 0.62rem;
+  }
+  .music-tabs {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 0.25rem;
+    padding: 0.2rem;
+    border-radius: 0.85rem;
+  }
+  .music-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .music-tab {
+    flex: 0 0 auto;
+    min-height: 2.35rem;
+    padding: 0.45rem 0.8rem;
+  }
+  .music-exit {
+    height: 2.35rem;
+    padding: 0 0.8rem;
+  }
+  .music-toolbar {
+    gap: 0.45rem;
+  }
+  .music-toolbar .music-input.grow {
+    flex: 1 1 100%;
+  }
+  .music-toolbar .music-select {
+    flex: 1 1 calc(50% - 0.225rem);
+    max-width: none;
+    min-width: 0;
+  }
+  .music-toolbar > .music-btn {
+    flex: 1 1 100%;
+    min-height: 2.7rem;
+  }
+  .music-input,
+  .music-select,
+  .music-btn {
+    min-height: 2.7rem;
+    font-size: var(--fs-sm);
+  }
+  .music-btn.small {
+    min-height: 2.2rem;
+  }
+  .music-list {
+    padding: 0.15rem 0.55rem;
+  }
+  .music-row {
+    padding: 0.55rem 0.1rem;
+    gap: 0.4rem;
+  }
+  .music-row-play {
+    width: 2.5rem;
+    height: 2.5rem;
+    font-size: var(--fs-sm);
+  }
+  .music-icon-btn {
+    width: 2.45rem;
+    height: 2.45rem;
+  }
+  .music-row-index {
+    display: none;
+  }
+  .music-cover-sm {
+    width: 2.55rem;
+    height: 2.55rem;
+  }
+  .music-row-dur {
+    display: none;
+  }
+  .music-btn:active,
+  .music-tab:active,
+  .music-row-play:active,
+  .music-icon-btn:active {
+    transform: scale(0.95);
+  }
+
+  /* Now Playing 竖屏底部抽屉 */
+  .music-modal-mask,
+  .now-mask {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .now-panel {
+    width: 100%;
+    max-width: none;
+    max-height: 92vh;
+    border-radius: 1.1rem 1.1rem 0 0;
+    padding: 0.85rem 0.9rem calc(1rem + env(safe-area-inset-bottom));
+  }
+  .now-head {
+    margin-bottom: 0.5rem;
+  }
+  .now-head .music-btn {
+    min-height: 2.5rem;
+  }
+  .now-body {
+    gap: 0.55rem;
+  }
+  .now-cover {
+    width: 7.5rem;
+    height: 7.5rem;
+    margin-bottom: 0.45rem;
+    border-radius: 1rem;
+  }
+  .now-title {
+    font-size: var(--fs-lg);
+  }
+  .now-artist {
+    font-size: var(--fs-sm);
+  }
+  .now-lyrics {
+    min-height: 5.5rem;
+    max-height: 8.5rem;
+  }
+  .now-lyric-line {
+    line-height: 1.75;
+  }
+  .now-progress-row {
+    margin-top: 0.55rem;
+  }
+  .now-controls {
+    gap: 0.4rem;
+  }
+  .now-controls .music-btn {
+    min-height: 2.55rem;
+    padding: 0 0.7rem;
+  }
+  .now-controls .grow {
+    display: none;
+  }
+  .now-controls .music-btn.big {
+    order: -1;
+    flex: 1 1 100%;
+  }
 }
 
 /* 大屏 / TV：10-foot 可读性与遥控焦点目标 */
@@ -2393,6 +3428,17 @@ html[data-tv='1'] .music-cover-sm {
 }
 html[data-tv='1'] .music-list {
   padding: 0.25rem 0.85rem;
+}
+html[data-tv='1'] .music-rail-nav {
+  min-height: 2.75rem;
+  padding: 0.55rem 0.6rem;
+}
+html[data-tv='1'] .music-rail-create .music-input,
+html[data-tv='1'] .music-rail-create .music-btn {
+  min-height: 2.6rem;
+}
+html[data-tv='1'] .music-online-hero {
+  padding: 1.8rem 1.4rem;
 }
 html[data-tv='1'] .card-panel {
   padding: 0.85rem 1rem;

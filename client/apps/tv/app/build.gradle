@@ -107,6 +107,8 @@ android {
     sourceSets {
         main {
             java.srcDirs += ["${file('../../../../')}/server/host/src/shared"]
+            // 点歌机 Muse 曲库索引（可选源）与 apiserver 共用同一份资源，避免双份拷贝
+            resources.srcDirs += ["${file('../../../../')}/server/host/resources"]
             if (guardAbi) {
                 jniLibs.srcDirs += ["${projectDir}/src/guardAbi/jniLibs"]
             }

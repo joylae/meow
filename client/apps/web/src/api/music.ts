@@ -346,11 +346,14 @@ export function onlineSearch(keyword: string) {
   })
 }
 
-export function onlineResolve(track: MusicTrack, lxSourceId = '') {
+export function onlineResolve(track: MusicTrack, lxSourceId = '', quality = '') {
   return req<{
     ok: boolean
     url?: string
     lyric?: string
+    coverUrl?: string
+    resolvedBy?: string
+    sourceName?: string
     format?: string
     platform?: string
     lxSourceId?: string
@@ -368,9 +371,64 @@ export function onlineResolve(track: MusicTrack, lxSourceId = '') {
       album: track.album || '',
       previewUrl: track.previewUrl || '',
       extra: track.extra || {},
+      quality: quality || (track as { quality?: string }).quality || '',
       lxSourceId,
     }),
   })
+}
+
+/** 播放后补全在线曲目封面 / 歌词（不阻塞解析） */
+export function fetchOnlineMeta(track: MusicTrack) {
+  return req<{ ok?: boolean; coverUrl?: string; lyric?: string; platform?: string }>(
+    '/api/music/online/meta',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        platform: track.platform,
+        remoteId: track.remoteId,
+        extra: track.extra || {},
+      }),
+    },
+  )
+}
+
+export interface MusicResolverStatus {
+  ok?: boolean
+  builtinEnabled?: boolean
+  lxEnabled?: boolean
+  order?: string[]
+  builtinPlatforms?: string[]
+  msg?: string
+}
+
+/** 播放解析源开关 / 顺序（内置源 + 洛雪源分组） */
+export function fetchMusicResolvers() {
+  return req<MusicResolverStatus>('/api/music/resolvers')
+}
+
+export function updateMusicResolvers(patch: {
+  builtinEnabled?: boolean
+  lxEnabled?: boolean
+  order?: string[]
+}) {
+  return req<MusicResolverStatus>('/api/music/resolvers', {
+    method: 'POST',
+    body: JSON.stringify(patch),
+  })
+}
+
+/** 点歌机 Muse 曲库（可选源）状态 / 开关 */
+export function fetchMuseStatus() {
+  return req<{ ok?: boolean; enabled?: boolean; loaded?: boolean; count?: number; error?: string; name?: string }>(
+    '/api/music/muse',
+  )
+}
+
+export function setMuseEnabled(enabled: boolean) {
+  return req<{ ok?: boolean; enabled?: boolean; loaded?: boolean; count?: number; error?: string }>(
+    '/api/music/muse',
+    { method: 'POST', body: JSON.stringify({ enabled }) },
+  )
 }
 
 export function fetchMusicDiagnostics() {

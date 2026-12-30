@@ -714,6 +714,13 @@ interface KtvQueueEntry {
 
 - 当前播放区增加类型 chip（视频/在线）、可拖动进度、音量滑块、在线曲目禁用原伴唱并显示无独立伴奏。
 - 队列支持上移/下移/置顶/删除；搜索分组展示本地曲库、在线点歌、KTV 视频 / MV（带封面与来源 badge），点击点歌入队；新增热门榜单 tab；连接失败自动重连提示并保留旧快照与房间码/昵称；相对路径兼容 fnOS 子路径；按钮/输入自适应窄屏不换行挤压。
+- 移动端改成底部四胶囊导航（点歌 / 遥控 / 弹幕 / 队列），单一可视面板避免长页滚动；点歌台保留搜索、榜单横向胶囊和分组结果卡片，遥控页用深色主视觉卡片承载当前歌、进度/音量与 2×2 大控制按钮，弹幕页提供预览行与颜色/位置/大号选择；队列行显示序号占位图与操作按钮。原有 DOM id 与 `apply/poll/cmd/loadCharts/toast` 等接口保持不变，TV/PC 共用同一宿主路由。
+- **应用内点歌台（TV/PC/Web 共用）**：`KtvStage` 顶栏新增「＋ 点歌」、候场页新增「本机点歌」、已点队列抽屉新增「＋ 点歌」，打开盖在舞台内的点歌面板：默认浏览本地曲库（`/api/ktv/songs?scope=local`），可切换 QQ 等榜单（`/api/ktv/charts`），也可搜索本地 + 在线音乐 + B 站 KTV 视频；点歌直接走房间 `enqueue` 命令与手机遥控页等价，可连续点歌。面板带 `data-tv-scope`，TV 方向键在面板内移动、焦点不逃到 App 顶栏；手机扫码点歌/遥控/弹幕同时保留，不再把点歌入口只放在移动端。
+- **局域网 KTV 发现与应用内遥控（跨端，2026-12-30）**：TV 的 `KtvLanBridge` 在开房期间用 SSDP 广播 `urn:meow:device:Ktv:1`，提供 `/api/ktv/desc` 描述（只含房间名/房间码/局域网基地址，不广播控制令牌），并给桥接响应补 CORS；页面通过 `ktvBridgeRoom` 同步当前实际显示房间，避免网关里残留旧房间被错误广播。共享宿主新增 `GET /api/ktv/discover`（`KtvDiscoveryLan` 发 M-SEARCH 并合并去重）与 `GET /api/ktv/desc`；前端新增 `api/ktvRemote.ts` + `KtvRemotePanel.vue`，手机/平板在「音乐 → KTV → 连接附近 KTV（手机遥控）」里自动发现同 Wi-Fi 房间，也支持输入 6 位房间码、粘贴电视端链接或设备地址手动连接；连接后在应用内直接点歌、遥控进度/音量/原伴唱、发弹幕和管理队列，不再必须打开独立 `/ktv/remote` 网页。原独立页继续保留为兼容兜底。
+- **音乐竖屏与手感（2026-12-30）**：`/music` 在窄屏改为紧凑吸顶头部（标题+退出一行、tab 横向滚动不换行），工具栏输入框独占一行、下拉与主操作按钮两列/整行排布，列表行隐藏序号与时长、触控按钮放大到 44px 左右，在线行「＋歌单」收成图标按钮；Now Playing 在竖屏改为底部抽屉（封面缩小、歌词区限高、主播放按钮独占一行）；Mini 播放条上移到移动端底部胶囊之上并增加页面底部留白，避免被悬浮 AI 按钮/底栏遮挡。
+- **音乐库/歌单页视觉重构（2026-12-30）**：`歌单` tab 不再用「左侧歌单卡 + 右上空白卡 + 下方收藏/最近播放两张卡」的拼凑布局，改成统一主从式音乐库 `music-lib`：左栏为「我的音乐」（我的收藏、最近播放）与「我的歌单」（列表 + 内联新建），右侧为单一大面板展示当前选中集合的 Hero 头部（图标、名称、数量、播放全部/删除）与曲目列表；空歌单/空收藏/空历史各自是居中虚线空态卡片（带下一步按钮），不再出现「选择或创建一个歌单」死卡。曲库与在线工具栏统一放进 `music-toolbar-card` 面板；在线 tab 首次进入改为「搜遍全网音乐」引导卡（源覆盖标签、快捷搜索词、立即搜索/导入洛雪源），消除未导入洛雪源时的大片空白。
+- **KTV 演唱舞台比例与已点交互（2026-12-30）**：舞台在宽屏下用 `aspect-ratio: 16 / 9`（`max-width: calc(78vh * 16 / 9)`，旧内核回退 68vh）按视口比例约束，不再固定 px/rem 高度；已点队列抽屉宽 `30%`（`min-width:300px; max-width:34%`，移动端 `88%`），点歌台宽 `64%`，避免 TV 根字号放大后 25rem 变半屏方块。抽屉内「正在唱」卡片补「重唱/切歌」按钮；空队列提供「继续点歌」；点歌台头部新增实时「已点 N」按钮（关闭点歌台并打开队列），每行点歌后变为「已点 ×N」。
+- **KTV 视频优先（2026-12-30）**：新增共享宿主 `GET /api/ktv/videos`（默认关键词「KTV 伴奏」走 `MusicLx.biliSearch`）；点歌台新增固定 `KTV 视频` tab 并默认打开，搜索排序改为 B 站视频 → 本地分轨 → 在线音频 → 其余本地；`KtvStage`/`KtvRemotePanel`/`KtvRemotePage`/`KtvRoomService` 对 `platform === 'bili'` 强制 `mediaKind=mv`，`setMediaSource` 对 mp4/webm 地址兜底判 mv，解决旧数据/旧客户端把 B 站视频当唱片音频显示的问题。
 
 ### 16.4 日志/诊断与跨端
 
@@ -734,6 +741,43 @@ interface KtvQueueEntry {
 - **设置页与诊断**：音乐目录与 LX 源卡片改为头部标题 + 计数胶囊；诊断改为 3 个状态格 + 指标行 + 最近日志，原始 JSON 默认折叠，避免长 JSON 撑爆卡片；在线搜索结果显示平台统计胶囊与无封面占位。
 - **KTV 舞台**：新增「全屏 KTV」（与点播播放器同一套机制：容器级 `requestFullscreen()`，被拒时降级为 fixed 撑满视口的伪全屏，PC 伪全屏补窗口全屏并广播 `meow:pseudofs`；覆盖 App 顶栏，隐藏二维码，只保留舞台 + 队列；电视返回键先退全屏）；音频模式增加动态氛围光、旋转唱片、均衡器条（遵循 `prefers-reduced-motion`）；歌词统一叠加在媒体底部渐变遮罩上；新增 `-10 秒 / +10 秒` 遥控焦点按钮。TV 正常视图压缩媒体高度，使播放控制、进度条与队列尽量一屏可见。
 - **TV 方向键**：Now Playing 与加入歌单弹框标记 `data-tv-scope` / `data-tv-first`，打开自动聚焦首项、方向键限制在弹框内、返回键只关弹框；全屏 KTV 以 `data-tv-scope` + `data-tv-keep-open` 聚焦舞台，实测方向键可达全屏退出、播放控制、切伴奏、±10 秒与队列操作。
-- **KTV 弹幕**：手机遥控页新增发弹幕卡片（最多 40 字、6 种颜色、滚动/顶部/底部、大号）；宿主新增房间命令 `danmaku`，做空白/长度/颜色/样式校验与每令牌 1.2 秒冷却，消息按 `seq` 存入房间快照（最近 50 条），日志与诊断记录 `ktv.danmaku` 成功/失败计数。TV `KtvStage` 按 `seq` 增量消费、按样式分轨排布并限流，弹幕使用 WAAPI 驱动（Chromium 66 的 `data-legacy-css` 会把 CSS animation 压成 0.01ms，必须走 WAAPI），头部提供「弹幕 开/关」遥控焦点开关。
+- **KTV 弹幕**：手机遥控页新增发弹幕面板（最多 40 字、6 种颜色、滚动/顶部/底部、大号，带电视预览行）；宿主新增房间命令 `danmaku`，做空白/长度/颜色/样式校验与每令牌 1.2 秒冷却，消息按 `seq` 存入房间快照（最近 50 条），日志与诊断记录 `ktv.danmaku` 成功/失败计数。TV `KtvStage` 按 `seq` 增量消费，直接复用点播播放器的 `DanmakuRenderer`（Canvas 渲染、描边、轨道与密度策略；不再自建 DOM/WAAPI 弹幕）；弹幕层下移到顶栏下方、底栏上方，避免压住舞台浮层；大号弹幕通过临时抬高渲染器比例并在停留周期后恢复，确保大号是可感知行为；头部提供「弹幕 开/关」遥控焦点开关。
+- **舞台视觉重构（2026-12-30）**：按专业 KTV 布局重做 `KtvStage`：顶部玻璃浮层（品牌/房间码/弹幕/已点/全屏/关闭），无歌时显示候场大二维码页与三步提示；有歌时显示全幅媒体舞台（唱片/均衡器或 MV）、歌曲信息 overlay、三行歌词窗口（上一句/当前句渐变进度/下一句，有歌词时上移唱片避开歌词）、底部进度与图标控制坞、右侧已点队列抽屉；空态、有歌态、全屏态分开布局。修复全屏高度约束：普通舞台的 `height: 68vh + min/max-height` 规则排除 `.is-fullscreen`，使 fixed 全屏真正铺满视口并覆盖 App 顶栏（`.88` 投影仪仍待补回归，当前以 `.77` 为准）。
+- **音乐形态（沉浸页）**：`/music` 路由隐藏全局 `AppHeader`（TV/PC/Web 共用），音乐页头右侧保留「退出音乐」按钮返回上一页/首页；桌面壳在音乐页改挂 `DesktopTopChrome` 保留窗口拖拽与红黄绿控制，不丢失 PC 窗口能力。
 - **Chromium 66 兼容**：KTV 媒体高度改用固定 `height: 46vh + min/max-height` 与 `width/height: 100%` 覆盖层，避免 `clamp()`/`inset` 在投影仪失效；构建产物 CSS 校验无 `inset` 简写。
 - **当前能力边界**：KTV 已有扫码点歌/切歌/音量/进度/队列、热门榜与弹幕（彩色/多位置/大号），但暂无弹幕审核/撤回/屏蔽词管理；全屏已对齐点播播放器（真全屏 / 伪全屏降级），但未做控制栏自动隐藏；跨端共享依赖同一宿主后端（各端各自后端数据不自动云同步）。
+### 16.7 麦动 Muse 可选源与 KTV 增强（2026-12-30 第二轮）
+
+- **Muse 可选源**：新增 `MusicMuse`（`/api/music/muse` GET/POST、`MusicLx.resolve` 支持 `platform=muse`）。从官方首页曲库同步后内置精简索引 `server/host/resources/muse-catalog.tsv.gz`（45 万首，字段 tid/name/artists/lang），启用后 `/api/ktv/videos`、`/api/ktv/songs`、`/api/ktv/charts?kind=video` 与点歌台搜索合并返回（badge「点歌机」/「点歌机视频」）。默认关闭，在「音乐 → 来源与设置 → 洛雪与点歌机」里开关；启用状态与稳定设备身份持久化在 `music-muse.json`（优先取本机网卡 MAC，取不到回退随机）。
+- **视频解析风控处理**：`e.ac19.cn` / `w.w345.my` / `zk.ktv1.top:6677` 三线路轮询；`/music/poison/` 占位、403「检测到异常行为」按风控/试用窗口失败处理（上游 `Eac19WindowGuard` 说明：按出口 IP 计约 10 分钟试用窗口，需换 IP 或稍后重试；Meow 端自动回退 B 站源）。请求使用中性头（Go UA、`Accept-Encoding: identity`、`Connection: close`）避免默认 UA 触发风控。
+- **Muse .ts 播放**：点歌台/房间 `online.mediaKind=mv` 强制视频；解析结果 `format=ts` 时 `KtvStage` 用 `hls.js` + `/api/proxy/stream` 代理 Range 播放；画质默认 1080，可在底栏切换（Muse 重新解析 720/1080，B 站切已返回清晰度 URL）。
+- **播放容错**：视频加载失败先重载一次并恢复进度，再在同名候选中找不同源（本地 MV/B 站/Muse）以 `enqueue top + skip` 自动切换；`/api/proxy/stream` 支持 Range 与 `video/mp2t`。
+- **KTV 互动**：`KtvLibrary`（`ktv-library.json`）持久化收藏、已唱历史、房间评论；点歌台新增「KTV 收藏」「已唱」固定 tab、语种下拉、歌手/分类筛选输入与每行 ☆/★；点歌台「评分」按钮启用麦克风人声热度评分（0–100，基于 RMS 能量，仅在播放时累计），「混响」开关对麦克风返听加 0.16s 延时反馈；队列按歌手做公平轮转（置顶曲保持原序）；H5 遥控弹幕页新增「房间评论记录」列表。
+- **移动端快速入房**：应用内遥控面板新增扫码识别（`BarcodeDetector + getUserMedia`，降级提示系统相机/粘贴链接）；H5 顶栏新增「在 Meow 打开」深链 `meow://ktv/open#/music?tab=ktv&remote=1...`，Android Manifest 注册 `meow://ktv` VIEW intent-filter，壳的既有深链路由自动带 `ktv_base/ktv_room/ktv_pair` 打开遥控面板；首页根据 localStorage 中最近 KTV 房间显示「进行中的 KTV 房间」横幅（进入点歌台/移除）。
+- **音乐模块**：`/music` 设置页拆成「全部 / 音乐目录 / 洛雪与点歌机 / 下载与离线 / 诊断」分组；曲库行增加封面/首字占位；Now Playing 队列支持拖拽与 ↑/↓ 排序；歌词区新增 ±0.5s 偏移、LRC 编辑保存（`POST /api/music/lyrics`）；离线下载页沿用已有队列管理。
+
+### 16.8 开源音乐 / KTV 项目可借鉴结论（2026-12-30）
+
+> 上游目录：`research/upstream/`（仅调研，不复制代码）。下面逐项标注参考项目与已/可落地建议。
+
+| 项目 | 值得借鉴的交互/能力 | Meow 落地状态 |
+|---|---|---|
+| lx-music-desktop / lx-music-mobile | 自定义源脚本导入、源优先级/回退、音质切换、桌面歌词 | 已支持 LX 源文件/URL/粘贴与顺序回退、在线音质；桌面歌词未做 |
+| MusicFreeDesktop | 插件化音源、歌单导入导出、桌面端播放队列管理 | 源管理已有；歌单导入导出、队列拖拽排序本轮已补排序 |
+| YesPlayMusic / feishin / navidrome | 音乐库封面网格、正在播放底部栏、服务端曲库索引/搜索 | 曲库行封面、Now Playing、MiniBar 已有；网格视图可继续 |
+| LenoMusic | 多平台无损搜索与批量下载 | 搜索/下载已有；批量下载队列可继续 |
+| maidong-ktv / ktv-home / kge-fnos | 点歌机曲库接口、设备身份、试用窗口风控、电视端大屏与手机遥控、原伴唱/评分 | Muse 可选源、风控降级、大屏/遥控/原伴唱已接；评分已做音量热度版 |
+| home-ktv-system / KTVyrps | 榜单接口（QQ/酷狗/网易云）、搜索参数、已点队列 | 榜单与队列/历史/公平轮转已接 |
+| junyao-ktv / ktv-select_music-system / NAS-KTV | 触摸点歌台布局、分类筛选、多歌手排队、麦克风混响 | 分类/语种/歌手筛选、公平轮转、混响已做；触摸分栏可继续 |
+| maiba-ktv / pikaraoke / nightingale / openk | 卡拉OK音轨切换、评分动画、歌单投影、离线缓存、远程点歌网页 | 音轨切换/离线缓存/远程页已有；评分动画可继续细化 |
+
+### 16.9 内置播放解析源与并发先到先得（2026-12-30 第三轮）
+
+> 上游参考：`cheng8214/LenoMusicSources`（`builtin_provider.leno` / `kuwo_core.leno` / `netease_core.leno` / `kugou_core.leno` / `qq_core.leno` / `songrow.leno` / `thirdparty.leno`）；仅参考公开协议与端点顺序，不引入其运行时。
+
+- **内置源 `core/MusicBuiltin.java`**：不依赖 Node / 洛雪源脚本，开箱解析网易云（`dm.jfjt.cc/Song_V1` + `musicapi.haitangw.net/music/wy.php`）、酷我（`musicapi.haitangw.net/music/kw.php` + `music.nxinxz.com/kw.php`）、酷狗（`trackercdn.kugou.com/i/v2`，`key=md5(hash+"kgcloudv2")` + HYW 兜底）、QQ（`music.xn--q35am7h.site` 聚合 + `api.vkeys.cn` quality 10/6/4 + HYW）。每个平台内部的多条线路也并发竞速（8s 上限），先返回可用 `http(s)` 地址的线路获胜。
+- **内置 + 洛雪并发先到先得**：`MusicLx.resolve` 按 `music-builtin.json` 的 `order` 把内置源和每个匹配当前平台的已启用洛雪源一起提交给 `MusicBuiltin.race`（12s 上限），谁先返回可用 URL 谁获胜；显式 `lxSourceId` 仍只走指定洛雪源并关闭内置源。全关闭或没有可用源时返回结构化错误（`resolver_disabled` / `lx_source_missing` / `resolver_unavailable`）。
+- **配置与接口**：`music-builtin.json` 字段 `builtinEnabled`（默认 true）、`lxEnabled`（默认 true）、`order`（默认 `["builtin","lx"]`）。`GET/POST /api/music/resolvers` 读写；`POST /api/music/online/meta` 按 `{platform,remoteId,extra}` 返回补全的 `coverUrl` / `lyric`（wy 走 `music.163.com/api/song/media` + detail；kw 走 `m.kuwo.cn/newh5/singles/songinfoandlrc`；kg 走 `krcs.kugou.com/search` + `lyrics.kugou.com/download`；tx 走 QQ 歌词接口）。
+- **搜索**：`MusicOnline.searchAll` / `searchForKtv` 改为网易云 / QQ / 酷狗 / 酷我四路并行（单次上限约 5s），酷我采用 HTTPS 搜索接口（HTTP 301 会导致反爬 HTML）；网易云批量补专辑封面、QQ 按 `albumMid` 拼 `y.gtimg.cn` 封面；搜索行来源标签统一为平台名，不再暗示必须导入洛雪源。已知上游波动：QQ 搜索接口偶发 500/超时；酷狗/QQ 付费曲第三方直链取不到（返回空可回退洛雪源）。
+- **前端**：`MusicView` 设置页新增「播放解析源」卡片（「全部」两列布局排在右列洛雪卡下方；「洛雪与点歌机」单列展示），可分别关闭/启用内置源与洛雪源、上移/下移顺序并持久化；旧「没导入洛雪源就拦播放」门禁改为同时判断内置源覆盖平台与洛雪源。`stores/musicPlayer.ts` 解析后写入 `coverUrl` / `lyricText`，在线曲目播放后调用 `fetchOnlineMeta` 补封面歌词（带 `lyricLoading`）；`playOnline` 与曲库播放自动打开 Now Playing，新增封面模糊海报背景（`now-backdrop`）与歌词加载提示。
+- **验证（.77，2026-12-30）**：在线搜索「成都」四平台并行返回 wy 20 / tx 15 / kg 15 / kw 15；点击网易云《成都》播放后 Now Playing 自动打开，封面来自 `music.126.net`、模糊海报背景生效、歌词 8 行在窗口内、`resolve ok ... by=内置源 · 网易云 ms=444`；关闭内置源后同一曲目由 `lx.plugin` 30ms 解析成功；设置页开关与上移/下移均能即时改写 `GET /api/music/resolvers`。内置源单测：wy/kw 正常出链，kg 免费曲正常出链（付费原曲 trackercdn status=2 属上游限制），tx 直链依赖第三方聚合可用性。

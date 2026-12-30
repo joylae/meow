@@ -129,7 +129,9 @@ public final class KtvRoomService {
         o.put("artists", online.optJSONArray("artists") == null ? new JSONArray() : online.optJSONArray("artists"));
         o.put("album", online.optString("album", ""));
         o.put("coverUrl", online.optString("coverUrl", ""));
-        o.put("mediaKind", online.optString("mediaKind", "bili".equals(platform) ? "mv" : "audio"));
+        String mediaKind = "bili".equals(platform) ? "mv" : online.optString("mediaKind", "audio");
+        if (mediaKind.isEmpty()) mediaKind = "audio";
+        o.put("mediaKind", mediaKind);
         o.put("sourceLabel", online.optString("sourceLabel", ""));
         if (online.has("previewUrl")) o.put("previewUrl", online.optString("previewUrl", ""));
         JSONObject extra = online.optJSONObject("extra");
@@ -316,6 +318,46 @@ public final class KtvRoomService {
         }
     }
 
+    /** 多人排队公平性：置顶曲保持原序，普通曲按点歌人轮转交织，避免一个人连点霸屏。 */
+    private static void rebalanceQueueBySinger(JSONObject room) throws Exception {
+        JSONArray q = room.optJSONArray("queue");
+        if (q == null || q.length() <= 2) return;
+        JSONArray top = new JSONArray();
+        java.util.LinkedHashMap<String, java.util.ArrayList<JSONObject>> groups = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < q.length(); i++) {
+            JSONObject e = q.optJSONObject(i);
+            if (e == null) continue;
+            if ("top".equals(e.optString("priority", "normal"))) {
+                top.put(e);
+                continue;
+            }
+            String singer = e.optString("singer", "").trim();
+            if (singer.isEmpty()) singer = "公共";
+            java.util.ArrayList<JSONObject> list = groups.get(singer);
+            if (list == null) {
+                list = new java.util.ArrayList<>();
+                groups.put(singer, list);
+            }
+            list.add(e);
+        }
+        if (groups.size() <= 1) return;
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < top.length(); i++) out.put(top.opt(i));
+        int round = 0;
+        boolean added;
+        do {
+            added = false;
+            for (java.util.ArrayList<JSONObject> list : groups.values()) {
+                if (round < list.size()) {
+                    out.put(list.get(round));
+                    added = true;
+                }
+            }
+            round++;
+        } while (added);
+        room.put("queue", out);
+    }
+
     public static JSONObject command(String id, JSONObject body, String token) throws Exception {
         synchronized (LOCK) {
             JSONObject room = find(id);
@@ -413,7 +455,10 @@ public final class KtvRoomService {
                     }
                     added++;
                 }
-                if (added > 0) changed = true;
+                if (added > 0) {
+                    changed = true;
+                    rebalanceQueueBySinger(room);
+                }
                 if (added == 0) {
                     MusicLog.count("ktv.enqueue", false);
                     return MusicLibrary.err("enqueue_failed", "歌曲不存在、已下架或队列已满");
@@ -567,6 +612,9 @@ public final class KtvRoomService {
                     p.put("anchorAt", now());
                     if (payload.has("vocalMode")) p.put("vocalMode", payload.optString("vocalMode", "original"));
                     room.put("playback", p);
+                    if ("playing".equals(st) && curNow != null) {
+                        try { KtvLibrary.addHistory(curNow, curNow.optString("id", "")); } catch (Exception ignored) {}
+                    }
                     if ("ended".equals(st)) {
                         advance(room);
                     }
@@ -617,6 +665,8 @@ public final class KtvRoomService {
                 msg.put("sender", sender.isEmpty() ? ("player".equals(role) ? "电视" : "") : sender);
                 dm.put(msg);
                 while (dm.length() > MAX_DANMAKU) dm.remove(0);
+                JSONObject dmCur = room.optJSONObject("current");
+                KtvLibrary.addComment(msg, id, dmCur == null ? "" : dmCur.optString("title", ""));
                 changed = true;
                 MusicLog.count("ktv.danmaku", true);
                 MusicLog.info("ktv", "danmaku room=" + id + " seq=" + seq + " style=" + style

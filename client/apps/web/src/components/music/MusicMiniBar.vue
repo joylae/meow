@@ -177,11 +177,7 @@ function openNow() {
   color: var(--color-on-accent);
   opacity: 0.92;
 }
-.mm-main:focus-visible,
-.mm-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
+/* 焦点框统一交给 tv-nav 的 .meow-tv-focus，避免 outline 与 box-shadow 环叠加 */
 html[data-tv='1'] .music-mini {
   left: 1rem;
   right: 1rem;
@@ -204,7 +200,21 @@ html[data-tv='1'] .mm-btn {
 }
 @media (max-width: 639px) {
   .music-mini {
-    bottom: calc(5.25rem + env(safe-area-inset-bottom));
+    bottom: calc(6.6rem + env(safe-area-inset-bottom));
+    gap: 0.45rem;
+    padding: 0.45rem 0.55rem;
+  }
+  .music-mini .mm-cover {
+    width: 2.6rem;
+    height: 2.6rem;
+  }
+  .music-mini .mm-btn {
+    min-width: 2.4rem;
+    height: 2.4rem;
+  }
+  .music-mini .mm-play {
+    min-width: 2.8rem;
+    height: 2.8rem;
   }
   .mm-time {
     display: none;

@@ -499,8 +499,16 @@ async function handle(api, action, body) {
   if (!['musicUrl', 'lyric', 'pic'].includes(act)) {
     return { ok: false, code: 'lx_bad_action', msg: '不支持的 LX 动作：' + act }
   }
+  // 兼容旧调用方：若 info.type 仍是资源类型（song）或缺失，用 body.quality 补成 LX 音质档位。
+  let callInfo = (body && body.info) || {}
+  if (act === 'musicUrl' && (!callInfo.type || callInfo.type === 'song')) {
+    const raw = String((body && body.quality) || '').trim().toLowerCase()
+    const q = !raw ? '320k' : raw === 'standard' ? '128k' : raw === 'higher' ? '320k' : raw === 'exhigh' || raw === 'lossless' ? 'flac'
+      : raw === 'hires' ? 'flac24bit' : raw
+    callInfo = Object.assign({}, callInfo, { type: q })
+  }
   try {
-    const result = await session.call((body && body.source) || '', act, (body && body.info) || {}, ACTION_TIMEOUT_MS)
+    const result = await session.call((body && body.source) || '', act, callInfo, ACTION_TIMEOUT_MS)
     return { ok: true, result: validateResult(act, result) }
   } catch (e) {
     return { ok: false, code: 'lx_source_failed', msg: String((e && e.message) || e) }
