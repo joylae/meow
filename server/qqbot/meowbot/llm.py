@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from .retrieve import Chunk
 
@@ -21,6 +25,222 @@ RETRY_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
 RETRY_DELAYS = (1.0, 3.0)
 # 推理模型把 token 全花在 reasoning_content 上时，空等一下再翻倍 max_tokens 重试
 REASONING_BACKOFF = 1.0
+DEFAULT_MODEL_COOLDOWN_SEC = 180
+MAX_MODEL_COOLDOWN_SEC = 7 * 86400
+
+_MODEL_COOLDOWN_LOCK = threading.Lock()
+_MODEL_COOLDOWNS: dict[str, float] = {}
+
+
+def reset_candidate_cooldowns() -> None:
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWNS.clear()
+
+
+def _candidate_cache_key(dep: dict) -> str:
+    api_key = str(dep.get("api_key") or "")
+    digest = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16] if api_key else ""
+    return "\x1f".join(
+        [
+            str(dep.get("provider") or ""),
+            str(dep.get("base_url") or ""),
+            str(dep.get("model") or ""),
+            digest,
+        ]
+    )
+
+
+def _cooldown_remaining(dep: dict) -> float:
+    now = time.monotonic()
+    key = _candidate_cache_key(dep)
+    with _MODEL_COOLDOWN_LOCK:
+        until = _MODEL_COOLDOWNS.get(key)
+        if not until:
+            return 0.0
+        if until <= now:
+            _MODEL_COOLDOWNS.pop(key, None)
+            return 0.0
+        return until - now
+
+
+def _mark_candidate_cooldown(dep: dict, seconds: float, reason: str = "") -> float:
+    try:
+        seconds = float(seconds)
+    except (TypeError, ValueError):
+        return 0.0
+    if seconds <= 0:
+        return 0.0
+    seconds = min(seconds, MAX_MODEL_COOLDOWN_SEC)
+    key = _candidate_cache_key(dep)
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWNS[key] = time.monotonic() + seconds
+    log.info(
+        "模型候选进入冷却 %s/%s %.0fs%s",
+        dep.get("provider") or "-",
+        dep.get("model") or "-",
+        seconds,
+        f"（{reason}）" if reason else "",
+    )
+    return seconds
+
+
+def _clear_candidate_cooldown(dep: dict) -> None:
+    key = _candidate_cache_key(dep)
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWNS.pop(key, None)
+
+
+def _cooldown_setting(settings) -> int:
+    if settings is None:
+        return DEFAULT_MODEL_COOLDOWN_SEC
+    try:
+        value = int(settings.value("model_cooldown_sec"))
+    except Exception:
+        return DEFAULT_MODEL_COOLDOWN_SEC
+    return max(0, min(86400, value))
+
+
+def _parse_retry_after(value) -> float | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+        return num if num > 0 else None
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = dt.timestamp() - time.time()
+        return delta if delta > 0 else None
+    except Exception:
+        return None
+
+
+def _parse_reset_time(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if num <= 0:
+            return None
+        if num > 1e9:
+            delta = num - time.time()
+            return delta if delta > 0 else None
+        return num
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+        if num > 0:
+            return _parse_reset_time(num)
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = dt.timestamp() - time.time()
+        return delta if delta > 0 else None
+    except ValueError:
+        return None
+
+
+def _gateway_cooldown_seconds(headers, body) -> float | None:
+    """从 Retry-After / 网关报错里解析明确恢复时间；解析不到返回 None。"""
+    values: list[float] = []
+
+    if headers is not None:
+        for name in ("Retry-After", "X-Retry-After"):
+            try:
+                value = headers.get(name)
+            except Exception:
+                value = None
+            parsed = _parse_retry_after(value)
+            if parsed:
+                values.append(parsed)
+
+    text = body.decode("utf-8", "ignore") if isinstance(body, bytes) else str(body or "")
+    data = None
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        data = None
+
+    def walk(obj, depth: int = 0) -> None:
+        if depth > 5:
+            return
+        if isinstance(obj, dict):
+            for raw_key, value in obj.items():
+                key = str(raw_key).lower().replace("-", "_")
+                if key in {
+                    "retry_after",
+                    "retry_after_sec",
+                    "retry_after_seconds",
+                    "resume_in",
+                    "resumes_in",
+                    "cooldown",
+                    "cooldown_sec",
+                    "cooldown_seconds",
+                }:
+                    if not isinstance(value, bool):
+                        try:
+                            num = float(value)
+                            if num > 0:
+                                values.append(num)
+                        except (TypeError, ValueError):
+                            parsed = _parse_retry_after(value)
+                            if parsed:
+                                values.append(parsed)
+                elif key in {
+                    "resets_at",
+                    "reset_at",
+                    "resume_at",
+                    "retry_until",
+                    "retry_at",
+                    "until",
+                }:
+                    parsed = _parse_reset_time(value)
+                    if parsed:
+                        values.append(parsed)
+                elif isinstance(value, (dict, list)):
+                    walk(value, depth + 1)
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item, depth + 1)
+
+    walk(data)
+
+    for match in re.finditer(
+        r"(?:resets?|resume(?:s|d)?|retry)\s*(?:at|until)?\s*[:=]?\s*"
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:\.\d+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)",
+        text,
+        re.IGNORECASE,
+    ):
+        parsed = _parse_reset_time(match.group(1))
+        if parsed:
+            values.append(parsed)
+
+    for pattern in (
+        r"(?:retry[_\s-]?after|resumes?\s+in|resets?\s+in|cooldown|wait)"
+        r"\D{0,20}?(\d+(?:\.\d+)?)\s*(?:s\b|sec(?:ond)?s?\b|秒)",
+        r"(\d+(?:\.\d+)?)\s*(?:秒|s)\s*后\s*(?:再试|重试|恢复)",
+    ):
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            try:
+                num = float(match.group(1))
+            except (TypeError, ValueError):
+                continue
+            if num > 0:
+                values.append(num)
+
+    if not values:
+        return None
+    return min(max(values), MAX_MODEL_COOLDOWN_SEC)
 
 
 def _iter_json_objects(text: str):
@@ -507,6 +727,7 @@ def chat(
     last_provider = ""
     last_model = ""
     last_error = ""
+    cooldown_sec = _cooldown_setting(settings)
     base = {"messages": messages, "temperature": 0.3}
     if tools:
         base["tools"] = tools
@@ -522,6 +743,15 @@ def chat(
                 break
             last_provider = dep["provider"]
             last_model = dep["model"]
+            remaining = _cooldown_remaining(dep) if cooldown_sec > 0 else 0.0
+            if remaining > 0:
+                log.info(
+                    "跳过冷却中的模型候选 (%s/%s)，剩余 %.0fs",
+                    dep["provider"], dep["model"], remaining,
+                )
+                last_error = "cooldown"
+                failed_candidates += 1
+                continue
             headers = {
                 "Content-Type": "application/json",
                 "Authorization": "Bearer " + dep["api_key"],
@@ -549,10 +779,24 @@ def chat(
                         deadline=deadline,
                     )
                 except urllib.error.HTTPError as exc:
-                    body = exc.read().decode("utf-8", "ignore")[:300]
+                    raw_body = exc.read()
+                    body_text = (
+                        raw_body.decode("utf-8", "ignore")
+                        if isinstance(raw_body, bytes) else str(raw_body or "")
+                    )
+                    body = body_text[:300]
                     log.warning(
                         "LLM HTTP %s (%s/%s)：%s", exc.code, dep["provider"], dep["model"], body
                     )
+                    if exc.code in RETRY_CODES and cooldown_sec > 0:
+                        gateway_cooldown = _gateway_cooldown_seconds(
+                            getattr(exc, "headers", None), body_text[:4000]
+                        )
+                        _mark_candidate_cooldown(
+                            dep,
+                            gateway_cooldown or cooldown_sec,
+                            f"HTTP {exc.code}" + ("/网关时间" if gateway_cooldown else ""),
+                        )
                     image_format_error = (
                         exc.code == 400 and "unsupported_image_format" in body.lower()
                     )
@@ -570,6 +814,15 @@ def chat(
                             continue
                     candidate_failed = True
                     break  # 换下一个候选（提供商或模型）
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    if cooldown_sec > 0 and not (
+                        deadline is not None and time.monotonic() >= deadline
+                    ):
+                        _mark_candidate_cooldown(dep, cooldown_sec, type(exc).__name__)
+                    log.warning("LLM 调用失败 (%s/%s)：%s", dep["provider"], dep["model"], exc)
+                    last_error = type(exc).__name__
+                    candidate_failed = True
+                    break
                 except Exception as exc:
                     log.warning("LLM 调用失败 (%s/%s)：%s", dep["provider"], dep["model"], exc)
                     last_error = type(exc).__name__
@@ -590,6 +843,7 @@ def chat(
                     candidate_failed = True
                     break
                 if message.get("tool_calls") or (message.get("content") or "").strip():
+                    _clear_candidate_cooldown(dep)
                     message["_provider"] = dep["provider"]
                     message["_model"] = dep["model"]
                     _notify_call(
@@ -604,6 +858,7 @@ def chat(
                     # 只有推理正常结束且已出现完整 JSON 对象才直接接受；否则多半是
                     # 思考被 max_tokens 截断，继续翻倍 max_tokens 重试拿正式正文。
                     if finish in ("stop", "") and _has_json_object(rc):
+                        _clear_candidate_cooldown(dep)
                         message["_provider"] = dep["provider"]
                         message["_model"] = dep["model"]
                         _notify_call(

@@ -120,6 +120,8 @@ class SettingsTest(unittest.TestCase):
         keys = {item["key"] for item in self.store.schema_json()}
         self.assertIn("auto_delay", keys)
         self.assertIn("image_reply", keys)
+        self.assertIn("model_cooldown_sec", keys)
+        self.assertEqual(self.store.value("model_cooldown_sec"), 180)
 
     def test_reset_group(self):
         self.store.set("auto_delay", 30, "g1")

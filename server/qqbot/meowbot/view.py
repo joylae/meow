@@ -1453,6 +1453,10 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                             str(body.get("group") or "") or None,
                             by="panel",
                         )
+                        if str(body.get("key") or "") in (
+                            "llm_config", "model_routes", "model_cooldown_sec"
+                        ):
+                            llm.reset_candidate_cooldowns()
                     elif action == "brief.preview":
                         from . import brief as brief_mod
 
@@ -2037,6 +2041,11 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                             status.settings.unset(
                                 str(key), group if scope == "group" else None
                             )
+                        if scope == "global" and (
+                            set(str(k) for k in values)
+                            | set(str(k) for k in unset)
+                        ) & {"llm_config", "model_routes", "model_cooldown_sec"}:
+                            llm.reset_candidate_cooldowns()
                     self._json(200, {"ok": True})
                 except (ValueError, KeyError, TypeError) as exc:
                     self._json(400, {"error": str(exc)})

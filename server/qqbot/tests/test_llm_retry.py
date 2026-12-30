@@ -6,6 +6,7 @@ import sys
 import time
 import unittest
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -60,6 +61,8 @@ def _http_error(url: str, code: int) -> urllib.error.HTTPError:
 
 class LlmRetryTest(unittest.TestCase):
     def setUp(self):
+        llm.reset_candidate_cooldowns()
+        self.addCleanup(llm.reset_candidate_cooldowns)
         self.config = SimpleNamespace(
             llm_api_key="k",
             llm_base_url="http://127.0.0.1:1/v1",
@@ -277,6 +280,105 @@ class LlmRetryTest(unittest.TestCase):
         # 每个候选只在第一次空回复后退避一次
         self.assertEqual([c.args[0] for c in sleep.call_args_list],
                          [llm.REASONING_BACKOFF, llm.REASONING_BACKOFF])
+
+    def test_failed_candidate_cooldown_skips_until_expiry(self):
+        chain = [
+            {"provider": "p1", "base_url": "http://p1/v1", "api_key": "k1", "model": "m1",
+             "max_tokens": 16, "timeout": 5},
+            {"provider": "p2", "base_url": "http://p2/v1", "api_key": "k2", "model": "m2",
+             "max_tokens": 16, "timeout": 5},
+        ]
+        ok = {"choices": [{"message": {"content": "ok", "tool_calls": []}}]}
+        calls = []
+        fail_m1 = [True]
+
+        def fake_urlopen(req, timeout=None):
+            model = json.loads(req.data)["model"]
+            calls.append(model)
+            if model == "m1" and fail_m1[0]:
+                raise _http_error(req.full_url, 429)
+            return _Resp(ok)
+
+        now = [1000.0]
+
+        def fake_monotonic():
+            return now[0]
+
+        with patch("meowbot.llm.deployments", return_value=chain), patch(
+            "meowbot.llm.urllib.request.urlopen", side_effect=fake_urlopen
+        ), patch("meowbot.llm.time.sleep"), patch(
+            "meowbot.llm.time.monotonic", side_effect=fake_monotonic
+        ):
+            first = llm.chat(self.config, self.messages, retry=False)
+            self.assertEqual(first["content"], "ok")
+            self.assertEqual(calls, ["m1", "m2"])
+            remaining = llm._cooldown_remaining(chain[0])
+            self.assertGreater(remaining, 179)
+            self.assertLessEqual(remaining, 180)
+
+            calls.clear()
+            now[0] = 1010.0
+            second = llm.chat(self.config, self.messages, retry=False)
+            self.assertEqual(second["content"], "ok")
+            self.assertEqual(calls, ["m2"])
+
+            calls.clear()
+            now[0] = 1181.0
+            fail_m1[0] = False
+            third = llm.chat(self.config, self.messages, retry=False)
+            self.assertEqual(third["content"], "ok")
+            self.assertEqual(calls, ["m1"])
+            self.assertEqual(llm._cooldown_remaining(chain[0]), 0.0)
+
+    def test_gateway_cooldown_time_overrides_setting(self):
+        class _Settings:
+            def value(self, key):
+                return 180 if key == "model_cooldown_sec" else ""
+
+        chain = [
+            {"provider": "p1", "base_url": "http://p1/v1", "api_key": "k1", "model": "m1",
+             "max_tokens": 16, "timeout": 5},
+            {"provider": "p2", "base_url": "http://p2/v1", "api_key": "k2", "model": "m2",
+             "max_tokens": 16, "timeout": 5},
+        ]
+        ok = {"choices": [{"message": {"content": "ok", "tool_calls": []}}]}
+        reset_at = datetime.now(timezone.utc) + timedelta(seconds=600)
+        body = json.dumps({
+            "error": {
+                "message": (
+                    "pool cooling; resumes in 600s "
+                    f"(resets at {reset_at.strftime('%Y-%m-%dT%H:%M:%SZ')})"
+                )
+            }
+        }).encode("utf-8")
+
+        def fake_urlopen(req, timeout=None):
+            if json.loads(req.data)["model"] == "m1":
+                raise urllib.error.HTTPError(
+                    req.full_url, 429, "rate limit", {}, io.BytesIO(body)
+                )
+            return _Resp(ok)
+
+        with patch("meowbot.llm.deployments", return_value=chain), patch(
+            "meowbot.llm.urllib.request.urlopen", side_effect=fake_urlopen
+        ), patch("meowbot.llm.time.sleep"):
+            msg = llm.chat(self.config, self.messages, settings=_Settings(), retry=False)
+        self.assertEqual(msg["content"], "ok")
+        remaining = llm._cooldown_remaining(chain[0])
+        self.assertGreater(remaining, 500)
+        self.assertLessEqual(remaining, 601)
+
+    def test_gateway_retry_after_header_and_text_parsing(self):
+        self.assertEqual(llm._gateway_cooldown_seconds({"Retry-After": "42"}, ""), 42.0)
+        self.assertEqual(
+            llm._gateway_cooldown_seconds({}, "请在 30 秒后再试"), 30.0
+        )
+        self.assertEqual(
+            llm._gateway_cooldown_seconds(
+                {}, '{"error":{"message":"pool resumes in 125s"}}'
+            ),
+            125.0,
+        )
 
 
 if __name__ == "__main__":
