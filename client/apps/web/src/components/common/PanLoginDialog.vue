@@ -766,7 +766,15 @@ onBeforeUnmount(() => {
 
         <div class="flex min-h-0 flex-1 flex-col md:flex-row">
           <!-- 左侧：网盘列表（卡片式；竖屏两列、横屏左侧竖排） -->
-          <div class="shrink-0 border-b border-line p-2 md:w-52 md:border-b-0 md:border-r">
+          <!--
+            data-tv-col：TV 方向键把左右两侧各当一列。
+            →/← 走 tv-nav 的跨列兜底进入另一侧（同搜索页源列表/结果卡片），
+            不要求左右行高对齐；↑/↓ 只在当前列内走，避免右侧翻登录方式时跳到左侧网盘列表。
+          -->
+          <div
+            data-tv-col="left"
+            class="shrink-0 border-b border-line p-2 md:w-52 md:border-b-0 md:border-r"
+          >
             <div class="mb-1.5 flex items-center gap-2 px-1">
               <span class="text-[11px] font-medium text-ink-2">选择网盘</span>
               <span class="text-[10px] text-ink-3">
@@ -816,7 +824,10 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 右侧：当前网盘的登录方式 -->
-          <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3 md:px-4 md:py-4">
+          <div
+            data-tv-col="right"
+            class="min-h-0 flex-1 overflow-y-auto px-3 py-3 md:px-4 md:py-4"
+          >
             <p v-if="reason" class="mb-3 rounded-md bg-warn/10 px-2.5 py-2 text-[11px] text-warn">
               {{ reason }}
             </p>

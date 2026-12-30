@@ -158,6 +158,16 @@ describe('网盘登录弹层：多网盘渲染与切换', async () => {
     w.unmount()
   })
 
+  it('TV 方向键：左侧网盘栏和右侧登录区分别标成左右列', async () => {
+    const w = await openAt('quark')
+    const left = document.querySelector<HTMLElement>('[data-tv-col="left"]')
+    const right = document.querySelector<HTMLElement>('[data-tv-col="right"]')
+    expect(left?.textContent).toContain('选择网盘')
+    expect(left?.querySelectorAll('button').length).toBeGreaterThan(0)
+    expect(right?.querySelectorAll('button, textarea').length).toBeGreaterThan(0)
+    w.unmount()
+  })
+
   it('按调用方指定的网盘打开（播放页从报错里认出来的那个）', async () => {
     const w = await openAt('cloud123')
     // 123 是账号密码型：应该有手机号和密码输入框
