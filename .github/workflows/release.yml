@@ -91,8 +91,6 @@ jobs:
       plugins: ${{ steps.scope.outputs.plugins }}
       # release 全量走 buildset（apiserver + 有改动的插件）；单链沿用 scope 的值
       plugins_only: ${{ steps.buildset.outputs.plugins_only || steps.scope.outputs.plugins_only }}
-      # 本次实际构建的插件（守卫 id），供 publish 的版本守卫使用
-      guard: ${{ steps.buildset.outputs.guard }}
       docker: ${{ steps.scope.outputs.docker }}
       tvplugins: ${{ steps.buildset.outputs.tvplugins || steps.scope.outputs.tvplugins }}
       # 模块补丁号 = 壳补丁号（1.2.23 → 23），让模块版本跟上壳（18.20.4.23 / 0.1.23）
@@ -135,6 +133,33 @@ jobs:
       - name: 版本一致性
         shell: pwsh
         run: ./deploy/scripts/bump-version.ps1 -Check
+      # ★ 构建前预检（2026-12-31）：原来插件版本守卫在 publish（所有构建完成后）
+      #   才跑，1.7.2 整轮 CI 跑了 55 分钟才因 pyrt 漏升版本失败。这里提前到 plan，
+      #   失败时所有依赖 plan 的构建 job 都不会启动。
+      - name: 插件版本守卫（构建前）
+        if: startsWith(github.ref, 'refs/tags/release-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./deploy/scripts/check-release-plugin-versions.ps1 -Version '${{ steps.v.outputs.version }}'
+      # 静态载荷契约审计：新增源文件没登记 include/exclude 时，不等构建完再到
+      # publish 对账才发现，构建前就拦住。
+      - name: 载荷契约静态审计（构建前）
+        shell: pwsh
+        run: ./deploy/scripts/verify-payloads.ps1 -AuditOnly
+      - name: 预检同名正式 Release
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STATE=$(gh release view "$GITHUB_REF_NAME" --json isDraft -q '.isDraft' 2>/dev/null || echo missing)
+          if [ "$STATE" = "false" ]; then
+            echo "::error::同名正式 Release 已存在：$GITHUB_REF_NAME。不要重推同一 tag，请 bump 新版本。"
+            exit 1
+          fi
+          echo "Release 预检通过（$GITHUB_REF_NAME：$STATE）"
       - name: 解析范围
         id: scope
         shell: bash
@@ -261,28 +286,10 @@ jobs:
             fi
           done
 
-          # 守卫只看「真有内容改动」的插件（apiserver 版本跟壳走，守卫内会跳过）
-          # ★ 2026-12-13 修正：全量 release 不能拿 PCS 当守卫源。PCS 里混了
-          #   「上一版 Release 缺资产 → 本次强制重建」的单元，它们内容没变、
-          #   版本号当然也没变，会要求凭空升版本（1.5.11 实测：1.5.10 的
-          #   Release 从未生成，drpy/danmu/pyrt/ffmpeg 全被拉进来误报）。
-          #   真判据是 CHANGED（相对最近一个已发布 Release 的源码/打包脚本 diff）。
-          GUARD=""
-          GUARD_SRC="$ONLY"
-          [[ "$GITHUB_REF_NAME" == release-v* ]] && GUARD_SRC="$CHANGED"
-          for id in $(echo "$GUARD_SRC" | tr ',' ' '); do
-            case "$id" in tv-node|tv-python) continue ;; esac
-            [ "$id" = apiserver ] && continue
-            g="$id"; [ "$id" = danmu ] && g="danmu-api"
-            GUARD="${GUARD:+$GUARD,}$g"
-          done
-          [ "$TVPLUGINS" = "true" ] && GUARD="${GUARD:+$GUARD,}tv-node,tv-python"
-
           # 壳补丁号：1.2.23 → 23（模块版本用它：18.20.4.23 / 0.1.23）
           PATCH="${GITHUB_REF_NAME##*.}"
 
           echo "plugins_only=$ONLY" >> "$GITHUB_OUTPUT"
-          echo "guard=$GUARD" >> "$GITHUB_OUTPUT"
           echo "tvplugins=$TVPLUGINS" >> "$GITHUB_OUTPUT"
           echo "patch_version=$PATCH" >> "$GITHUB_OUTPUT"
           # ── 模块版本（v1.3.0 改版）─────────────────────────────────
@@ -513,11 +520,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # fetch-depth: 0：下面的「插件版本守卫」要 git diff 上一个 release tag，
-      # 默认的浅克隆拿不到历史，diff 会静默为空（= 守卫失效）。
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: 下载产物
         uses: actions/download-artifact@v4
         with:
@@ -660,52 +663,8 @@ jobs:
           set -euo pipefail
           [ "$(ls | wc -l)" -gt 0 ] && sha256sum * > SHA256SUMS.txt
 
-      # ── 插件版本守卫（2026-11-13）───────────────────────────────────────
-      # 背景：danmu-api / drpy / ffmpeg 的版本手写在 manifest，tv-node 的补丁号
-      # 依赖本地状态（CI 恒为 .1）。改了载荷忘了升版本 = 客户端按版本号判定
-      # 「已是最新」→ 新内容永远发不出去，而 CI 全绿（1.2.4/1.2.5 的 tv-node 就这样过）。
-      # 判据用**源码 diff**而不是 zip 的 sha：zip 带时间戳，重跑一次 sha 就变，
-      # 拿 sha 判会在每次重跑时误报。
-      - name: 计算本版有源码改动的插件单元
-        id: changed
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # 基线：最近一个已发布、且带 packages.json 的 Release。
-          # ★ 与 plan 用同一口径（含打包脚本），避免两处算法漂移。
-          BASE_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" \
-            -q '[.[] | select(.draft == false and .prerelease == false
-                 and ([.assets[].name] | index("packages.json")))] | .[0].tag_name' 2>/dev/null || true)
-          OUT="$(bash ./deploy/scripts/detect-changed-plugins.sh "${GITHUB_REF_NAME}" "${BASE_TAG:-}")"
-          CHANGED="$(printf '%s\n' "$OUT" | sed -n 's/^changed=//p')"
-          PREV="$(printf '%s\n' "$OUT" | sed -n 's/^prev=//p')"
-          # 构建 id → 守卫 id（danmu 命名不同）
-          GUARD=""
-          for id in $(echo "$CHANGED" | tr ',' ' '); do
-            case "$id" in tv-node|tv-python) continue ;; esac
-            g="$id"; [ "$id" = danmu ] && g="danmu-api"
-            GUARD="${GUARD:+$GUARD,}$g"
-          done
-          echo "changed=$GUARD" >> "$GITHUB_OUTPUT"
-          echo "prev=$PREV" >> "$GITHUB_OUTPUT"
-          echo "自 ${PREV:-（无）} 起有源码改动的插件单元：${GUARD:-无}"
-
-          if [ -n "${BASE_TAG:-}" ]; then
-            gh release download "$BASE_TAG" -p packages.json -O baseline-packages.json --clobber \
-              && echo "基线：$BASE_TAG" || echo "::warning::基线下载失败，守卫将跳过"
-          else
-            echo "::warning::找不到带 packages.json 的已发布 Release，守卫将跳过"
-          fi
-
-      - name: 插件版本守卫（改了源码必须升版本）
-        shell: pwsh
-        run: |
-          ./deploy/scripts/check-plugin-versions.ps1 `
-            -ChangedIds '${{ needs.plan.outputs.guard }}' `
-            -Version '${{ needs.plan.outputs.version }}' `
-            -BaselinePath 'baseline-packages.json'
+      # 插件版本守卫已在 plan 构建前跑过（check-release-plugin-versions.ps1），
+      # 这里不再重复。下面只做依赖最终产物的步骤。
 
       # ★ 更新说明进 Release 正文（2026-11-12 用户指出 1.2.0 页面上没有说明）。
       #   以前正文是纯静态资产表，用户只在应用内弹框里才看得到 CHANGELOG。

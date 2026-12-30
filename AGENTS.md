@@ -592,8 +592,9 @@ CI 一次全量约 **45 分钟额度**（Windows runner 2× 计费），且可�
 - **改了插件源码必须同时升插件版本**：`server/drpy` → `server/plugin-manifests/drpy.manifest.json`；
   `danmu-api` → 同名 manifest；ffmpeg → `server/build-plugin-ffmpeg.ps1`；
   tv-node → `tv-plugins-v<node>.<N+1>`。客户端只按版本号判断更新，**改了内容不升版本 =
-  用户永远收不到**，而 CI 可能全绿（发版 publish 由 `deploy/scripts/check-plugin-versions.ps1` 拦，
-  1.5.8 实测漏升 drpy 导致整轮 publish 失败）。本地预检：
+  用户永远收不到**，而 CI 可能全绿（本地 `verify.ps1 -Fast` 与 CI `plan` 构建前都会由
+  `deploy/scripts/check-release-plugin-versions.ps1` 自动取最新已发布 Release 基线并拦，
+  1.5.8 实测漏升 drpy 导致整轮 publish 失败）。只验单个插件也可手动：
   `./deploy/scripts/check-plugin-versions.ps1 -ChangedIds drpy -Version x.y.z -BaselinePath packages.json`
 
 完整契约见 [deploy/README.md](deploy/README.md)。

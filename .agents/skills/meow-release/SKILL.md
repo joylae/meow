@@ -45,8 +45,11 @@ description: 发布猫窝新版本时使用：打 release tag、跑 CI 发版、
 ## 标准流程（CI 发版）
 
 ```powershell
-./deploy/scripts/verify.ps1 -Fast        # 13 项门禁，必须全绿
+./deploy/scripts/verify.ps1 -Fast        # 全部门禁，必须全绿（含插件版本守卫）
 ```
+
+`verify.ps1` 会自动对照最新已发布 Release 检查「插件源码改了但 manifest 没升版本」；
+CI `release.yml` 的 `plan` 也会在构建前跑同一守卫，不再等到全部构建完成后的 publish 才失败。
 
 `verify.ps1` 里包含**载荷契约覆盖**审计：源目录新增文件既没 `include` 也没
 `exclude` 会直接红。构建后还会自动跑 `verify-payloads.ps1 -ArtifactDir`，

@@ -121,7 +121,8 @@ Check '全库脚本已被清单覆盖' {
         'deploy\scripts\build-plugins.ps1', # 插件单链路入口
         'deploy\scripts\release.ps1',       # 总编排入口（自身不被 units 引用）
         'deploy\scripts\sync-packages.ps1'  # CI 专用：把各插件 fnpack.json 汇总成 packages.json
-        'deploy\scripts\check-plugin-versions.ps1',  # CI 专用：插件改了源码但没升版本的守卫
+        'deploy\scripts\check-plugin-versions.ps1',  # 插件改了源码但没升版本的守卫
+        'deploy\scripts\check-release-plugin-versions.ps1',  # 发版前取基线并调用上面的守卫（本地/CI 共用）
         'deploy\scripts\gen-history.ps1'             # CI 专用：生成 updates/history.json
         'deploy\scripts\gen-altstore-source.ps1'     # CI 专用：生成侧载商店源清单 altstore-source.json
         'deploy\scripts\build-push-sources.ps1'      # 私仓专用：源导入镜像（独立版本线，不在 CI 链）
@@ -269,6 +270,16 @@ Check '版本号一致（10 处）' {
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $bump -Check 2>&1
     if ($LASTEXITCODE -ne 0) { throw ($out -join "`n       ") }
     ($out | Select-Object -Last 1)
+}
+
+# 发版前插件版本守卫：提前对照最新已发布 Release 的 packages.json，
+# 检查有源码改动的插件是否已升 manifest 版本（此前只在 CI publish 末尾才拦）。
+Check '插件版本守卫' {
+    $guardScript = Join-Path $root 'deploy\scripts\check-release-plugin-versions.ps1'
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $guardScript -AllowSkip 2>&1
+    $out | ForEach-Object { Write-Host "       $_" }
+    if ($LASTEXITCODE -ne 0) { throw '有源码改动的插件未升版本（详见上方）' }
+    '已对照最新已发布 Release 检查'
 }
 
 # 源导入镜像版本真源：source-pack.json 的 version 必须有、且是语义化版本。

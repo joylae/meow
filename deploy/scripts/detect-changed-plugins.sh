@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 输出「上一个 release-v* tag → HEAD」之间有源码改动的插件单元。
-# 供 release.yml 的 plan（决定构建范围）与 publish（版本守卫）共用：
+# 供 release.yml 的 plan（决定构建范围）使用：
 #   plan    → 只构建 apiserver + 有改动的插件，其余从上一版 Release 继承
-#   publish → 只对本次构建的插件做版本守卫
+#   （发版前插件版本守卫已由 check-release-plugin-versions.ps1 在 plan 前置执行，
+#   这里的 guard 输出保留给排查/手动脚本使用）
 #
 # 用法：detect-changed-plugins.sh [当前 tag]
 # 输出：prev=<tag> / changed=<构建 id,逗号分隔> / guard=<守卫 id,逗号分隔>

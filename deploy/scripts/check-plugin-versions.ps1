@@ -151,7 +151,8 @@ Write-Host ''
 Write-Host '规则：客户端只按版本号判断更新；改了内容不升版本 = 用户永远收不到这份更新。' -ForegroundColor Yellow
 Write-Host '修法：' -ForegroundColor Yellow
 Write-Host '  · danmu-api → server/plugin-manifests/danmu-api.manifest.json 的 version' -ForegroundColor Yellow
-Write-Host '  · drpy      → server/plugin-manifests/drpy.manifest.json 的 version' -ForegroundColor Yellow
+Write-Host '  · drpy / drpy-engines → server/plugin-manifests/drpy.manifest.json 的 version' -ForegroundColor Yellow
 Write-Host '  · ffmpeg    → server/build-plugin-ffmpeg.ps1 里的 version' -ForegroundColor Yellow
-Write-Host '  · tv-node   → 打 tv-plugins-v<node>.<N+1>（补丁号必须涨）' -ForegroundColor Yellow
+Write-Host '  · pyrt      → server/plugin-manifests/pyrt.manifest.json 的 version' -ForegroundColor Yellow
+Write-Host '  · tv-node / tv-python → 随壳版本自动对齐（确认 client/package.json 的 version 已升）' -ForegroundColor Yellow
 exit 1
