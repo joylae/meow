@@ -4593,7 +4593,7 @@ public class ApiServer {
                 builtinCms = true;
             }
             if (builtinCms && (directApi == null || directApi.isEmpty())) {
-                String msg = "红果短剧需要 Node 运行时（drpy 插件 / 端内 Node 模块未启动）；请到 设置→本机插件 检查";
+                String msg = "红果短剧需要 Node 运行时（drpy 插件 / 端内 Node 模块未启动）；请到 设置 → 运行时 / 本机插件 检查";
                 routes.HealthRoutes.record(site, false, msg, System.currentTimeMillis() - t0, 0);
                 return new JSONObject().put("code", -1).put("msg", msg).toString();
             }
@@ -9024,6 +9024,13 @@ public class ApiServer {
             base = js;
         }
         if (base == null || base.isEmpty()) return "";
+        /*
+         * 地址可能来自上次运行留下的 policy（TV 卸载 Node 模块后本机端口已关闭），
+         * 不能只看字符串非空就拼门面地址：否则红果会一路发到死端口，CmsSource
+         * 回退成单「最新更新」标签，用户既看不到真实原因也没有安装入口。
+         * 探活失败按未配置处理，让上层返回「需要 Node 运行时」。
+         */
+        if (!runtimeHealth(base)) return "";
         return base.replaceAll("/$", "") + path;
     }
 
@@ -9146,21 +9153,21 @@ public class ApiServer {
         boolean quickjsOnly = "quickjs".equals(loadPolicy().optString("jsRuntimeKind", ""))
                 || isLocalQuickJsBase(jsBase);
         if (quickjsOnly && isPark && parkRuntimeAddr().isEmpty()) {
-            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（Park 引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（Park 引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时\"}";
         }
         if (quickjsOnly && isHgx && hgxRuntimeAddr().isEmpty()) {
-            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（HGhubX 引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（HGhubX 引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时\"}";
         }
         if (quickjsOnly && isBili && biliRuntimeAddr().isEmpty()) {
-            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（B站引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（B站引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时\"}";
         }
         if (base.isEmpty()) {
             // park:/hgx:/cat:/bili: 缺的是 Node 引擎，别让用户去翻 jsRuntime 配置
             if (isCat) {
-                return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（猫源引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+                return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（猫源引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时\"}";
             }
             if (isBili) {
-                return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（B站引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+                return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（B站引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时\"}";
             }
             return (isPark || isHgx)
                     ? "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（Park/HGhubX 引擎）；请先启动 Node 运行时\"}"
@@ -9185,7 +9192,7 @@ public class ApiServer {
                     clearDrpyRuntimeState();
                     return "{\"code\":-1,\"msg\":"
                             + JSONObject.quote("该源需要 Node 运行时，但 drpy 不可达（" + drpyBase
-                            + "）；请到 设置→本机插件 检查 Node 运行时")
+                            + "）；请到 设置 → 运行时 / 本机插件 检查 Node 运行时")
                             + "}";
                 }
             }
@@ -25674,8 +25681,9 @@ public class ApiServer {
                 else if (api.startsWith("hpp:")) hppSites++;
                 else if (api.startsWith("cat:")) catSites++;
                 else if (api.startsWith("bili:")) biliSites++;
-                else if (api.endsWith(".py")) pySites++;
-                else if (api.endsWith(".js") || api.contains(".js?")) jsSites++;
+                else if (api.endsWith(".py") || api.startsWith("py:")) pySites++;
+                else if (api.endsWith(".js") || api.endsWith(".mjs") || api.contains(".js?")
+                        || api.startsWith("js:") || api.startsWith("node:")) jsSites++;
             }
             JSONArray packTables = new JSONArray();
             JSONObject pt = packSnap.optJSONObject("tables");
@@ -25684,6 +25692,8 @@ public class ApiServer {
                 while (it.hasNext()) packTables.put(it.next());
             }
 
+            RuntimeAvailability rtAvail = new RuntimeAvailability();
+            boolean nodeSites = parkSites + hgxSites + hppSites + catSites + biliSites > 0;
             JSONObject pv = new JSONObject()
                     .put("ok", true)
                     .put("dryRun", true)
@@ -25699,6 +25709,10 @@ public class ApiServer {
                     .put("hppSites", hppSites)
                     .put("catSites", catSites)
                     .put("biliSites", biliSites)
+                    // 本机运行时是否就绪：前端据此区分“本来就缺”与“已装好”
+                    .put("runtimeNodeReady", !nodeSites || rtAvail.node())
+                    .put("runtimeJsReady", jsSites == 0 || rtAvail.js())
+                    .put("runtimePyReady", pySites == 0 || rtAvail.py())
                     // 引擎源页：这次导入会不会顺带拉脚本/插件（预览里先让用户看见）
                     .put("parkSources", absolutizeSpec(doc.optString("parkSources", "").trim(), url))
                     .put("hgxSources", absolutizeSpec(doc.optString("hgxSources", "").trim(), url))
@@ -26047,7 +26061,7 @@ public class ApiServer {
     private static JSONObject catImportRemote(String url) throws Exception {
         String base = catRuntimeAddr();
         if (base.isEmpty()) {
-            throw new IOException("需要 Node 运行时（猫源引擎）；请到 设置→本机插件 安装并启动 Node 运行时");
+            throw new IOException("需要 Node 运行时（猫源引擎）；请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时");
         }
         HttpURLConnection c = (HttpURLConnection) new URL(
                 base.replaceAll("/$", "") + "/cat/import").openConnection();
@@ -26844,6 +26858,7 @@ public class ApiServer {
             JSONObject cfg = loadConfigSites();
             JSONArray sites = cfg.optJSONArray("sites");
             if (sites == null) return arr;
+            RuntimeAvailability rtAvail = new RuntimeAvailability();
             for (int i = 0; i < sites.length(); i++) {
                 JSONObject s = sites.optJSONObject(i);
                 if (s == null) continue;
@@ -26856,19 +26871,67 @@ public class ApiServer {
                 String runtime = unsupportedOf(probe);
                 if (runtime == null || runtime.isEmpty()) runtime = unsupportedOf(key);
                 boolean visible = siteVisible(probe);
-                // 可见但运行期失败过的站也要列出来：它的类能在，只是实例化/初始化失败
-                if (visible && (runtime == null || runtime.isEmpty())) continue;
+                String missingRuntime = runtimeMissingReason(api, rtAvail);
+                // 可见但运行期失败过、或缺运行时的站也要列出来：配置虽写入，但还用不了
+                if (visible && (runtime == null || runtime.isEmpty()) && missingRuntime.isEmpty()) continue;
                 arr.put(new JSONObject()
                         .put("key", key)
                         .put("name", s.optString("name", key))
                         .put("api", api)
                         .put("reason", runtime != null && !runtime.isEmpty()
-                                ? runtime : unsupportedReasonFor(api)));
+                                ? runtime
+                                : !missingRuntime.isEmpty() ? missingRuntime : unsupportedReasonFor(api)));
             }
         } catch (Throwable t) {
             core.LogBuffer.warn("sites", "读未生效站点失败：" + t);
         }
         return arr;
+    }
+
+    /** 单次 pending 计算内缓存运行时探活结果，避免每个站都重复请求 /health。 */
+    private static final class RuntimeAvailability {
+        private Boolean node;
+        private Boolean js;
+        private Boolean py;
+
+        boolean node() {
+            if (node == null) node = nodeEngineUsable();
+            return node;
+        }
+
+        boolean js() {
+            if (js == null) js = scriptRuntimeUsable();
+            return js;
+        }
+
+        boolean py() {
+            if (py == null) py = runtimeSupportsPy() || pyRuntimeUsable();
+            return py;
+        }
+    }
+
+    /** 脚本/引擎站当前缺什么运行时；不缺或不是脚本站返回空串。 */
+    private static String runtimeMissingReason(String api, RuntimeAvailability avail) {
+        String raw = api == null ? "" : api.trim();
+        if (raw.isEmpty()) return "";
+        String low = raw.toLowerCase(java.util.Locale.ROOT);
+        if (low.endsWith(".py") || low.startsWith("py:")) {
+            return avail.py() ? "" : "需要 Python 运行时（pyrt 或内嵌 CPython）";
+        }
+        if (low.startsWith("park:") || low.startsWith("hgx:") || low.startsWith("hpp:")
+                || low.startsWith("cat:") || low.startsWith("bili:")) {
+            if (avail.node()) return "";
+            String engine = low.startsWith("park:") ? "Park 引擎"
+                    : low.startsWith("hgx:") ? "HGhubX 引擎"
+                    : low.startsWith("hpp:") ? "HPP 引擎"
+                    : low.startsWith("cat:") ? "猫源引擎" : "B站引擎";
+            return "需要 Node 运行时（" + engine + "）";
+        }
+        if (low.endsWith(".js") || low.endsWith(".mjs") || low.contains(".js?")
+                || low.startsWith("js:") || low.startsWith("node:")) {
+            return avail.js() ? "" : "需要 JS 运行时（Node 或 QuickJS）";
+        }
+        return "";
     }
 
     /**

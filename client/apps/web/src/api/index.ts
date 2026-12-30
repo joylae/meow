@@ -2527,6 +2527,14 @@ export interface ConfigImportResult {
   pySites?: number
   jsSites?: number
   catSites?: number
+  parkSites?: number
+  hgxSites?: number
+  hppSites?: number
+  biliSites?: number
+  /** 本机运行时是否可用（预览时区分真实缺口与已就绪） */
+  runtimeNodeReady?: boolean
+  runtimeJsReady?: boolean
+  runtimePyReady?: boolean
   /** 这份配置自带的顶层 spider（dex jar），空 = 没有 */
   importedSpider?: string
   /** 本地当前的顶层 spider */

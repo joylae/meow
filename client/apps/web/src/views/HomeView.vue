@@ -25,10 +25,12 @@ import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport, isTvLargeLandscape } from '@/compat/deviceForm'
+import { currentShell, hasTvModule } from '@/compat/shell'
 import { cleanIntro } from '@/utils/introText'
 import { cacheDrop, cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
 import { listBiliDisliked } from '@/utils/biliInteract'
+import { missingRuntimeFromMessage, runtimeSetupForShell, type MissingRuntime } from '@/utils/runtimeError'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
 useReturnRestore('home')
@@ -80,6 +82,8 @@ const pagecount = ref(0)
 const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref('')
+/** 首页错误被识别为缺运行时后，交给模板显示端相关的安装指引与入口。 */
+const runtimeIssue = ref<MissingRuntime | null>(null)
 
 /** B 站源首页的伪胶囊：配置打开账号弹层；消息打开消息中心，都不切分类。 */
 const BILI_ACCOUNT_TID = '__bili_account__'
@@ -125,6 +129,23 @@ function isHongguoFallbackHome(h: { class?: HomeClass[] }): boolean {
 /** 默认分类永远跳过「配置」伪胶囊。 */
 function firstRealTid(cs: HomeClass[]): string {
   return cs.find((c) => !isBiliPseudo(c.type_id))?.type_id ?? ''
+}
+
+const runtimeGuide = computed(() => {
+  if (!runtimeIssue.value) return null
+  return runtimeSetupForShell(runtimeIssue.value, currentShell(), hasTvModule())
+})
+
+function emptyStateHint(): string {
+  if (runtimeGuide.value) return runtimeGuide.value.hint
+  if (isBiliSite.value && /登录/.test(error.value)) return '登录后可查看历史、动态、收藏、追番、稍后再看'
+  return '可以换个站点试试'
+}
+
+function openRuntimeSetup(): void {
+  const sec = runtimeGuide.value?.section
+  if (!sec) return
+  void router.push({ name: 'settings', query: { sec } })
 }
 
 /**
@@ -935,6 +956,7 @@ async function loadHome(retry = 0, silent = false) {
   if (!silent) {
     loading.value = true
     error.value = ''
+    runtimeIssue.value = null
   }
   try {
     const h = await fetchHome(siteAtStart)
@@ -948,12 +970,38 @@ async function loadHome(retry = 0, silent = false) {
     const nextList = h.list || []
     const nextFilters = normalizeFilterMap(h.filters)
     const meaningful = Boolean(nextClasses.length || nextList.length || Object.keys(nextFilters).length)
+    const backendMsg = String(h.msg || '').trim()
+    const backendFailed = Number(h.code || 0) < 0 || (!!backendMsg && !meaningful)
+    if (backendFailed) {
+      const runtimeNeed = missingRuntimeFromMessage(backendMsg)
+      if (silent) {
+        scheduleSilentHomeRetry(siteAtStart)
+        return
+      }
+      if (runtimeNeed) {
+        // 内置 B 站/红果源随 APK 启动，Node 可能还在解压/拉起：保留冷启动重试窗口，
+        // 但最终仍缺运行时就把后端原因转成可操作的安装提示，而不是"源失效"。
+        if ((isBiliSite.value || isHongguoKey(siteAtStart)) && retry < 5) {
+          const wait = [300, 500, 700, 900, 1200][retry] ?? 1200
+          await sleep(wait)
+          if (seq !== homeSeq || site.value !== siteAtStart) return
+          return loadHome(retry + 1, silent)
+        }
+        runtimeIssue.value = runtimeNeed
+        error.value = runtimeNeed === 'python' ? '需要 Python 运行时' : '需要 Node 运行时'
+        return
+      }
+      runtimeIssue.value = null
+      error.value = backendMsg || '该站点返回空数据（源可能已失效）'
+      return
+    }
     if (!meaningful && silent) {
       // 静默刷新拿到空对象（例如内置 B 站 Node 冷启动）：保留缓存里的分类/filters，退避重试
       scheduleSilentHomeRetry(siteAtStart)
       return
     }
     if (meaningful) {
+      runtimeIssue.value = null
       contentOffline.value = false
       clearSilentRetry()
       silentHomeFailed = false
@@ -2226,9 +2274,17 @@ watch(
       <EmptyState
         v-else
         icon="📭"
-        :title="error"
-        :hint="isBiliSite && /登录/.test(error) ? '登录后可查看历史、动态、收藏、追番、稍后再看' : '可以换个站点试试'"
+        :title="runtimeGuide ? runtimeGuide.title : error"
+        :hint="emptyStateHint()"
       >
+        <button
+          v-if="runtimeGuide?.actionLabel && runtimeGuide.section"
+          class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
+          data-tv-first
+          @click="openRuntimeSetup"
+        >
+          {{ runtimeGuide.actionLabel }}
+        </button>
         <button
           v-if="isBiliSite && /登录/.test(error)"
           class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
