@@ -23621,6 +23621,72 @@ public class ApiServer {
     }
 
     /**
+     * 引擎源页同步时读取单个文件：本地包内直接读盘，不再绕网络。
+     *
+     * <p>本地源包（如 meow-sources-hub 的 hpp/park 包）已经把 index.json 和
+     * 全部 .js 一起打包；配置里的远端 hppSources 只是上游来源说明，按它逐个
+     * 下载既慢又受网络波动影响。导入时能定位到包内同名源页目录就走本地。
+     */
+    private static String fetchEngineSourceText(String url, int timeoutMs, List<String> proxies) {
+        if (isLocalPackUrl(url)) {
+            String local = readLocalPackText(url);
+            if (local != null) return local;
+        }
+        return fetchTextAccel(url, timeoutMs, proxies);
+    }
+
+    /**
+     * 本地包里若带有配置声明的引擎源页目录（parkSources/hgxSources/hppSources），
+     * 返回包内目录的 file:// 地址；否则返回空串，仍按远端地址同步。
+     */
+    private static String localPackEngineSource(String configUrl, String ref) {
+        try {
+            if (!isLocalPackUrl(configUrl) || ref == null || ref.trim().isEmpty()) return "";
+            Path entry = localPackFileOf(configUrl);
+            Path root = localPackRootOfUrl(configUrl);
+            if (entry == null || root == null) return "";
+            String raw = ref.trim();
+            if (raw.regionMatches(true, 0, "file://", 0, 7)) {
+                Path p = Paths.get(URI.create(raw)).toAbsolutePath().normalize();
+                if (p.startsWith(root) && Files.isDirectory(p)) {
+                    String u = p.toUri().toString();
+                    return u.endsWith("/") ? u : u + "/";
+                }
+            }
+            String path = raw;
+            try {
+                URI u = URI.create(raw);
+                if (u.getPath() != null && !u.getPath().isEmpty()) path = u.getPath();
+            } catch (Throwable ignored) {
+            }
+            int q = path.indexOf('?');
+            if (q >= 0) path = path.substring(0, q);
+            path = path.replace('\\', '/');
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            int slash = path.lastIndexOf('/');
+            String seg = slash >= 0 ? path.substring(slash + 1) : path;
+            if (seg.endsWith(".json")) {
+                // manifest 形态（.../manifest.json）：按它的目录名找包内同名目录
+                String parent = slash > 0 ? path.substring(0, slash) : "";
+                int s2 = parent.lastIndexOf('/');
+                seg = s2 >= 0 ? parent.substring(s2 + 1) : parent;
+            }
+            if (seg.isEmpty() || !seg.matches("[A-Za-z0-9._-]+")) return "";
+            Path entryParent = entry.getParent();
+            if (entryParent == null) return "";
+            for (Path dir : new Path[]{entryParent.resolve(seg), root.resolve(seg)}) {
+                Path norm = dir.toAbsolutePath().normalize();
+                if (!norm.startsWith(root) || !Files.isDirectory(norm)) continue;
+                if (!Files.isRegularFile(norm.resolve("index.json"))) continue;
+                String u = norm.toUri().toString();
+                return u.endsWith("/") ? u : u + "/";
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    /**
      * 同步 Park 源脚本：{base}/index.json 列文件名，逐个拉到 {appData}/park-sources。
      *
      * <p>与 jar 下载同一套语义（源服务提供、客户端落盘、重导即更新），
@@ -23630,7 +23696,7 @@ public class ApiServer {
         int ok = 0;
         try {
             String b = base.trim().replaceAll("/$", "");
-            String idx = fetchTextAccel(b + "/index.json", 15000, proxies);
+            String idx = fetchEngineSourceText(b + "/index.json", 15000, proxies);
             if (idx == null || idx.trim().isEmpty()) return 0;
             JSONArray files = new JSONArray(idx);
             java.io.File dir = core.DataPaths.file("park-sources");
@@ -23655,7 +23721,7 @@ public class ApiServer {
             java.util.List<Future<Integer>> tasks = new ArrayList<>();
             for (String name : names) {
                 tasks.add(pool.submit(() -> {
-                    String txt = fetchTextAccel(b + "/" + name, 3000, proxies);
+                    String txt = fetchEngineSourceText(b + "/" + name, 3000, proxies);
                     if (txt == null || txt.trim().isEmpty()) return 0;
                     if (name.endsWith(".js") && !txt.contains("Park.register")) return 0;
                     java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
@@ -23692,7 +23758,7 @@ public class ApiServer {
         int ok = 0;
         try {
             String b = base.trim().replaceAll("/$", "");
-            String idx = fetchTextAccel(b + "/index.json", 15000, proxies);
+            String idx = fetchEngineSourceText(b + "/index.json", 15000, proxies);
             if (idx == null || idx.trim().isEmpty()) return 0;
             JSONArray files = new JSONArray(idx);
             java.io.File dir = core.DataPaths.file("hgx-sources");
@@ -23701,7 +23767,7 @@ public class ApiServer {
                 String name = files.optString(i, "").trim();
                 // 文件名白名单：<id>.json，id 允许反向域名（点/下划线/连字符）
                 if (!name.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.json")) continue;
-                String txt = fetchTextAccel(b + "/" + name, 20000, proxies);
+                String txt = fetchEngineSourceText(b + "/" + name, 20000, proxies);
                 if (txt == null || txt.trim().isEmpty()) continue;
                 String id = name.substring(0, name.length() - 5);
                 String bad = hgxPackProblem(id, txt);
@@ -23775,7 +23841,7 @@ public class ApiServer {
             boolean looksManifest = low.endsWith(".json") && !low.endsWith("/index.json");
             String idxUrl = looksManifest ? b : (b + "/index.json");
             String idxBase = looksManifest ? b.substring(0, b.lastIndexOf('/') + 1) : b + "/";
-            String idx = fetchTextAccel(idxUrl, 15000, proxies);
+            String idx = fetchEngineSourceText(idxUrl, 15000, proxies);
             if (idx == null || idx.trim().isEmpty()) return 0;
             java.io.File dir = core.DataPaths.file("hpp-sources");
             if (!dir.isDirectory() && !dir.mkdirs()) return 0;
@@ -23831,17 +23897,35 @@ public class ApiServer {
             }
             if (todo.isEmpty()) return 0;
 
+            /*
+             * 并发下载：142 个插件串行 × 每个 20s 超时 = 导入卡几分钟
+             * （实测 .78 的 hub-hpp 本地包走了远端 raw 地址，单次 160 秒）。
+             * 8 线程 + 本地包优先读盘，把同步耗时压回可接受范围。
+             */
+            final int workers = Math.min(8, todo.size());
+            ExecutorService pool = Executors.newFixedThreadPool(workers);
+            java.util.List<Future<Integer>> tasks = new ArrayList<>();
             for (String[] one : todo) {
-                String name = one[0];
-                String txt = fetchTextAccel(one[1], 20000, proxies);
-                if (txt == null || txt.trim().isEmpty()) continue;
-                if (!txt.contains("export const meta") || !txt.contains("export default")) {
-                    core.LogBuffer.warn("import", "hpp 插件 " + name + " 跳过：缺少 export const meta / export default");
-                    continue;
+                tasks.add(pool.submit(() -> {
+                    String name = one[0];
+                    String txt = fetchEngineSourceText(one[1], 20000, proxies);
+                    if (txt == null || txt.trim().isEmpty()) return 0;
+                    if (!txt.contains("export const meta") || !txt.contains("export default")) {
+                        core.LogBuffer.warn("import", "hpp 插件 " + name + " 跳过：缺少 export const meta / export default");
+                        return 0;
+                    }
+                    java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
+                            txt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    return 1;
+                }));
+            }
+            pool.shutdown();
+            pool.awaitTermination(120, TimeUnit.SECONDS);
+            for (Future<Integer> t : tasks) {
+                try {
+                    ok += t.get(1, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
                 }
-                java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
-                        txt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                ok++;
             }
         } catch (Throwable t) {
             core.LogBuffer.warn("import", "hpp-sources 同步失败：" + t);
@@ -25945,7 +26029,8 @@ public class ApiServer {
              */
             String parkSrc = doc.optString("parkSources", "").trim();
             if (!parkSrc.isEmpty()) {
-                int nPark = syncParkSources(parkSrc, proxies);
+                String localPark = localPackEngineSource(url, parkSrc);
+                int nPark = syncParkSources(localPark.isEmpty() ? parkSrc : localPark, proxies);
                 core.LogBuffer.info("import", "park-sources 同步 " + nPark + " 个脚本 ← " + parkSrc);
             }
 
@@ -25956,7 +26041,8 @@ public class ApiServer {
              */
             String hgxSrc = doc.optString("hgxSources", "").trim();
             if (!hgxSrc.isEmpty()) {
-                int nHgx = syncHgxSources(hgxSrc, proxies);
+                String localHgx = localPackEngineSource(url, hgxSrc);
+                int nHgx = syncHgxSources(localHgx.isEmpty() ? hgxSrc : localHgx, proxies);
                 core.LogBuffer.info("import", "hgx-sources 同步 " + nHgx + " 个包 ← " + hgxSrc);
             }
 
@@ -25966,7 +26052,8 @@ public class ApiServer {
              */
             String hppSrc = doc.optString("hppSources", "").trim();
             if (!hppSrc.isEmpty()) {
-                int nHpp = syncHppSources(hppSrc, proxies);
+                String localHpp = localPackEngineSource(url, hppSrc);
+                int nHpp = syncHppSources(localHpp.isEmpty() ? hppSrc : localHpp, proxies);
                 core.LogBuffer.info("import", "hpp-sources 同步 " + nHpp + " 个插件 ← " + hppSrc);
             }
 
