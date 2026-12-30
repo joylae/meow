@@ -120,6 +120,9 @@ export interface HomeResult {
   class?: HomeClass[]
   list?: VodItem[]
   filters?: Record<string, FilterGroup[]>
+  /** 后端失败时的可读原因（例如缺 Node 运行时/需要登录） */
+  msg?: string
+  code?: number
 }
 
 export interface FilterGroup {

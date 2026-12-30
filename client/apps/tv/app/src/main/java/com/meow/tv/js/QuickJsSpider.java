@@ -270,12 +270,12 @@ public final class QuickJsSpider {
         }
         String forced = runtimeOverride();
         if ("node".equals(forced)) {
-            throw block("该源在 ext 里指定了 runtime=node；需要 Node 运行时（设置→本机插件 安装并启动）");
+            throw block("该源在 ext 里指定了 runtime=node；需要 Node 运行时（设置 → 运行时 / 本机插件 安装并启动）");
         }
         if ("node".equals(runtime) && !"quickjs".equals(forced)) {
             throw block(
                     "该源依赖模块系统（" + (reason.isEmpty() ? "esm/npm" : reason) + "），QuickJS 无法执行；"
-                            + "请到 设置→本机插件 安装并启动 Node 运行时");
+                            + "请到 设置 → 运行时 / 本机插件 安装并启动 Node 运行时");
         }
     }
 

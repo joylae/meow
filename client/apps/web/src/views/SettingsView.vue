@@ -3610,6 +3610,13 @@ const importRuntimeHint = computed(() => {
   }
   return parts.join(' · ')
 })
+/** 导入体检后的下一步提示：PC 没有“运行时”分区，实际入口叫「本机插件」。 */
+const runtimeConfirmHint = computed(() => {
+  const shell = currentShell()
+  if (shell === 'tauri') return '到「设置 → 本机插件」确认并启动运行时'
+  if (shell === 'web') return '在后端部署里确认运行时服务已启动'
+  return '到「设置 → 运行时」确认并安装'
+})
 
 /**
  * 导入分两步：先预览（后端 dryRun，只算不写），看清会加什么/丢什么，再确认。
@@ -3658,6 +3665,13 @@ const cfgPreview = ref<{
   pySites: number
   jsSites: number
   catSites: number
+  parkSites: number
+  hgxSites: number
+  hppSites: number
+  biliSites: number
+  runtimeNodeReady: boolean
+  runtimeJsReady: boolean
+  runtimePyReady: boolean
   /** 配置自带的顶层 spider 与本地是否相同（空串 = 没有） */
   importedSpider: string
   localSpider: string
@@ -3682,6 +3696,33 @@ const cfgPreview = ref<{
   readMode: ImportMode
   readConflict: ImportConflict
 } | null>(null)
+
+/** 预览里的运行时依赖明细；与后端给出的就绪状态合并，避免“装了也提示缺”。 */
+const previewRuntimeSummary = computed(() => {
+  const p = cfgPreview.value
+  if (!p) return []
+  const rows: Array<{ label: string; count: number; ready: boolean }> = [
+    { label: 'Python 源', count: p.pySites, ready: p.runtimePyReady },
+    { label: 'JS 源', count: p.jsSites, ready: p.runtimeJsReady },
+    {
+      label: 'Node 引擎源',
+      count: p.parkSites + p.hgxSites + p.hppSites + p.catSites + p.biliSites,
+      ready: p.runtimeNodeReady,
+    },
+  ]
+  return rows
+    .filter((x) => x.count > 0)
+    .map((x) => `${x.label} ${x.count} 个${x.ready ? '' : '（缺运行时）'}`)
+})
+const previewRuntimeHasGap = computed(() => {
+  const p = cfgPreview.value
+  if (!p) return false
+  return (
+    (p.pySites > 0 && !p.runtimePyReady) ||
+    (p.jsSites > 0 && !p.runtimeJsReady) ||
+    (p.parkSites + p.hgxSites + p.hppSites + p.catSites + p.biliSites > 0 && !p.runtimeNodeReady)
+  )
+})
 
 /**
  * 「并入」是否被顶层 jar 冲突挡住。
@@ -4824,6 +4865,14 @@ async function doPreviewImport(urlOverride?: string) {
       pySites: r.pySites || 0,
       jsSites: r.jsSites || 0,
       catSites: r.catSites || 0,
+      parkSites: r.parkSites || 0,
+      hgxSites: r.hgxSites || 0,
+      hppSites: r.hppSites || 0,
+      biliSites: r.biliSites || 0,
+      // 老后端不返回这三项：undefined 按已就绪处理，避免误报缺口
+      runtimeNodeReady: r.runtimeNodeReady !== false,
+      runtimeJsReady: r.runtimeJsReady !== false,
+      runtimePyReady: r.runtimePyReady !== false,
       importedSpider: r.importedSpider || '',
       localSpider: r.localSpider || '',
       spiderSame: !!r.spiderSame,
@@ -10486,9 +10535,9 @@ onBeforeUnmount(() => {
             </span>
           </template>
           <template v-else>这个源没带程序包（继续用现在的）</template>
-          <template v-if="cfgPreview.pySites || cfgPreview.jsSites || cfgPreview.catSites">
-            ；其中 <span class="text-ink-2">{{ cfgPreview.pySites + cfgPreview.jsSites + cfgPreview.catSites }} 个站</span>
-            需要先装对应的「Python / Node 运行时」组件
+          <template v-if="previewRuntimeSummary.length">
+            ；其中 <span class="text-ink-2">{{ previewRuntimeSummary.join('、') }}</span>
+            <template v-if="previewRuntimeHasGap">，需要先装对应的「Python / Node 运行时」组件</template>
           </template>
         </p>
 
@@ -10791,7 +10840,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p v-if="importRuntimeHint" class="mt-1 text-warn">
-          {{ importRuntimeHint }}。安装对应运行时后，到「设置 → 运行时」确认，再点「检测全部」重试。
+          {{ importRuntimeHint }}。安装对应运行时后，{{ runtimeConfirmHint }}，再点「检测全部」重试。
         </p>
         <div class="mt-1.5 flex flex-wrap items-center gap-2">
           <button
