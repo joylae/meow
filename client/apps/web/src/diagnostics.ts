@@ -153,6 +153,9 @@ export function installDiagnostics() {
       })
       return res
     } catch (e: any) {
+      // 主动取消（切页/停播/前端 timeout controller）不是网络故障：单独标记，
+      // 日志层按 info 记，不能和真实断网混成同一条 warn。
+      const aborted = e?.name === 'AbortError' || /abort/i.test(String(e?.message || ''))
       recordNet({
         method,
         url,
@@ -160,7 +163,7 @@ export function installDiagnostics() {
         ok: false,
         ms: Math.round(performance.now() - t0),
         bytes: 0,
-        error: e?.message || String(e),
+        error: aborted ? 'aborted' : (e?.message || String(e)),
         at: Date.now(),
       })
       throw e
@@ -177,6 +180,10 @@ export function installDiagnostics() {
   ) {
     const t0 = performance.now()
     const u = typeof url === 'string' ? url : url.href
+    let aborted = false
+    this.addEventListener('abort', () => {
+      aborted = true
+    })
     this.addEventListener('loadend', () => {
       recordNet({
         method: String(method).toUpperCase(),
@@ -185,7 +192,7 @@ export function installDiagnostics() {
         ok: this.status >= 200 && this.status < 300,
         ms: Math.round(performance.now() - t0),
         bytes: Number(this.getResponseHeader('content-length') || 0) || 0,
-        error: this.status === 0 ? 'network error or aborted' : null,
+        error: aborted ? 'aborted' : this.status === 0 ? 'network error or aborted' : null,
         at: Date.now(),
       })
     })

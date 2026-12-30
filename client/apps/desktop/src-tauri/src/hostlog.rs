@@ -113,12 +113,47 @@ fn file_mtime_ms(path: &Path) -> u128 {
         .unwrap_or_else(now_ms)
 }
 
+fn is_python_exception_line(t: &str) -> bool {
+    let first = t.split(':').next().unwrap_or("");
+    !first.is_empty()
+        && first != "Error"
+        && first != "Exception"
+        && first != "Warning"
+        && !first.chars().any(|c| c.is_whitespace())
+        && (first.ends_with("Error") || first.ends_with("Exception"))
+}
+
 fn is_stack_line(line: &str) -> bool {
     let t = line.trim_start();
     t.starts_with("at ")
         || t.starts_with("Caused by:")
         || t.starts_with("Suppressed:")
         || (t.starts_with("... ") && (t.ends_with(" more") || t.ends_with("more")))
+        || t.starts_with("Traceback (most recent call last):")
+        || t.starts_with("File \"")
+        || t.starts_with("File '")
+}
+
+fn is_python_client_abort_line(t: &str) -> bool {
+    t.starts_with("ConnectionAbortedError:")
+        || t.starts_with("ConnectionResetError:")
+        || t.starts_with("BrokenPipeError:")
+}
+
+fn has_local_abort_text(s: &str) -> bool {
+    s.contains("你的主机中的软件中止了一个已建立的连接")
+        || s.contains("An established connection was aborted by the software in your host machine")
+        || s.contains("Software caused connection abort")
+        || s.contains("Socket write error")
+        || s.contains("Broken pipe")
+}
+
+fn is_python_client_abort_body(body: &str) -> bool {
+    body.contains("ConnectionAbortedError")
+        || body.contains("ConnectionResetError")
+        || body.contains("BrokenPipeError")
+        || body.contains("WinError 10053")
+        || body.contains("WinError 10054")
 }
 
 fn classify_plugin_line(line: &str) -> &'static str {
@@ -150,13 +185,31 @@ fn classify_plugin_line(line: &str) -> &'static str {
      */
     let proxy_client_abort = (t.starts_with("[api] /api/proxy/stream failed")
         || t.starts_with("[api] /proxy failed"))
-        && (t.contains("你的主机中的软件中止了一个已建立的连接")
-            || t.contains("An established connection was aborted by the software in your host machine")
-            || t.contains("Software caused connection abort")
-            || t.contains("Socket write error")
-            || t.contains("Broken pipe"));
+        && has_local_abort_text(t);
     if proxy_client_abort {
         return "info";
+    }
+    if is_python_client_abort_line(t) {
+        return "info";
+    }
+    if t.starts_with("Exception in thread") {
+        return "error";
+    }
+    /*
+     * 非代理接口的 `[api] <path> failed:` 是后端未捕获异常（真实 ERROR）；
+     * 代理路径失败仍沿用 warn（包含超时/真实断流），图像代理失败也已降成 warn；
+     * 旧后端在非代理接口留下的本地写断文案维持 warn，不臆断成 error。
+     */
+    let is_proxy_api = t.starts_with("[api] /api/proxy/stream failed")
+        || t.starts_with("[api] /proxy failed");
+    let is_image_proxy_api = t.starts_with("[api] /api/proxy/image failed");
+    if t.starts_with("[api] ")
+        && t.contains(" failed")
+        && !is_proxy_api
+        && !is_image_proxy_api
+        && !has_local_abort_text(t)
+    {
+        return "error";
     }
     let looks_warn = t.starts_with("WARN")
         || t.starts_with("WARNING")
@@ -217,18 +270,35 @@ fn fold_plugin_stderr(id: &str, mtime: u128, text: &str) -> Vec<String> {
         cause.clear();
     }
 
+    let mut py_traceback = false;
     for line in &lines[start..] {
         let trimmed = line.trim();
-        if is_stack_line(line) {
+        // Python 异常行只有在 traceback 上下文里才是堆栈末行；单独一行
+        // `ClassNotFoundException: ...` 仍要按异常正文走 warn/error/abort 分级。
+        let py_exc = py_traceback && is_python_exception_line(trimmed);
+        if is_stack_line(line) || py_exc {
             stack_frames += 1;
+            if trimmed.starts_with("Traceback (most recent call last):") {
+                py_traceback = true;
+            } else if py_exc {
+                py_traceback = false;
+            }
             if first_frame.is_empty() && trimmed.starts_with("at ") {
                 first_frame.push_str(&trimmed.chars().take(100).collect::<String>());
             }
-            if trimmed.starts_with("Caused by:") {
-                cause.push_str(&trimmed.chars().take(160).collect::<String>());
+            if trimmed.starts_with("Caused by:") || py_exc {
+                if cause.is_empty() {
+                    cause.push_str(&trimmed.chars().take(160).collect::<String>());
+                }
             }
             continue;
         }
+        // Python traceback 里的源码行/^^^^ 行是缩进的，不算独立日志
+        if py_traceback && (line.starts_with(' ') || line.starts_with('\t')) {
+            stack_frames += 1;
+            continue;
+        }
+        py_traceback = false;
         flush_stack(&mut entries, &mut stack_frames, &mut first_frame, &mut cause);
         // 第三方日志经常自己带时间戳/长 JSON；文本截断沿用旧上限 600，避免单行撑爆。
         let level = classify_plugin_line(trimmed).to_string();
@@ -236,6 +306,21 @@ fn fold_plugin_stderr(id: &str, mtime: u128, text: &str) -> Vec<String> {
         entries.push((level, body));
     }
     flush_stack(&mut entries, &mut stack_frames, &mut first_frame, &mut cause);
+
+    /*
+     * Python socketserver 的 `Exception occurred during processing of request`
+     * 是整段多行块，首行本身不含断开原因；折叠后的堆栈注记里才带
+     * ConnectionAbortedError / WinError 10053。整块都按 info 记，避免
+     * 客户端断开（尤其是 pyrt keep-alive）在 PC 日志里刷成 WARN。
+     */
+    for (level, body) in entries.iter_mut() {
+        if level.as_str() != "info"
+            && body.contains("Exception occurred during processing of request")
+            && is_python_client_abort_body(body)
+        {
+            *level = "info".to_string();
+        }
+    }
 
     entries
         .into_iter()
@@ -396,6 +481,46 @@ Caused by: java.io.IOException: CreateProcess error=2, 系统找不到指定的�
         assert!(rows[2].contains("|warn|plugin/apiserver|stderr: [api] /api/proxy/stream failed"), "{}", rows[2]);
         // 普通站点接口的同文案仍保留 warn：降噪只限代理流路径，不能顺手吞其他异常。
         assert!(rows[3].contains("|warn|plugin/apiserver|stderr: [api] /api/AppDrama2/play failed"), "{}", rows[3]);
+    }
+
+    #[test]
+    fn non_proxy_api_failure_is_error_but_python_client_abort_is_info() {
+        let api_rows = fold_plugin_stderr(
+            "apiserver",
+            1,
+            "[api] /api/health failed: java.net.SocketTimeoutException: timeout\n",
+        );
+        assert!(api_rows[0].contains("|error|"), "{}", api_rows[0]);
+
+        let py = "\
+Exception occurred during processing of request from ('127.0.0.1', 12345)
+Traceback (most recent call last):
+  File \"C:\\\\Python\\\\Lib\\\\socketserver.py\", line 692, in __init__
+    self.rfile = self.connection.makefile('rb', self.rbufsize)
+ConnectionAbortedError: [WinError 10053] 你的主机中的软件中止了一个已建立的连接
+----------------------------------------
+";
+        let rows = fold_plugin_stderr("pyrt", 1, py);
+        assert!(rows[0].contains("|info|"), "{:?}", rows);
+        assert!(rows[0].contains("ConnectionAbortedError"), "{:?}", rows);
+        assert!(rows[0].contains("堆栈折叠"), "{:?}", rows);
+        assert!(!rows.iter().any(|r| r.contains("self.rfile")), "源码行不应独立成条: {:?}", rows);
+
+        let real = "\
+Exception occurred during processing of request from ('127.0.0.1', 12345)
+Traceback (most recent call last):
+  File \"/app/handler.py\", line 1, in do_GET
+    raise ValueError('bad')
+ValueError: bad
+";
+        let real_rows = fold_plugin_stderr("pyrt", 1, real);
+        assert!(real_rows[0].contains("|warn|"), "{:?}", real_rows);
+        assert!(real_rows[0].contains("ValueError"), "{:?}", real_rows);
+
+        // 没有 traceback 上下文的单行异常不能被当成堆栈吞成 info
+        let lone = fold_plugin_stderr("spider", 1, "ClassNotFoundException: com.foo.Bar\n");
+        assert!(lone[0].contains("|warn|"), "{:?}", lone);
+        assert!(!lone[0].contains("堆栈折叠"), "{:?}", lone);
     }
 
     #[test]

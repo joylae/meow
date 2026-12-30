@@ -526,9 +526,12 @@ function applySuggestion() {
       if (u) void tryTranscode(u)
       break
     }
-    case 'open_logs':
-      void router.push({ name: 'logs' })
+    case 'open_logs': {
+      // 带错误码/诊断码跳日志页并直接过滤，用户不用在几千条里手工搜
+      const kw = failure.value?.code || diagnosis.value?.cause?.code || ''
+      void router.push(kw ? { name: 'logs', query: { kw } } : { name: 'logs' })
       break
+    }
     default:
       // none / refresh_danmaku / disable_source：这里没有对应入口，只展示
       break

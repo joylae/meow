@@ -974,6 +974,8 @@ export interface LogsInput {
 export interface LogEntry {
   id?: number
   at: number
+  /** 合并日志最后一次出现的时间；at 仍是首次时间（排序用） */
+  lastAt?: number
   level: string
   tag: string
   text: string
@@ -1012,7 +1014,7 @@ export function filterLogs(
     (e) =>
       (LEVEL_RANK[e.level] ?? 0) >= minRank &&
       (!tag || e.tag === tag) &&
-      (!since || (e.at || 0) >= since) &&
+      (!since || (e.lastAt ?? e.at ?? 0) >= since) &&
       (!kw ||
         (e.text || '').toLowerCase().includes(kw) ||
         (e.tag || '').toLowerCase().includes(kw)),
@@ -1025,6 +1027,7 @@ function collectClientEntries(): LogEntry[] {
   return [...readClientLogs(), ...readEvents()]
     .map((i) => ({
       at: Number(i.at) || 0,
+      lastAt: typeof i.lastAt === 'number' ? i.lastAt : undefined,
       level: String(i.level || 'info'),
       tag: String(i.tag || 'ui'),
       text: String(i.text || ''),
@@ -1099,6 +1102,7 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
         backend = (r.data.items || []).map((i: any) => ({
           id: typeof i.id === 'number' ? i.id : undefined,
           at: Number(i.at) || 0,
+          lastAt: typeof i.lastAt === 'number' ? i.lastAt : undefined,
           level: String(i.level || 'info'),
           tag: String(i.tag || ''),
           text: String(i.text || ''),
@@ -1148,7 +1152,7 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
       ? await fetchServerLogs({ file: true, lines: Math.min(input.limit || 200, 1000) }).catch(() => null)
       : since > 0
         // 增量：只拉 id 更大的（上限给够，过滤仍在本地做）
-        ? await fetchServerLogs({ since, limit: 500 }).catch(() => null)
+        ? await fetchServerLogs({ since, limit: 2000 }).catch(() => null)
         : await fetchServerLogs({ limit: 2000 }).catch(() => null)
     /*
      * 后端日志读不到时回退到客户端日志。
@@ -1184,6 +1188,7 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
     const all: LogEntry[] = raw.map((i: any) => ({
       id: typeof i.id === 'number' ? i.id : undefined,
       at: Number(i.at) || 0,
+      lastAt: typeof i.lastAt === 'number' ? i.lastAt : undefined,
       level: String(i.level || 'info'),
       tag: String(i.tag || ''),
       text: String(i.text || ''),

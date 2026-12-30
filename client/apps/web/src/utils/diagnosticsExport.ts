@@ -5,7 +5,7 @@
  * 避免两处各拼一份 client.json 导致字段口径漂移。
  */
 import { apiBase } from '@/api'
-import { readClientLogs, readEvents } from '@/api/logs'
+import { readClientLogs, readEvents, refreshNativeLogs } from '@/api/logs'
 import { iosSaveUrl } from '@/api/nativeBridge'
 import {
   buildDiagnosticSnapshot,
@@ -62,6 +62,8 @@ export function buildClientDiagnosticsSnapshot(
 export async function exportDiagnosticsBundle(
   env?: DiagnosticSnapshot | null,
 ): Promise<{ ok: boolean; message: string }> {
+  // PC 壳日志是异步缓存：导出前刷一次，否则用户没打开过日志页时诊断包缺 shell/插件日志
+  await refreshNativeLogs().catch(() => {})
   const snapshot = env ?? (await buildDiagnosticSnapshot().catch(() => null))
   const token =
     typeof localStorage !== 'undefined' ? localStorage.getItem('meow.authToken') || '' : ''

@@ -48,6 +48,9 @@ public final class LogRoutes {
                 || hit(path, "/api/cache")
                 || hit(path, "/api/library/stream")
                 || hit(path, "/api/transcode")
+                // 投屏接收端/粘贴板二维码状态：分别每 4 秒 / 2 秒轮询，不是故障信号
+                || hit(path, "/api/cast/receiver/pending")
+                || hit(path, "/api/pan/paste/status")
                 // 搜索轮询：一次搜索 1 秒一次快照，实测 21 行/次
                 || hit(path, "/api/search/task")
                 // 播放进度同步：5 秒一次，一集几百行
@@ -63,6 +66,14 @@ public final class LogRoutes {
     /** 基路径三态匹配：等于它 / 是它的子路径 / 带 query（`/api/cache?id=`）。 */
     private static boolean hit(String path, String base) {
         return path.equals(base) || path.startsWith(base + "/");
+    }
+
+    /**
+     * 预期长轮询路径：耗时本身就是协议行为，不参与 3 秒慢请求告警。
+     */
+    public static boolean isSlowWarnExempt(String path) {
+        if (path == null) return true;
+        return hit(path, "/api/pan/qrcode/poll");
     }
 
     /**

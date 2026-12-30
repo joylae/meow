@@ -415,12 +415,12 @@ public final class LogBuffer {
              * ★ 用 ISO 时间而不是 HH:mm:ss：落盘文件要能被**读回来**（见 tailFile），
              *   跨天后只有 HH:mm:ss 没法还原时间戳，AI 排查时又变成"不知道什么时候"。
              */
-            String line = ISO_TIME.format(new Date(System.currentTimeMillis())) + " "
+            String line = ISO_TIME.get().format(new Date(System.currentTimeMillis())) + " "
                     + level.toUpperCase(Locale.US) + " [" + tag + "] "
                     + text.replace("\n", " | ") + "\n";
             w.write(line);
             w.flush();
-            fileBytes += line.length();
+            fileBytes += line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
             if (fileBytes >= FILE_MAX && filePath != null) {
                 closeFile();
                 File old = new File(filePath.getAbsolutePath() + ".1");
@@ -458,44 +458,46 @@ public final class LogBuffer {
      * <p>行格式由 {@link #writeFile} 写入：{@code ISO时间 级别 [tag] 正文}。
      * 旧格式（只有 HH:mm:ss）解析不出时间戳的行会被跳过，不报错。
      *
-     * @param maxLines 最多返回多少行（最新的在前）
+     * @param maxLines 最多返回多少行（按时间升序：旧 → 新，与 query 一致）
      */
     public static JSONArray tailFile(int maxLines) throws org.json.JSONException {
         int cap = maxLines <= 0 ? 200 : Math.min(maxLines, 2000);
         JSONArray out = new JSONArray();
-        File f = filePath;
-        if (f == null) return out;
-        java.util.List<String> lines = new java.util.ArrayList<>();
-        // 先读 .1（更老的那份），再读当前文件；顺序即时间顺序
-        File older = new File(f.getAbsolutePath() + ".1");
-        if (older.isFile()) lines.addAll(readLines(older));
-        if (f.isFile()) lines.addAll(readLines(f));
-        int from = Math.max(0, lines.size() - cap);
-        for (int i = from; i < lines.size(); i++) {
-            String line = lines.get(i);
-            int sp1 = line.indexOf(' ');
-            if (sp1 <= 0) continue;
-            int sp2 = line.indexOf(' ', sp1 + 1);
-            if (sp2 <= 0) continue;
-            String ts = line.substring(0, sp1);
-            String level = line.substring(sp1 + 1, sp2);
-            int lb = line.indexOf('[');
-            int rb = lb >= 0 ? line.indexOf(']', lb) : -1;
-            if (lb < 0 || rb < 0) continue;
-            String tag = line.substring(lb + 1, rb);
-            String text = line.substring(Math.min(line.length(), rb + 1)).trim();
-            long at = 0;
-            try {
-                at = ISO_TIME.parse(ts).getTime();
-            } catch (Exception ignored) {
-                // 旧格式行：没有绝对时间，跳过（保留正文也不算错，但时间不可信）
-                continue;
+        synchronized (RING) {
+            File f = filePath;
+            if (f == null) return out;
+            java.util.List<String> lines = new java.util.ArrayList<>();
+            // 先读 .1（更老的那份），再读当前文件；顺序即时间顺序
+            File older = new File(f.getAbsolutePath() + ".1");
+            if (older.isFile()) lines.addAll(readLines(older));
+            if (f.isFile()) lines.addAll(readLines(f));
+            int from = Math.max(0, lines.size() - cap);
+            for (int i = from; i < lines.size(); i++) {
+                String line = lines.get(i);
+                int sp1 = line.indexOf(' ');
+                if (sp1 <= 0) continue;
+                int sp2 = line.indexOf(' ', sp1 + 1);
+                if (sp2 <= 0) continue;
+                String ts = line.substring(0, sp1);
+                String level = line.substring(sp1 + 1, sp2);
+                int lb = line.indexOf('[');
+                int rb = lb >= 0 ? line.indexOf(']', lb) : -1;
+                if (lb < 0 || rb < 0) continue;
+                String tag = line.substring(lb + 1, rb);
+                String text = line.substring(Math.min(line.length(), rb + 1)).trim();
+                long at = 0;
+                try {
+                    at = ISO_TIME.get().parse(ts).getTime();
+                } catch (Exception ignored) {
+                    // 旧格式行：没有绝对时间，跳过（保留正文也不算错，但时间不可信）
+                    continue;
+                }
+                out.put(new JSONObject()
+                        .put("at", at)
+                        .put("level", level.toLowerCase(Locale.US))
+                        .put("tag", tag)
+                        .put("text", text));
             }
-            out.put(new JSONObject()
-                    .put("at", at)
-                    .put("level", level.toLowerCase(Locale.US))
-                    .put("tag", tag)
-                    .put("text", text));
         }
         return out;
     }
@@ -549,8 +551,13 @@ public final class LogBuffer {
         return out;
     }
 
-    private static final SimpleDateFormat ISO_TIME =
-            new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US);
+    private static final ThreadLocal<SimpleDateFormat> ISO_TIME =
+            new ThreadLocal<SimpleDateFormat>() {
+                @Override
+                protected SimpleDateFormat initialValue() {
+                    return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US);
+                }
+            };
 
     /** 毫秒时间戳 → HH:mm:ss（面板里显示用）。 */
     public static String clock(long at) {

@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socketserver
 import sys
 import tempfile
 import threading
@@ -725,6 +726,27 @@ def _supervise(server, host, port, stop):
             return
 
 
+def _quiet_client_aborts(server):
+    """客户端 keep-alive 断开时 socketserver 会在服务线程打整段 traceback。
+
+    只屏蔽连接被对端关闭的三类异常（Windows WinError 10053/10054 等）；
+    其他服务异常仍交给 BaseServer.handle_error 正常打印。
+
+    安装成实例属性而不是子类：测试会把 ThreadingHTTPServer 替换成工厂函数，
+    直接继承会在导入/调用时炸掉；实例属性写法对真类和测试假对象都兼容。
+    """
+    def _handle_error(request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        socketserver.BaseServer.handle_error(server, request, client_address)
+
+    try:
+        server.handle_error = _handle_error
+    except Exception:
+        pass
+
+
 def _serve_with_supervisor():
     """外层重建循环：serve_forever 返回或抛错都重建，直到进程结束。"""
     attempt = 0
@@ -734,6 +756,7 @@ def _serve_with_supervisor():
         stop = threading.Event()
         try:
             server = ThreadingHTTPServer((BIND, PORT), Handler)
+            _quiet_client_aborts(server)
             # 在途请求不阻塞重绑：每个请求独立线程，长脚本不会卡住 accept
             server.daemon_threads = True
             threading.Thread(target=_supervise, args=(server, BIND, PORT, stop),
@@ -788,7 +811,9 @@ def serve(port=None, scripts_dir=None, drpy_upstream=None):
     if _HEAL_ENABLED:
         _serve_with_supervisor()
         return
-    ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
+    server = ThreadingHTTPServer((BIND, PORT), Handler)
+    _quiet_client_aborts(server)
+    server.serve_forever()
 
 
 if __name__ == "__main__":

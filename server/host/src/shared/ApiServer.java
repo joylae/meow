@@ -2024,7 +2024,7 @@ public class ApiServer {
         // ★ 2026-11-27：stdout 与环形缓冲用同一条判据——分片/健康检查/进度同步
         //   这些高频请求不再打。原来每个分片都打一行，而 compose 的 json-file
         //   没有轮转（没配 max-size），长片看几天就能把盘吃满。
-        boolean noisy = routes.LogRoutes.isNoisyPath(path);
+        boolean noisy = routes.LogRoutes.isNoisyPath(path) || "OPTIONS".equalsIgnoreCase(method);
         if (!noisy) {
             System.out.println("[req] " + method + " " + path);
             core.LogBuffer.info("req", method + " " + core.LogBuffer.scrub(path));
@@ -3109,22 +3109,25 @@ public class ApiServer {
                 }
                 return;
             }
-            Throwable root = unwrap(t);
             /*
-             * 客户端正常退出/切集时先断开连接，代理正在写的响应会抛本地 socket 中止
-             * （Windows: 你的主机中的软件中止了一个已建立的连接；POSIX: Broken pipe）。
-             * 这不是源站故障，不能写 stderr：PC 壳会把带 failed/Exception 的插件
-             * stderr 归成 WARN，正常退出就刷一屏假警告（2026-12-29 用户反馈）。
-             * 只认代理路径 + 明确的本地写断错误，上游连接失败/超时仍走下面的 error。
+             * 客户端正常退出/切集/切页时先断开连接，任何接口正在写的响应都会抛
+             * 本地 socket 中止（Windows: 你的主机中的软件中止了一个已建立的连接；
+             * POSIX/TV: Broken pipe）。这不是源站故障，不能写 stderr/ERROR：
+             * PC 壳会把带 failed/Exception 的插件 stderr 归成 WARN。
+             * 路由响应写回已统一包成 ClientAbortException（所有路径精确识别）；
+             * 代理流保留本地 socket 文案兜底；上游连接失败/超时仍走下面 error。
              */
-            if (("/proxy".equals(path) || "/api/proxy/stream".equals(path)) && isClientAbort(t)) {
+            boolean proxyPath = "/proxy".equals(path) || "/api/proxy/stream".equals(path);
+            if (isClientAbort(t) || (proxyPath && isLocalAbortMessage(t))) {
                 long now = System.currentTimeMillis();
                 if (now - CLIENT_ABORT_LOGGED_AT > 5000) {
                     CLIENT_ABORT_LOGGED_AT = now;
-                    core.LogBuffer.info("proxy", "客户端已断开连接（" + path + "）");
+                    core.LogBuffer.info(proxyPath ? "proxy" : "api",
+                            "客户端已断开连接（" + path + "）");
                 }
                 return;
             }
+            Throwable root = unwrap(t);
             // 消息只取第一行：VerifyError 的 getMessage 带整段 "Exception Details:
             // Location…"（实测 620B/条），直接拼会把一条错误撑成半屏
             core.LogBuffer.error("api", path + " → " + root.getClass().getSimpleName()
@@ -3147,7 +3150,7 @@ public class ApiServer {
              * 用户看到的是"整个应用卡死"，而日志里什么都没有。
              */
             long cost = System.currentTimeMillis() - reqT0;
-            if (!noisy && cost >= 3000) {
+            if (!noisy && cost >= 3000 && !routes.LogRoutes.isSlowWarnExempt(path)) {
                 core.LogBuffer.warn("req", method + " " + path + " " + cost + "ms（慢请求）");
             }
         }
@@ -3926,15 +3929,26 @@ public class ApiServer {
                 return f.get(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) != null;
             } catch (java.util.concurrent.TimeoutException te) {
                 // 不 cancel：让它继续在预热线程里跑完，下一次预热/搜索直接命中
+                try {
+                    core.LogBuffer.info("warmup", site + " 预热超时（保留懒加载）");
+                } catch (Throwable ignored) {
+                }
                 return false;
             } catch (Throwable t) {
                 /*
                  * 预热期就把"跑不起来的源"记进健康表：
                  * 冷启动后 /api/sites 立刻能看到 unsupported + 原因，
                  * 用户不用先点一次撞 500 才知道这个源在本构建里跑不了。
+                 * 同时把真实 init 异常写进环形日志——此前只在 logcat 里，
+                 * 面板里只剩一条 `[N] X skip`，排查时看不到原因。
                  */
+                String why = loadFailureChain(site, t);
                 try {
-                    recordHealth(site, false, 0L, loadFailureChain(site, t));
+                    recordHealth(site, false, 0L, why);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    core.LogBuffer.warn("warmup", site + " 预热未就绪：" + why);
                 } catch (Throwable ignored) {
                 }
                 return false;
@@ -9652,24 +9666,11 @@ public class ApiServer {
         return c;
     }
 
-    /**
-     * 客户端主动断开连接导致的写回失败（区别于上游源站 IOException）。
-     *
-     * <p>只有代理写回客户端的 socket/output 调用才包成这个类型；上游 read 仍是普通
-     * IOException，外层照常记 error。否则“Connection reset by peer”在两边都长得一样，
-     * 按文案匹配会误吞源站断流。
-     */
-    private static final class ClientAbortException extends IOException {
-        ClientAbortException(Throwable cause) {
-            super(cause == null ? null : cause.getMessage(), cause);
-        }
-    }
-
     private static void clientSendHeaders(HttpExchange ex, int code, long len) throws IOException {
         try {
             ex.sendResponseHeaders(code, len);
         } catch (java.io.IOException e) {
-            throw new ClientAbortException(e);
+            throw new routes.Api.ClientAbortException(e);
         }
     }
 
@@ -9677,7 +9678,7 @@ public class ApiServer {
         try {
             os.write(b, off, len);
         } catch (java.io.IOException e) {
-            throw new ClientAbortException(e);
+            throw new routes.Api.ClientAbortException(e);
         }
     }
 
@@ -9686,22 +9687,33 @@ public class ApiServer {
         try {
             c.close();
         } catch (java.io.IOException e) {
-            throw new ClientAbortException(e);
+            throw new routes.Api.ClientAbortException(e);
         }
     }
 
     /**
-     * 是否为客户端主动断开导致的本机写失败。
-     *
-     * <p>优先认 {@link ClientAbortException}（代理写回处精确包的类型）；再兜底
-     * 明确的本地 socket 写断文案，服务平台层包装。不能把裸的
-     * Connection reset / timeout 当成客户端断开——上游源站断流也会抛同样的
-     * IOException，必须继续进 error 日志。
+     * 是否为客户端主动断开导致的本机写失败（所有路由响应写回都会包成
+     * {@link routes.Api.ClientAbortException}；代理流转发写回也统一用这个类型）。
      */
     private static boolean isClientAbort(Throwable t) {
         Throwable c = t;
         for (int depth = 0; c != null && depth < 8; depth++) {
-            if (c instanceof ClientAbortException) return true;
+            if (c instanceof routes.Api.ClientAbortException) return true;
+            Throwable next = c.getCause();
+            if (next == c) break;
+            c = next;
+        }
+        return false;
+    }
+
+    /**
+     * 旧版/平台层可能未包装成 ClientAbortException 的本地 socket 写断文案兜底。
+     * 只在代理路径使用——上游源站断流也会抛 Connection reset/Broken pipe，
+     * 不能把非代理业务接口的 IOException 误吞成客户端断开。
+     */
+    private static boolean isLocalAbortMessage(Throwable t) {
+        Throwable c = t;
+        for (int depth = 0; c != null && depth < 8; depth++) {
             if (c instanceof java.io.IOException && c.getMessage() != null) {
                 String m = c.getMessage();
                 if (m.contains("你的主机中的软件中止了一个已建立的连接")
@@ -27062,9 +27074,14 @@ public class ApiServer {
             ex.getResponseHeaders().set("Content-Encoding", "gzip");
             ex.getResponseHeaders().set("Vary", "Accept-Encoding");
         }
-        ex.sendResponseHeaders(code, data.length);
-        ex.getResponseBody().write(data);
-        ex.close();
+        try {
+            ex.sendResponseHeaders(code, data.length);
+            ex.getResponseBody().write(data);
+            ex.close();
+        } catch (IOException e) {
+            // 响应写回失败（客户端已断开）与路由 Api.sendText 保持同一类型
+            throw new routes.Api.ClientAbortException(e);
+        }
     }
 }
 
