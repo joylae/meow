@@ -137,14 +137,15 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   const header = read('components/layout/AppHeader.vue')
   const tokens = readFileSync(TOKENS, 'utf8')
 
-  it('五个一级入口：首页 / 直播 / AI / 设置 / 我的（2026-11-30 方案 B）', () => {
-    // 用户二次裁定：片库是内容、收进「我的」页签（历史/收藏/片库，可横滑）；
-    // 设置是工具，回到一级入口。底栏放片库会和「我的」里的片库页签撞名。
+  it('五个一级入口：首页 / 直播 / AI / 音乐 / 我的（设置收进我的）', () => {
+    // 2026-12-31：音乐升为底栏一级入口；设置收进「我的」头部，与私密空间并列；
+    // 播放设置/其它工具页时底栏高亮「我的」；片库仍收在我的页签（历史/收藏/片库）。
     expect(tab).toContain('to="/"')
     expect(tab).toContain('to="/live"')
     expect(tab).toContain('to="/ai"')
-    expect(tab).toContain('to="/settings"')
+    expect(tab).toContain('to="/music"')
     expect(tab).toContain('to="/me"')
+    expect(tab).not.toContain('to="/settings"')
     expect(tab).not.toContain('to="/library"')
     expect(tab).toContain('@media (max-width: 639px)')
     // 透明玻璃风：薄纱 token 底 + 背景模糊（底色走 token，不用 color-mix）
@@ -209,12 +210,14 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(ai).toContain('data-tv-skip')
   })
 
-  it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-11-30 方案 B）', () => {
+  it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-12-31 调整）', () => {
     // 菜单只给 640–767（那段没有底部标签栏）；<640 撤掉，不留重复入口
     expect(header).toContain('relative md:hidden max-sm:hidden" data-more-menu')
-    // 2026-11-30 方案 B：设置回到底栏，片库进「我的」页签（历史/收藏/片库）
+    // 音乐升为底栏一级入口；设置收进「我的」页头，片库仍是我的页签（历史/收藏/片库）
     const me = read('views/MeView.vue')
     expect(me).toContain('<MeTabs')
+    expect(me).toContain("router.push({ name: 'settings' })")
+    expect(me).not.toContain("router.push({ name: 'music' })")
     const meTabs = read('components/common/MeTabs.vue')
     // 片库是独立路由，必须 push（压一条历史）：手机系统手势返回才能回到「我的」
     // 而不是跳过它直接退到进入前的页面（2026-12-02 反馈）；历史/收藏仍 replace
@@ -224,9 +227,10 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     // 片库页挂同一条页签（active=library），横滑/点击都能回历史/收藏
     const library = read('views/LibraryView.vue')
     expect(library).toContain('<MeTabs active="library" />')
-    expect(tab).toContain("const setActive = computed(() => String(route.name) === 'settings')")
-    // 我的高亮包含片库（它是我的页签之一，底栏仍要亮「我的」）
-    expect(tab).toContain("['me', 'history', 'favorites', 'library']")
+    expect(tab).not.toContain('setActive')
+    expect(tab).toContain("const musicActive = computed(() => String(route.name) === 'music')")
+    // 我的高亮包含片库与设置（它们都收在「我的」下，底栏仍亮「我的」）
+    expect(tab).toContain("['me', 'history', 'favorites', 'library', 'settings']")
     })
 })
 

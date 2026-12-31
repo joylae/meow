@@ -15,7 +15,11 @@ import { isLandscapeViewport } from '@/compat/deviceForm'
  * 做成卡片再点一次等于「…菜单 → 历史」换个地方，白加一格。
  * 所以历史/收藏用分段控件直接内嵌两个视图（`embedded`），点一下就到。
  *
- * <p><b>片库为什么是路由不是内嵌</b>：LibraryView 的目录层级写在 URL query
+ * <p><b>设置入口</b>（2026-12-31）：竖屏底栏把「设置」换成「音乐」后，设置收进
+ * 本页头部的「⚙ 设置」胶囊（与「🔒 私密空间」并列）；从底栏点「我的」即可一键
+ * 进设置，设置页仍高亮底栏「我的」。
+ *
+ * <p><b>为什么片库是路由不是内嵌</b>：LibraryView 的目录层级写在 URL query
  * 里并会整体覆盖 `router.replace({query})`，内嵌会把「我的」的 `?tab=` 抹掉
  * （翻两层目录页签就跳回历史）。所以片库保持独立路由，页签只做入口；
  * 片库页顶部也渲染同一条页签栏（MeTabs），三个分区在哪都可见。
@@ -91,10 +95,10 @@ useSwipeTabs(rootEl, {
       <button
         type="button"
         class="shrink-0 rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition hover:border-accent/40 hover:text-accent"
-        title="音乐与 KTV"
-        @click="router.push({ name: 'music' })"
+        title="设置"
+        @click="router.push({ name: 'settings' })"
       >
-        🎵 音乐
+        ⚙ 设置
       </button>
       <button
         type="button"

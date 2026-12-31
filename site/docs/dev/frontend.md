@@ -404,7 +404,7 @@ if (!v.paused && !v.seeking && watchedTickAt) {
 
 - **顶栏搜索是"输入框外形的按钮"**（`AppHeader.vue:404`，`sm:hidden`），点一下直达
   `/search`：手机先弹键盘再跳页是多余的一步，搜索页本来就有输入框、范围切换和最近搜索。
-- **底部标签栏**五入口：首页 / 直播 / AI / 设置 / 我的（`MobileTabBar.vue`）。中间 AI 是向上顶出的
+- **底部标签栏**五入口：首页 / 直播 / AI / 音乐 / 我的（`MobileTabBar.vue`；设置收进「我的」页头）。中间 AI 是向上顶出的
   异形球，绝对定位不占布局，左右各两项等宽。仅播放页与投屏接收页（ext-play）不渲染，
   直播页保留底栏（`App.vue` 的 `showTabBar` 判据）。
   页面底部留 `--tabbar-h`，值 = `calc(6rem + env(safe-area-inset-bottom))`（`tokens.css:1379`）。

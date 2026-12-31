@@ -90,7 +90,7 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 ### 手机 / 平板（触屏操作）
 
 同一个 APK 直接装在安卓手机或平板上（Android 8.0+）就是一台触屏客户端：
-首页、搜索、播放、弹幕与电视版一致，布局自动切竖屏，底部是「首页 / 直播 / AI / 设置 / 我的」导航。
+首页、搜索、播放、弹幕与电视版一致，布局自动切竖屏，底部是「首页 / 直播 / AI / 音乐 / 我的」导航（设置收进「我的」页头）。
 
 <img src="/screenshots/android-phone.png" alt="安卓手机上的 TV 版：顶栏站点与搜索、分类胶囊、海报墙与底部导航" width="720" height="1520" loading="lazy" decoding="async">
 
