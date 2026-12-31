@@ -27,8 +27,10 @@ describe('直播播放页：路由级协议对齐点播', () => {
   const app = readFileSync(APP, 'utf8')
   const ai = readFileSync(AI, 'utf8')
 
-  it('直播路由不渲染顶栏（与 isPlay 同款）', () => {
-    expect(app, 'App.vue 的 AppHeader 缺少 isLive 判断').toContain('!isPlay && !isLive')
+  it('网页直播保留顶栏，手动进入真全屏或伪全屏时隐藏导航', () => {
+    expect(app).toContain("isWebLive = computed(() => isLive.value && currentShell() === 'web')")
+    expect(app).toContain('!(isWebLive.value && inFullscreen.value)')
+    expect(app).toContain('showTabBar.value && (!isLive.value || isWebLive.value)')
   })
 
   it('直播页的 AI 悬浮球不显示（与 isPlay 同款）', () => {
@@ -164,7 +166,7 @@ describe('直播播放页：全屏协议', () => {
     expect(src, '缺少 pseudoFs 降级').toContain('pseudoFs')
   })
 
-  it('根容器 fixed inset-0（h-full 在 min-h-full 链上会塌成 0）', () => {
+  it('全屏和原生壳用 fixed inset-0（h-full 在 min-h-full 链上会塌成 0）', () => {
     expect(src, '根容器必须是 fixed inset-0').toMatch(/fixed inset-0/)
     // 反例：直播根用 h-full 时 MuMu 实测 main h=640 而根 h=0，画面只有声音
     expect(src, '根容器不能用 h-full 撑高').not.toMatch(
@@ -176,9 +178,9 @@ describe('直播播放页：全屏协议', () => {
 describe('直播播放页：旋转控制对齐点播', () => {
   const src = readFileSync(LIVE, 'utf8')
 
-  it('触屏进页面尝试横屏（与点播 tryLandscape 同款）', () => {
+  it('非网页端触屏进页面尝试横屏', () => {
     expect(src, '缺少 tryLandscape').toMatch(/async function tryLandscape\(/)
-    expect(src, 'onMounted 没调 tryLandscape').toMatch(/void tryLandscape\(\)/)
+    expect(src).toMatch(/if \(!web\) \{\s*void tryLandscape\(\)/)
     // 只对触屏生效，否则 PC 双击全屏会被转走
     expect(src, '缺少 isTouch 判定').toContain('(pointer: coarse)')
   })
@@ -207,9 +209,9 @@ describe('直播播放页：旋转控制对齐点播', () => {
     expect(src).toMatch(/shellSetOrientation\('portrait'\)/)
   })
 
-  it('竖屏兜底提示：提示 + 尝试横屏 + 竖屏继续', () => {
+  it('竖屏兜底提示提供全屏观看和竖屏继续', () => {
     expect(src, '缺少 portraitHint').toContain('const portraitHint = ref(false)')
-    expect(src, '提示里缺"尝试横屏"按钮').toContain('尝试横屏')
+    expect(src).toMatch(/@click="enterFullscreenFromHint"\s*>\s*全屏观看/)
     expect(src, '提示里缺"竖屏继续"').toContain('竖屏继续')
     // 提示不能铺满整块盖住底栏（点播踩过：铺满后按钮点不动）
     expect(src).toMatch(/v-if="portraitHint"[\s\S]{0,120}pointer-events-none absolute inset-0/)
@@ -236,7 +238,7 @@ describe('直播播放页：左上角返回（对齐点播）', () => {
     // 垂直非触摸 top-3/sm:top-4，触摸 safe-top + 0.75rem
     // （issue #22：写死 1rem 会让 PC 返回键被红绿灯热区吃掉）
     expect(seg).toContain('[backBtnLeft, backBtnTop]')
-    expect(src).toContain("import { isDesktopShell } from '@/compat/shell'")
+    expect(src).toMatch(/import \{[^}]*\bisDesktopShell\b[^}]*\} from '@\/compat\/shell'/)
     expect(src).toContain("'left-24'")
     expect(src).toContain("'left-4 sm:left-5'")
     expect(src).toContain("'top-3 sm:top-4'")

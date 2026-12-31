@@ -175,9 +175,8 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
       "const isPlay = computed(() => route.name === 'play' || route.name === 'extPlay')",
     )
     expect(app).toContain("const isShortPlay = computed(() => route.name === 'shortPlay')")
-    expect(app).toContain(
-      'const showTabBar = computed(() => !isPlay.value && !isShortPlay.value && !isMusic.value)',
-    )
+    expect(app).toContain('!isPlay.value && !isShortPlay.value && !isMusic.value && !(isWebLive.value && inFullscreen.value)')
+    expect(app).toContain('<MobileTabBar v-if="showTabBar"')
     expect(tokens).toContain('--tabbar-h: calc(6rem + env(safe-area-inset-bottom))')
     // 满屏画面（直播）只让开标签栏本体，不需要 6rem
     expect(tokens).toContain('--tabbar-clear')
@@ -185,7 +184,8 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   })
 
   it('沉浸刷剧隐藏全局顶栏/底栏/AI 球，只保留页面自己的退出与分类顶栏', () => {
-    expect(app).toContain('<AppHeader v-if="!isPlay && !isLive && !isShortPlay && !isMusic"')
+    expect(app).toContain('<AppHeader v-if="showHeader"')
+    expect(app).toContain('showHeader = computed(() => showTabBar.value &&')
     expect(app).toContain('desktop && (isPlay || isLive || isShortPlay || isMusic)')
     expect(app).toContain("route.name === 'shortPlay'")
     const sp = read('views/ShortPlayView.vue')

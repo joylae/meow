@@ -96,7 +96,7 @@ async function loadMpegts(): Promise<MpegtsCtor | null> {
 
 <script setup lang="ts">
 import { isBigScreenLandscape, isMobileForm, showPlayerBackButton } from '@/compat/deviceForm'
-import { isDesktopShell } from '@/compat/shell'
+import { currentShell, isDesktopShell } from '@/compat/shell'
 /**
  * 直播页。
  *
@@ -226,6 +226,7 @@ const activeUrl = ref('')
 const activeUrlHeaders = ref<Record<string, string> | undefined>(undefined)
 
 const router = useRouter()
+const web = currentShell() === 'web'
 
 /**
  * 离开直播页。
@@ -374,21 +375,7 @@ const isTouch = ref(
 // ---------------------------------------------------------------- 横竖屏锁
 
 /**
- * 进直播页 / 进全屏时把界面转横屏，退出时还原。
- *
- * <p>**完整对齐点播播放器**（VideoPlayer 的 tryLandscape / syncShellOrientation）。
- * 直播是"进页面即全屏播放"，与点播同一个形态，旋转语义没理由不一样 ——
- * 用户在手机上点进直播，该看到横屏铺满，而不是竖屏里一条 16:9。
- *
- * <p>三条路径，缺一条就出症状：
- *   ① 进页面（触屏 + 竖屏）→ 转横屏，记 `pageLandscape`
- *   ② 进全屏（竖屏）→ 转横屏，记 `rotatedByFs`；退出全屏 → 还原竖屏
- *   ③ 离开直播页 → 只要转过就还原竖屏（否则整个应用留在横屏）
- *
- * <p>为什么不只靠 `screen.orientation.lock()`：WebView 里没有真全屏上下文，
- * `lock()` 必然抛错（点播那边实测过「竖屏提示点着没反应」），必须走壳的
- * `meowTv.setOrientation`。网页端没有这个桥 → 静默失败 → 靠竖屏提示引导
- * 用户手动旋转。
+ * WebView 可能没有真全屏上下文，无法通过 screen.orientation.lock() 转屏。
  */
 function shellSetOrientation(mode: 'landscape' | 'portrait') {
   const b = (window as unknown as { meowTv?: { setOrientation?: (m: string) => void } }).meowTv
@@ -1657,7 +1644,7 @@ async function playChannel(ch: ChannelItem, opts?: { auto?: boolean }) {
   rememberLast()
   // 第一次起播时自动进全屏：电视的使用场景是"打开就看"。
   // 只做一次 —— 用户之后自己退出来再换台，不该又被弹回全屏。
-  if (!firstPlayDone) {
+  if (!web && !firstPlayDone) {
     firstPlayDone = true
     enterFullscreenIfPlaying()
   }
@@ -3925,12 +3912,12 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', onFsChange)
   // 横竖屏跟随（手机旋转时底栏出现/消失，横屏 TV 不受影响）
   window.addEventListener('resize', onWindowResize)
-  // 触屏进直播页先尝试横屏（与点播播放器同款：失败就出竖屏提示）
-  void tryLandscape().then(() => {
-    checkOrientation()
-    // 锁横屏成功后方向已变，再确认一次提示状态
-    window.setTimeout(checkOrientation, 600)
-  })
+  if (!web) {
+    void tryLandscape().then(() => {
+      checkOrientation()
+      window.setTimeout(checkOrientation, 600)
+    })
+  }
   // 方向键归属（__meowTvKeyOwner）由上面 watch(current) 维护，这里不再硬设：
   // 空态时必须有台在播才独占，否则遥控器选不中「返回/添加/重试」。
   // 菜单键 → 控制栏（直播没有 ↓ 唤出底栏这条路了）
@@ -4020,27 +4007,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!--
-    路由级满屏播放器 —— 与点播 /play 完全同构。
-
-    ★ 为什么不再有"页面 + 全屏切换"：App.vue 对 isLive 路由不渲染顶栏
-      （与 isPlay 同款），这个页面**生下来就是全屏的**。以前是"页面里嵌
-      预览播放器、再切伪全屏"，于是顶栏/侧栏/频道条都要在切换时藏一遍 ——
-      每一处都是投影仪 Chrome 66 上的兼容性地雷（toggleAttribute、
-      padding-inline 全在那条链路上死过）。没有切换，就没有这些雷。
-
-    ★ 选台入口只剩「分类-台」面板（OK / 控制栏「频道」按钮呼出）：
-      经典网络电视就是全屏画面 + 呼出式频道列表，常驻侧栏抢画面空间
-      还引入第二套焦点语义。
-  -->
-  <!--
-    ★ 根容器必须 fixed inset-0，不能用 h-full：
-      App 根是 min-h-full（min-height 撑高）+ main 是 flex 拉伸——这条链上
-      拉伸后的高度对本 WebView 的百分比子级不是 definite，h-full 解析成 0
-      （实测 MuMu 76：main h=640 而直播根 h=0，画面 0 高只有声音）。
-      点播全屏态正是 fixed inset-0 才躲开这条链，这里照抄。
-  -->
-  <div class="fixed inset-0 z-10 overflow-hidden bg-black">
+  <!-- 旧 WebView 无法从 min-h-full 的父级解析百分比高度，满屏时仍用固定定位。 -->
+  <div
+    class="z-10 overflow-hidden bg-black"
+    :class="web && !fullscreen ? 'absolute inset-x-0 top-0 bottom-[var(--tabbar-h)]' : 'fixed inset-0'"
+  >
     <!--
       空态 / 错误态 / 聚合中的返回入口。
       ★ 没有台在播时屏幕上原本没有任何可点的出口（顶栏被 isLive 隐藏），
@@ -4188,11 +4159,6 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
-      <!--
-        播放舞台。真全屏对象仍是它（requestFullscreen 锁横屏/藏系统栏）；
-        失败也不需要降级布局 —— 页面本身就是满屏的，pseudoFs 只剩
-        "通知 App 藏 AI 悬浮球"一个职责。
-      -->
       <!--
         舞台必须 `touch-action: none`（与点播 VideoPlayer 同款）。
         ★ 没有它时竖滑调音量/亮度是"看运气"的：内核会把按下当成页面滚动，
@@ -4465,7 +4431,9 @@ onBeforeUnmount(() => {
             v-if="!showGuide && !tvLandscape"
             class="meow-ctrl-bar meow-ctrl-mask absolute inset-x-0 bottom-0 z-30 px-3 pb-[calc(0.625rem+var(--tabbar-clear))] pt-10 sm:px-5 sm:pb-4 sm:pt-12"
             :class="showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0'"
+            :style="web ? { '--tabbar-clear': fullscreen ? 'env(safe-area-inset-bottom)' : '0px' } : undefined"
             data-ctrl-root
+            @click.stop
           >
             <div class="flex items-center gap-1.5 sm:gap-2">
               <!-- 播放/暂停：data-tv-primary 是 TV 焦点落点 -->

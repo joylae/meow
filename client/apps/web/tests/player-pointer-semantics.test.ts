@@ -8,7 +8,7 @@
  *   · pointerdown(touch) + dblclick(中区) → 暂停/播放
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 // 必须在 import VideoPlayer 之前把环境摆成"触屏设备"：
 // isTouch 是模块级 ref，导入时就定型。jsdom 的 matchMedia 是空壳。
@@ -117,6 +117,43 @@ it.each(['点播', '直播'])('%s 竖屏播放、旋转及退出全屏时不显�
     w.unmount()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  }
+})
+
+it('网页直播自动起播和换台保持页内播放，手动全屏后可退出', async () => {
+  vi.stubGlobal('innerWidth', 390)
+  vi.stubGlobal('innerHeight', 844)
+  const lock = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('screen', { orientation: { lock } })
+  vi.stubGlobal('fetch', async () => new Response('{}'))
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  const channels = ['一台', '二台'].map((name, i) => ({ name, urls: [`https://example.test/${i}.mp4`] }))
+  localStorage.setItem('meow.live.disk.v1', JSON.stringify({
+    at: Date.now(), groups: [{ site: 'playlist', site_name: '测试', group: '测试', channels }],
+  }))
+  const w = mount(LiveView, { global: { provide: { [routerKey]: {} } } })
+  try {
+    await flushPromises()
+    expect(play).toHaveBeenCalledOnce()
+    expect(lock).not.toHaveBeenCalled()
+    const video = w.get('video').element
+    expect(video.closest('.fixed')).toBeNull()
+    await w.get('[title="全屏"]').trigger('click')
+    await flushPromises()
+    expect(video.closest('.fixed')).not.toBeNull()
+    expect(lock).toHaveBeenCalledWith('landscape')
+    await w.get('[title="退出全屏"]').trigger('click')
+    await w.get('[title="下一个频道"]').trigger('click')
+    await flushPromises()
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(video.closest('.fixed')).toBeNull()
+    expect(w.find('[title="全屏"]').exists()).toBe(true)
+  } finally {
+    w.unmount()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   }
 })
 

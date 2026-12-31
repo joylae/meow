@@ -39,7 +39,7 @@ describe('直播页返回键：桌面壳避开窗口控件热区', () => {
   })
 
   it('按桌面壳身份切换返回键水平位置，而不是写死 left-4', () => {
-    expect(live).toContain("import { isDesktopShell } from '@/compat/shell'")
+    expect(live).toMatch(/import \{[^}]*\bisDesktopShell\b[^}]*\} from '@\/compat\/shell'/)
     expect(live).toContain('const backBtnLeft = computed(')
     expect(live).toContain('isDesktopShell()')
     // 与点播页顶栏同款 pl-24（6rem），不是随手给的 7rem/8rem

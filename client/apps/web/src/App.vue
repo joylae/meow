@@ -2,7 +2,7 @@
 import { onMounted, onBeforeUnmount, computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
-import { isTvShell } from '@/compat/shell'
+import { currentShell, isTvShell } from '@/compat/shell'
 import { getPrefs } from '@/stores/prefs'
 import {
   installThemeWatcher,
@@ -802,8 +802,8 @@ onBeforeUnmount(() => {
 })
 
 const isPlay = computed(() => route.name === 'play' || route.name === 'extPlay')
-/** 直播页：与播放页同构的路由级满屏页面（顶栏不渲染、底栏不显示） */
 const isLive = computed(() => route.name === 'live')
+const isWebLive = computed(() => isLive.value && currentShell() === 'web')
 /** 沉浸刷剧：全屏海报流，隐藏全局顶栏/底栏，保留页面自己的返回与分类顶栏 */
 const isShortPlay = computed(() => route.name === 'shortPlay')
 /** 音乐形态：独立沉浸页面，隐藏全局顶栏，页内保留「退出音乐」入口 */
@@ -820,18 +820,6 @@ watch(
 )
 
 /**
- * 手机底部标签栏（首页 / 直播 / AI / 音乐 / 我的；设置收进我的页头）。
- *
- * <p>播放页 / 沉浸刷剧不显示：那是整屏画面或海报流，底栏会盖住控制栏与下一张作品。
- * 直播页保留底栏 —— 它是一级入口，藏掉的话"直播"这格永远不亮，
- * 用户也回不到其它入口；直播自己的控制栏与频道面板用 --tabbar-clear 让位。
- * 音乐页也不显示：音乐是沉浸页面（有播放台 / 迷你条 / 退出音乐），底栏留着只会
- * 在竖屏占掉一整条高度并和播放台控件抢位置。
- * <p>只在 <640px 出现（组件内部 CSS 控制），桌面/电视不受影响。
- */
-const showTabBar = computed(() => !isPlay.value && !isShortPlay.value && !isMusic.value)
-
-/**
  * 是否有元素处于全屏（真全屏或伪全屏）。
  *
  * AI 悬浮按钮在伪全屏时必须一并隐藏：直播页的伪全屏是 z-50，低于 FAB 的
@@ -840,6 +828,10 @@ const showTabBar = computed(() => !isPlay.value && !isShortPlay.value && !isMusi
  */
 const pseudoFsActive = ref(false)
 const inFullscreen = ref(false)
+const showTabBar = computed(
+  () => !isPlay.value && !isShortPlay.value && !isMusic.value && !(isWebLive.value && inFullscreen.value),
+)
+const showHeader = computed(() => showTabBar.value && (!isLive.value || isWebLive.value))
 
 function syncFullscreen() {
   inFullscreen.value = !!document.fullscreenElement || pseudoFsActive.value
@@ -940,9 +932,9 @@ function reloadPage() {
   location.reload()
 }
 
-/** 横幅位置：有顶栏时贴着顶栏下沿；播放/直播/沉浸页没有全局顶栏，让开刘海。 */
+/** 横幅位置：有顶栏时贴着顶栏下沿，无顶栏时让开刘海。 */
 const netBannerStyle = computed(() => {
-  const fullscreen = isPlay.value || isLive.value || isShortPlay.value
+  const fullscreen = isPlay.value || (isLive.value && !showHeader.value) || isShortPlay.value
   return {
     top: fullscreen
       ? 'calc(env(safe-area-inset-top) + 0.5rem)'
@@ -1185,19 +1177,12 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
       <div class="absolute inset-0" :style="{ background: scrim }" />
     </div>
 
-    <!--
-      直播页与播放页同构：路由级满屏页面，顶栏不渲染。
-      ★ 原来直播靠 pseudoFsActive 动态藏顶栏 —— 那是在给"页面里嵌预览播放器
-        再切全屏"的错误结构打补丁，而且投影仪 Chrome 66 上这条链路死过
-        （toggleAttribute 是 Chrome 69+ API）。现在直播页本身就像 /play 一样
-        生下来就是满屏播放器，不存在"切全屏后顶栏还在"这个问题。
-    -->
     <!-- B4：无边框窗口的缩放热区（仅 Tauri 壳） -->
     <ResizeHandles v-if="desktop" />
     <!-- 播放/直播/沉浸刷剧/音乐模式没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
     <DesktopTopChrome v-if="desktop && (isPlay || isLive || isShortPlay || isMusic)" />
 
-    <AppHeader v-if="!isPlay && !isLive && !isShortPlay && !isMusic" class="relative z-20" />
+    <AppHeader v-if="showHeader" class="relative z-20" />
 
     <!--
       内核网络进程被回收 / 端内网关短暂断连的恢复横幅。
