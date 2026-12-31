@@ -120,8 +120,8 @@ describe('源码门禁', () => {
 
   it('后端 fresh=1 跳过 30 分钟缓存重抓，且只删自己登记的 inflight 标记', () => {
     expect(backend).toContain('boolean fresh = "1".equals(q.getOrDefault("fresh", ""))')
-    // 2026-11-29：末尾多了上/下分段参数 dmPart（综艺一期拆两集）
-    expect(backend).toContain('fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, dmPart)')
+    // 末尾参数扩成：分段 + 候选元数据输出（主请求为 mainPick）
+    expect(backend).toContain('fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, dmPart, mainPick)')
     // 主请求等预取超时后自己抓，不能把预取还没完成的标记删掉
     expect(backend).toContain('if (registered) DANMAKU_INFLIGHT.remove(cacheKey)')
   })
@@ -169,9 +169,9 @@ describe('截断总数（X-Danmaku-Total）全链路', () => {
     // 底层 fetchTencentXml/fetchIqiyiBulletXml 还有直连调用点（手动搜索、
     // loadDanmakuById），那些路径 set 完没人 remove。不清的话同线程下一次
     // 抓取若没触顶就会读到别人的总数（X-Danmaku-Total 报错数）。
-    const i = backend.indexOf('private static String runDanmakuSource')
+    const i = backend.indexOf('private static DmResult runDanmakuSource')
     expect(i).toBeGreaterThan(-1)
-    const body = backend.slice(i, i + 2600)
+    const body = backend.slice(i, i + 3200)
     const clear = body.indexOf('DANMAKU_TOTAL_TL.remove()')
     const firstFetch = Math.min(
       ...['fetchDanmakuFromAggregators(', 'fetchIqiyiByTitle(', 'fetchDanmakuFromTencent(']
@@ -245,17 +245,20 @@ describe('聚合结果不被单源覆盖（2026-11-16 复查）', () => {
     'utf8',
   )
 
-  it('缓存已是聚合时，单源要 2 倍才覆盖（否则同一集来回震荡）', () => {
+  it('缓存已是聚合时，单源要 2 倍才覆盖（匹配分相同前提）', () => {
     /*
-     * 腾讯 54535 vs 聚合 42293 = 1.29 倍会通过原来的 1.2 倍门槛，
-     * 把缓存覆盖回单源；下一次进来可用条数又从 42292 掉到 28046。
+     * 2026-12-31：覆盖判据改为 dmResultBetter —— 先比匹配分，同分时
+     * 聚合 ≥0.5 倍优先、单源要 ≥2 倍才反超，避免同一集来回震荡。
      */
     const i = backend.indexOf('private static String tellLaterIfBetter')
     expect(i).toBeGreaterThan(-1)
     const body = backend.slice(i, i + 2800)
-    expect(body).toContain('String curSrc = DANMAKU_SRC_CACHE.get(cacheKey)')
-    expect(body).toContain('"danmu_api".equals(curSrc)')
-    expect(body).toContain('cur * 2.0')
+    expect(body).toContain('dmResultBetter(cand.pick, cn, curPick, cur)')
+    expect(body).toContain('DANMAKU_PICK_CACHE')
+    const cmp = backend.slice(backend.indexOf('private static boolean dmResultBetter'),
+      backend.indexOf('private static boolean dmResultBetter') + 1200)
+    expect(cmp).toContain('oa && !ca')
+    expect(cmp).toContain('curCnt * 2')
   })
 })
 

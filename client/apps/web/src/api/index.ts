@@ -1701,6 +1701,16 @@ export interface DanmakuCandidate {
   platform?: string
   /** 抓取路径：direct=API 直连，aggregator=danmu_api/聚合站 */
   via?: 'direct' | 'aggregator'
+  /** 候选年份（后端从响应字段或名称解析，排序/筛选共用） */
+  year?: number
+  /** 统一候选评分（片名/季号/年份/集数覆盖/类型），越大越可信 */
+  matchScore?: number
+  /** 片名匹配档位：0 完全一致，1 包含/前缀，2 其他 */
+  matchTier?: number
+  /** 是否为解说/预告/花絮等非正片候选（前端默认隐藏、可切换） */
+  derivative?: boolean
+  /** 上/中/下分段（综艺一期拆两集） */
+  part?: string
 }
 
 /** 来源分组（后端按 label 聚合） */
@@ -1721,7 +1731,13 @@ export interface DanmakuSourceGroup {
  */
 export async function searchDanmaku(
   name: string,
-  opts?: { year?: string | number; episode?: string | number },
+  opts?: {
+    year?: string | number
+    episode?: string | number
+    /** 强制绕过后端搜索缓存重新抓取（前端「刷新」按钮） */
+    fresh?: boolean
+    part?: string
+  },
 ): Promise<{
   items: DanmakuCandidate[]
   sources: DanmakuSourceGroup[]
@@ -1732,6 +1748,8 @@ export async function searchDanmaku(
   // 并交给腾讯搜索按年份/集数打分；不传时保持原行为（按集号升序）。
   if (opts?.year != null && String(opts.year).trim()) q.set('year', String(opts.year).trim())
   if (opts?.episode != null && String(opts.episode).trim()) q.set('episode', String(opts.episode).trim())
+  if (opts?.part && String(opts.part).trim()) q.set('part', String(opts.part).trim())
+  if (opts?.fresh) q.set('fresh', '1')
   const done = spanStart('danmaku.search')
   try {
     const r = await request<{

@@ -52,28 +52,26 @@ describe('空态/失败反馈与立即重试', () => {
 describe('直取失败不串行长等：4 秒超时 + 并行 hedge', () => {
   const server = readRepo('server/host/src/shared/ApiServer.java')
 
-  it('直取超时缩短为 4 秒，1.5 秒未返回时后台并行标题搜索', () => {
+  it('直取超时 4 秒，同时立刻并行标题搜索竞争（不再 1.5 秒延迟/50 条门槛）', () => {
     expect(server).toContain('private static final int DANMAKU_DIRECT_TIMEOUT_MS = 4_000;')
-    expect(server).toContain('private static final long DANMAKU_DIRECT_HEDGE_DELAY_MS = 1_500L;')
     expect(server).toContain('private static final long DANMAKU_DIRECT_HEDGE_WAIT_MS = 9_000L;')
-    expect(server).toContain('Thread.sleep(DANMAKU_DIRECT_HEDGE_DELAY_MS);')
-    expect(server).toContain('if (directDone.get()) return;')
-    expect(server).toContain('hedgeStarted.set(true);')
     expect(server).toContain('hedgeDone.await(DANMAKU_DIRECT_HEDGE_WAIT_MS')
-    expect(server).toContain('if (hedgeXml[0] != null) xml = hedgeXml[0];')
+    expect(server).toContain('fbXml = hedgeXml[0] == null ? "" : hedgeXml[0];')
+    expect(server).toContain('dmResultBetter(fbPick, fbCount, directPick, directCount)')
+    expect(server).not.toContain('DANMAKU_DIRECT_HEDGE_DELAY_MS')
     expect(server).toContain('String body = fetchText(url, DANMAKU_DIRECT_TIMEOUT_MS')
   })
 
-  it('直取无数据（含合法空 XML）也走标题回退；快速失败立即走标题链', () => {
+  it('直取无数据（含合法空 XML）也走标题回退；始终参与竞争', () => {
     const i = server.indexOf('private static void handleDanmakuDirect')
     const end = server.indexOf('private static String safeDmHeaderParam', i)
     const body = server.slice(i, end > i ? end : i + 12000)
-    // 2026-12-30：判据从「xml 是否为空串」改成「有没有 <d> 弹幕」，
-    // 直取返回合法空 XML 但标题搜索有数据时也能正常回退。
-    expect(body).toContain('if ((directCount == 0 || lowDirect) && !clean.isEmpty()) {')
+    // 2026-12-30：判据从「xml 是否为空串」改成「有没有 <d> 弹幕」；
+    // 2026-12-31：普通直取只要有片名就与标题链竞争，不再分 0 条/低条数。
+    expect(body).toContain('if (!clean.isEmpty()) {')
     expect(body).toContain('directValidEmpty')
-    expect(body).toContain('} else {\n                // 直取快速失败')
-    expect(body).toContain('directDone.set(true);')
+    expect(body).toContain('boolean searchBetter = fbCount > 0 && (directCount <= 0')
+    expect(body).toContain('} else if (directValidEmpty) {')
   })
 })
 

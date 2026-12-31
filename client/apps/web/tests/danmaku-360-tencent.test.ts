@@ -146,14 +146,13 @@ describe('自动播放的降级顺序可配（danmakuOrder）', () => {
     expect(API).toContain('fetchDanmakuFromTencent')
   })
 
-  it('★ 后台补全只在条数明显更多时覆盖（避免无意义抖动）', () => {
-    const body = region('private static String tellLaterIfBetter', 1600)
-    // 1.2 倍门槛：7978 → 8100 这种差异不值得换一次缓存
-    expect(body).toContain('1.2')
+  it('★ 后台补全改为匹配分优先、同分再比完整度（不再单纯按条数）', () => {
+    const body = region('private static String tellLaterIfBetter', 2200)
+    // 统一候选评分：匹配分优先，同分再看聚合/单源完整度；不再有旧 1.2 倍条数门槛
+    expect(body).toContain('dmResultBetter')
+    expect(body).toContain('DANMAKU_PICK_CACHE')
     // 后台线程必须是 daemon，不能拖住 JVM 退出
-    // 窗口 8000：函数变长后 setDaemon 在 7054 字符处（按 CRLF 计），
-    // 7000 的旧窗口会假红（断言本身仍要求 daemon，没有放宽语义）。
-    const auto = region('private static String fetchDanmakuAuto0', 14000)
+    const auto = region('private static String fetchDanmakuAuto0', 18000)
     expect(auto).toContain('setDaemon(true)')
     // 线程池必须在提交后 shutdown，否则 core 线程永不退出（本轮 A/B 验证）
     expect(auto).toContain('pool.shutdown()')
@@ -259,17 +258,17 @@ describe('首屏等待预算（调序后"出弹幕慢了"的根因）', () => {
     expect(loop).not.toContain('+ 6_000L')
   })
 
-  it('后台补全的覆盖门槛在 tellLaterIfBetter：单源 1.2 倍、聚合 0.5 倍', () => {
-    // 2026-11-16：覆盖逻辑抽成了独立函数（跑完的源都走它），日志也跟着过去；
-    // 聚合放宽到 0.5 倍是因为 cap=60000 后单源"总条数"反而更大
-    // （腾讯 54535 里 31% 超出片长，聚合 42293 几乎都在片长内）。
+  it('后台补全的覆盖判据：匹配分优先（dmResultBetter），同分时聚合 0.5 倍 / 单源不反超', () => {
     const fn = region('private static String tellLaterIfBetter', 2600)
     expect(fn).toContain('bg-upgrade')
-    expect(fn).toContain('isAgg')
-    expect(fn).toMatch(/cur \* 1\.2/)
-    expect(fn).toMatch(/cur \* 0\.5/)
+    expect(fn).toContain('dmResultBetter')
+    expect(fn).toContain('DANMAKU_PICK_CACHE')
+    const cmp = region('private static boolean dmResultBetter', 1200)
+    expect(cmp).toContain('"aggregator".equals(cand.source)')
+    expect(cmp).toMatch(/candCnt \* 2 >= curCnt/)
+    expect(cmp).toMatch(/candCnt >= curCnt \* 2/)
     // 调用点仍在并发收尾里
-    const loop = region('private static String fetchDanmakuAuto0', 12000)
+    const loop = region('private static String fetchDanmakuAuto0', 18000)
     expect(loop).toContain('tellLaterIfBetter(')
   })
 })

@@ -7390,6 +7390,8 @@ function openDmSearch() {
   showDmSearch.value = true
   // 兜底：片名是后到的（路由 query 更新）或之前为空时，打开面板即填好片名
   if (!dmKeyword.value.trim()) dmKeyword.value = showName.value
+  // 年份小框默认跟详情页年份；用户手动改过后不覆盖
+  if (!dmYearManual) dmYear.value = (props.seriesYear || '').trim()
   /*
    * 已有上一次搜索结果时，打开面板直接定位到当前集（2026-11-09）。
    * 否则长番切集后打开面板仍停在上一集的滚动位置，用户还得自己翻。
@@ -7488,6 +7490,42 @@ watch(showName, (n) => {
   const cur = dmKeyword.value.trim()
   if (!cur || cur === dmKeywordAuto) dmKeyword.value = n
   dmKeywordAuto = n
+})
+
+/**
+ * 手动搜索的年份小框：默认取详情页年份（props.seriesYear），可手动改/清空。
+ *
+ * <p>详情年份可能来自有误的源站数据（同名不同年版，如新聊斋 2005/2026），
+ * 所以这里必须是可编辑输入；用户改成别的剧名时自动年份也要清掉，不能把
+ * 上一部剧的年份带到新关键词上。
+ */
+const dmYear = ref((props.seriesYear || '').trim())
+let dmYearAuto = dmYear.value
+let dmYearManual = false
+watch(
+  () => props.seriesYear,
+  (v) => {
+    const s = String(v || '').trim()
+    if (!dmYearManual || !dmYear.value.trim()) {
+      dmYear.value = s
+      dmYearAuto = s
+      if (!s) dmYearManual = false
+    }
+  },
+)
+function onDmYearInput() {
+  dmYearManual = true
+  // 只允许 4 位数字；输入过程不做硬截断报错，搜索时再校验
+  dmYear.value = dmYear.value.replace(/[^\d]/g, '').slice(0, 4)
+}
+watch(dmKeyword, (kw) => {
+  const k = kw.trim()
+  if (!k) return
+  // 关键词被改成别的剧（既不是当前片名，也不是自动填入值）→ 清掉自动带出的旧年份
+  if (!dmYearManual && dmYear.value.trim() && k !== showName.value && k !== dmKeywordAuto) {
+    dmYear.value = ''
+    dmYearAuto = ''
+  }
 })
 const dmResults = ref<DanmakuCandidate[]>([])
 const dmSearching = ref(false)
@@ -7745,8 +7783,15 @@ function showDmHint(msg: string) {
   clearTimeout(dmHintTimer)
   dmHintTimer = window.setTimeout(() => (dmHint.value = ''), 3200)
 }
-/** 来源筛选：null = 全部；否则按 label + via 精确筛选 */
-const dmSourceFilter = ref<{ label: string; via: 'direct' | 'aggregator' } | null>(null)
+/** 来源筛选：null = 全部；{via} = 全部直连/全部聚合；{label,via} = 指定平台通道 */
+type DmSourceFilter = { label?: string; via?: 'direct' | 'aggregator' } | null
+const dmSourceFilter = ref<DmSourceFilter>(null)
+/** 默认只看正片（隐藏解说/预告/花絮等衍生候选），可关闭；老后端无 derivative 字段时不误杀 */
+const dmOnlyMain = ref(true)
+/** 默认只看目标年份（候选年份未知的保留，已知错年的后端已硬过滤） */
+const dmOnlyYear = ref(true)
+/** 只看当前集：默认关，开启后有当前集候选才收窄 */
+const dmOnlyCurrentEp = ref(false)
 /** 后端返回的分类分组（已含中文 label 与 direct/aggregator 计数） */
 const dmServerSources = ref<DanmakuSourceGroup[]>([])
 /** 后端给的固定胶囊顺序（采集站/爱爱/腾疼/悠悠/哔哔/茫茫） */
@@ -7777,48 +7822,80 @@ function dmCandidateVia(item: { via?: string }): string {
   return item.via === 'aggregator' ? 'aggregator' : item.via === 'direct' ? 'direct' : ''
 }
 
+const dmTargetYear = computed(() => {
+  const n = parseInt(dmYear.value.trim(), 10)
+  return n >= 1900 && n <= 2099 ? n : 0
+})
+
+/** 候选的集号（未知返回 0，不参与当前集筛选） */
+function candidateEpNo(r: DanmakuCandidate): number {
+  const n = Number(r.episode)
+  return Number.isFinite(n) && n > 0 && n < 9999 ? n : 0
+}
+
+/**
+ * 基础筛选（只看正片 / 只看目标年份 / 只看当前集），不含来源胶囊。
+ * 胶囊计数也从这里算：数字必须等于点进去能看到的条数（2026-11-04 教训）。
+ */
+const dmBaseFiltered = computed(() => {
+  let arr = dmResults.value
+  if (dmOnlyMain.value) arr = arr.filter((r) => !r.derivative)
+  if (dmOnlyYear.value && dmTargetYear.value > 0) {
+    // 年份未知的候选（别名/缺字段）保留，避免误杀
+    arr = arr.filter((r) => !r.year || r.year === dmTargetYear.value)
+  }
+  if (dmOnlyCurrentEp.value) {
+    const ep = currentEpNo() || episodeFromTitle()
+    if (ep > 0) arr = arr.filter((r) => candidateEpNo(r) === ep)
+  }
+  return arr
+})
+
 /**
  * 胶囊列表。
  *
  * 先铺后端给的固定 6 个（采集站/爱爱/腾疼/悠悠/哔哔/茫茫），
- * 再追加本次额外抓到的平台。每个胶囊带两个计数：
+ * 再追加本次额外抓到的平台；计数按当前基础筛选后的结果实时计算，
+ * 0 条平台隐藏（不再摆一排灰色 0）。
  *   direct     —— API 直连
  *   aggregator —— danmu_api / 聚合站
- * 两者用不同颜色，数据不混。
  */
 const dmSources = computed(() => {
   const byLabel = new Map<string, { direct: number; aggregator: number }>()
-  if (dmServerSources.value.length) {
-    for (const g of dmServerSources.value) {
-      byLabel.set(g.label, {
-        direct: g.direct ?? 0,
-        aggregator: g.aggregator ?? 0,
-      })
-    }
-  } else {
-    for (const r of dmResults.value) {
-      const lb = sourceOf(r)
-      const cur = byLabel.get(lb) || { direct: 0, aggregator: 0 }
-      cur[viaOf(r)]++
-      byLabel.set(lb, cur)
-    }
+  // 保留服务端返回的源顺序（未命中固定顺序时也有稳定排列）
+  for (const g of dmServerSources.value) {
+    if (!byLabel.has(g.label)) byLabel.set(g.label, { direct: 0, aggregator: 0 })
+  }
+  for (const r of dmBaseFiltered.value) {
+    const lb = sourceOf(r)
+    const cur = byLabel.get(lb) || { direct: 0, aggregator: 0 }
+    cur[viaOf(r)]++
+    byLabel.set(lb, cur)
   }
 
   const order: string[] = []
   for (const lb of dmFixedLabels.value) order.push(lb)
   for (const lb of byLabel.keys()) if (!order.includes(lb)) order.push(lb)
 
-  return order.map((label) => {
-    const c = byLabel.get(label) || { direct: 0, aggregator: 0 }
-    return { label, direct: c.direct, aggregator: c.aggregator, total: c.direct + c.aggregator }
-  })
+  return order
+    .map((label) => {
+      const c = byLabel.get(label) || { direct: 0, aggregator: 0 }
+      return { label, direct: c.direct, aggregator: c.aggregator, total: c.direct + c.aggregator }
+    })
+    .filter((s) => s.total > 0)
 })
 
-/** 当前筛选后要展示的候选（后端已排好序：episode 升序 → direct 优先） */
+/** 全部直连 / 全部聚合的合计（用于顶部两个总胶囊） */
+const dmDirectTotal = computed(() => dmSources.value.reduce((n, s) => n + s.direct, 0))
+const dmAggTotal = computed(() => dmSources.value.reduce((n, s) => n + s.aggregator, 0))
+
+/** 当前来源胶囊筛选后要展示的候选（后端已按年份/评分/episode 排好序） */
 const dmFiltered = computed(() => {
   const f = dmSourceFilter.value
-  if (!f) return dmResults.value
-  return dmResults.value.filter((r) => sourceOf(r) === f.label && viaOf(r) === f.via)
+  if (!f) return dmBaseFiltered.value
+  return dmBaseFiltered.value.filter(
+    (r) => (!f.label || sourceOf(r) === f.label) && (!f.via || viaOf(r) === f.via),
+  )
 })
 
 /** 把 host 压成短标签 */
@@ -7853,7 +7930,7 @@ const dmRenderArea = computed(() => {
  * 而不是从头翻（2026-11-04 用户要求）。
  * 列表是 v-for 重渲染，必须等一帧再找行。
  */
-watch(dmSourceFilter, () => {
+watch([dmSourceFilter, dmOnlyMain, dmOnlyYear, dmOnlyCurrentEp], () => {
   void nextTick(focusDmCurrentEp)
   window.setTimeout(focusDmCurrentEp, 80)
   window.setTimeout(focusDmCurrentEp, 260)
@@ -7941,7 +8018,16 @@ function setBiliDmMinWeight(lv: number) {
   if (dmRawList.length) applyDmList(dmRawList, dmTotal.value, { keepActive: true })
 }
 
-async function runDmSearch() {
+/** 当前集名称里的上/中/下分段（后端手动搜索聚合参数透传用） */
+function currentEpPart(): string {
+  const eps = props.episodes || []
+  const cur = props.currentIndex != null ? eps[props.currentIndex] : undefined
+  const name = cur?.name || ''
+  const m = /第\s*\d+\s*[期集话回]\s*[（(【]?\s*([上中下])/.exec(name)
+  return m ? m[1] : ''
+}
+
+async function runDmSearch(forceFresh = false) {
   // 按钮不再 disabled（禁用会让焦点环被 tv-nav 搬走），这里防重入
   if (dmSearching.value) return
   const k = dmKeyword.value.trim()
@@ -7965,6 +8051,11 @@ async function runDmSearch() {
     }
     return
   }
+  const yearText = dmYear.value.trim()
+  if (yearText && !/^(19|20)\d{2}$/.test(yearText)) {
+    dmSearchError.value = '年份请填 4 位数字（如 2026），或清空年份再搜'
+    return
+  }
   dmSearching.value = true
   dmSearchError.value = ''
   dmResults.value = []
@@ -7973,8 +8064,11 @@ async function runDmSearch() {
   dmFixedLabels.value = []
   try {
     const r = await searchDanmaku(k, {
-      year: props.seriesYear,
+      // 年份小框优先：默认是详情页年份，用户可改成正确年份或清空
+      year: yearText || undefined,
       episode: currentEpNo() || episodeFromTitle(),
+      part: currentEpPart() || undefined,
+      fresh: forceFresh || undefined,
     })
     dmResults.value = r.items
     dmServerSources.value = r.sources
@@ -7982,7 +8076,7 @@ async function runDmSearch() {
     writeDmSeriesCands(r.items)
     if (!r.items.length) {
       dmSearchError.value =
-        '没有找到弹幕，换个名字或去掉季数试试；自建 danmu_api 可能被限流（默认 3 次/分钟，建议调到 50）'
+        `没有找到弹幕，换个名字${yearText ? '、改/清空年份' : ''}或去掉季数试试；自建 danmu_api 可能被限流（默认 3 次/分钟，建议调到 50）`
     }
     /*
      * 结果出来后直接定位到正在看的那一集（长番必需，见 focusDmCurrentEp）。
@@ -8019,6 +8113,22 @@ function onDmInputClick(ev: MouseEvent) {
     if (v == null) return
     dmKeyword.value = v
     void runDmSearch()
+    return
+  }
+  beginInlineInput(el)
+  ev.preventDefault()
+}
+
+/** TV：年份小框的点击处理（与关键词框同一套原生输入/就地输入两分支） */
+function onDmYearClick(ev: MouseEvent) {
+  if (!isTvEnv()) return
+  if (!hasNativeInput()) return
+  const el = ev.currentTarget as HTMLElement | null
+  if (shouldUseNativeInput(el)) {
+    const v = nativeInputText('年份（4位数字，如 2026）', dmYear.value, false)
+    if (v == null) return
+    dmYearManual = true
+    dmYear.value = String(v).replace(/[^\d]/g, '').slice(0, 4)
     return
   }
   beginInlineInput(el)
@@ -13890,7 +14000,7 @@ defineExpose({
           `data-tv-hrow` 收窄（见下），不会再横着掉进结果列表。
         -->
         <div data-tv-col="head" class="shrink-0">
-        <form class="flex shrink-0 gap-2" @submit.prevent="runDmSearch">
+        <form class="flex shrink-0 gap-2" @submit.prevent="runDmSearch(false)">
           <!--
             ★ data-tv-first：打开弹框就把焦点放到搜索框（用户要求）。
 
@@ -13902,6 +14012,16 @@ defineExpose({
             球标在输入框上还有一个好处：tv-nav 对文本输入框的 OK 会弹
             **原生输入框**（遥控器打字的唯一方式），少按一次下键才能开始搜。
           -->
+          <input
+            v-model="dmYear"
+            inputmode="numeric"
+            maxlength="4"
+            placeholder="年份"
+            title="搜索年份（默认取详情页年份，可修改或清空）"
+            class="w-14 shrink-0 rounded-md border border-white/10 bg-black/40 px-2 py-1.5 text-center text-sm outline-none focus:border-accent/50"
+            @input="onDmYearInput"
+            @click="onDmYearClick"
+          />
           <input
             ref="dmInputEl"
             v-model="dmKeyword"
@@ -13918,16 +14038,51 @@ defineExpose({
           >
             {{ dmSearching ? '搜索中…' : '搜索' }}
           </button>
+          <button
+            type="button"
+            class="shrink-0 rounded-md border border-white/10 bg-white/5 px-2 py-1.5 text-xs text-ink-2 hover:bg-white/12 disabled:opacity-50"
+            :disabled="dmSearching"
+            title="忽略缓存，强制向上游重新搜索"
+            @click="runDmSearch(true)"
+          >
+            刷新
+          </button>
         </form>
 
         <p v-if="dmSearchError" class="mt-2 text-[11px] text-warn">{{ dmSearchError }}</p>
 
-        <!-- 来源筛选胶囊：固定 6 个 + 额外抓到的；手动直连=青色，聚合站=紫色 -->
+        <!-- 筛选开关：默认只看正片/目标年份；当前集筛选默认关，可随时切换 -->
+        <div v-if="dmResults.length" class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <button
+            type="button"
+            class="rounded-md px-2 py-0.5 transition"
+            :class="dmOnlyMain ? 'bg-accent/20 text-accent' : 'bg-white/6 text-ink-3'"
+            @click="dmOnlyMain = !dmOnlyMain"
+          >
+            {{ dmOnlyMain ? '✓ ' : '' }}只看正片
+          </button>
+          <button
+            v-if="dmTargetYear > 0"
+            type="button"
+            class="rounded-md px-2 py-0.5 transition"
+            :class="dmOnlyYear ? 'bg-accent/20 text-accent' : 'bg-white/6 text-ink-3'"
+            @click="dmOnlyYear = !dmOnlyYear"
+          >
+            {{ dmOnlyYear ? '✓ ' : '' }}只看 {{ dmTargetYear }} 年
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-2 py-0.5 transition"
+            :class="dmOnlyCurrentEp ? 'bg-accent/20 text-accent' : 'bg-white/6 text-ink-3'"
+            @click="dmOnlyCurrentEp = !dmOnlyCurrentEp"
+          >
+            {{ dmOnlyCurrentEp ? '✓ ' : '' }}只看当前集
+          </button>
+        </div>
+
+        <!-- 来源筛选胶囊：全部直连/全部聚合 + 有命中的平台（0 条平台隐藏）；手动直连=青色，聚合站=紫色 -->
         <!--
           ★ data-tv-hrow：左右键只在这排胶囊里走（2026-12-13 投影仪实测）。
-          胶囊 `flex-wrap` 会换两三行，而它下面 12px 就是通栏的结果列表；
-          tv-nav 的左右键虽然优先"同一行"，但结果行太宽、又紧贴，几何上
-          仍可能被当成右边邻居，表现就是「胶囊上按左右，焦点突然掉进列表」。
           标了横向组后，左右键的候选被彻底收窄到本容器：行尾按右键停住，
           换行请按 ↓；上下键仍按 data-tv-col 的规则走
           「搜索框 → 胶囊 → 列表」。
@@ -13935,7 +14090,7 @@ defineExpose({
         <div
           v-if="dmSources.length"
           data-tv-hrow
-          class="mt-2.5 shrink-0 flex flex-wrap gap-1.5"
+          class="mt-2 shrink-0 flex flex-wrap gap-1.5"
         >
           <button
             class="rounded-full px-2.5 py-1 text-[11px] transition"
@@ -13946,14 +14101,44 @@ defineExpose({
             "
             @click="dmSourceFilter = null"
           >
-            全部 {{ dmResults.length }}
+            全部 {{ dmBaseFiltered.length }}
+          </button>
+          <button
+            v-if="dmDirectTotal > 0"
+            class="rounded-full px-2.5 py-1 text-[11px] transition"
+            :class="
+              dmSourceFilter?.via === 'direct' && !dmSourceFilter?.label
+                ? 'border border-transparent bg-accent font-semibold text-on-accent ring-2 ring-accent ring-offset-1 ring-offset-black/40'
+                : 'border border-accent/40 bg-accent/12 text-accent hover:bg-accent/20'
+            "
+            title="全部手动直连候选"
+            @click="dmSourceFilter = { via: 'direct' }"
+          >
+            <span
+              v-if="dmSourceFilter?.via === 'direct' && !dmSourceFilter?.label"
+              class="mr-0.5"
+            >✓</span>全部直连 {{ dmDirectTotal }}
+          </button>
+          <button
+            v-if="dmAggTotal > 0"
+            class="rounded-full px-2.5 py-1 text-[11px] transition"
+            :class="
+              dmSourceFilter?.via === 'aggregator' && !dmSourceFilter?.label
+                ? 'border border-transparent bg-violet-400 font-semibold text-black ring-2 ring-violet-300 ring-offset-1 ring-offset-black/40'
+                : 'border border-violet-400/40 bg-violet-400/12 text-violet-300 hover:bg-violet-400/20'
+            "
+            title="全部聚合站候选"
+            @click="dmSourceFilter = { via: 'aggregator' }"
+          >
+            <span
+              v-if="dmSourceFilter?.via === 'aggregator' && !dmSourceFilter?.label"
+              class="mr-0.5"
+            >✓</span>全部聚合 {{ dmAggTotal }}
           </button>
           <template v-for="s in dmSources" :key="s.label">
             <!--
               胶囊选中态统一用「实心 + 描边 + 左上角勾」三重信号（2026-10-31 修）：
-              原来选中只是换个底色（accent → 更亮的 accent，violet → 更亮的 violet），
-              深色背景上几乎看不出区别，用户报"非直连胶囊选中样式有误"。
-              现在未选中是低透明度底 + 细边框，选中是实心 + 2px 高亮描边 + 勾号。
+              未选中是低透明度底 + 细边框，选中是实心 + 2px 高亮描边 + 勾号。
             -->
             <!-- 手动直连：青色 -->
             <button
@@ -13989,14 +14174,6 @@ defineExpose({
                 class="mr-0.5"
               >✓</span>{{ s.label }} {{ s.aggregator }}
             </button>
-            <!-- 固定胶囊但本次无数据：灰显 -->
-            <span
-              v-if="s.direct === 0 && s.aggregator === 0"
-              class="rounded-full border border-transparent px-2.5 py-1 text-[11px] text-ink-3/50"
-              :title="`${s.label} · 本次无结果`"
-            >
-              {{ s.label }} 0
-            </span>
           </template>
         </div>
         </div>
@@ -14032,6 +14209,10 @@ defineExpose({
             >
               {{ viaOf(r) === 'direct' ? '手动直连' : '聚合站' }}
             </span>
+            <!-- 平台徽标：与通道徽标分开，一眼看出「平台 × 直连/聚合」 -->
+            <span class="shrink-0 rounded bg-white/8 px-1 py-0.5 text-[9px] text-ink-3">
+              {{ sourceOf(r) }}
+            </span>
             <!--
               标题：原来整条 `{{ r.name }}` 一把 truncate，而 danmu_api 返回的
               name 是「我不是大师(2026)【国产剧】from iqiyi...」这种长串，
@@ -14048,6 +14229,12 @@ defineExpose({
             <span class="min-w-0 flex-1 truncate">{{ cleanDmTitle(r.name) }}</span>
             <span class="shrink-0 text-[10px] text-ink-3">{{ hostLabel(r.host) }}</span>
           </button>
+          <p
+            v-if="dmResults.length && !dmFiltered.length && !dmSearching"
+            class="py-6 text-center text-xs text-ink-3"
+          >
+            当前筛选下没有候选，试试关闭上方筛选或切换来源
+          </p>
           <p
             v-if="!dmResults.length && !dmSearching && !dmSearchError"
             class="py-6 text-center text-xs text-ink-3"

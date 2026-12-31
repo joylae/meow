@@ -11,6 +11,8 @@ import { dmPlatformOf, pickSameSourceCandidate } from '../src/components/player/
  */
 const API = join(__dirname, '..', '..', '..', '..', 'server', 'host', 'src', 'shared', 'ApiServer.java')
 const backend = readFileSync(API, 'utf8')
+const RANK = join(__dirname, '..', '..', '..', '..', 'server', 'host', 'src', 'shared', 'core', 'DanmakuRank.java')
+const rank = readFileSync(RANK, 'utf8')
 const PLAYER = join(__dirname, '..', 'src', 'components', 'player', 'VideoPlayer.vue')
 const player = readFileSync(PLAYER, 'utf8')
 
@@ -19,8 +21,8 @@ describe('候选季/版本校验', () => {
     expect(backend).toContain('private static int danmakuTitleScore(')
     // 取弹幕时按「目标集号 + 年份」打分（2026-11-27 起）
     expect(backend).toContain('vids.length(), ep, year);')
-    // 手动搜索的候选列表没有目标集，按目标年份排序
-    expect(backend).toContain('vids.length(), 0, wantYear);')
+    // 手动搜索同样把年份/集号传入同一评分（wantEp 以前写死 0）
+    expect(backend).toContain('vids.length(), wantEp, wantYear);')
     // 旧实现：第一个频道匹配就 break / return
     expect(backend).not.toContain('break;   // 只取第一个正片')
   })
@@ -39,26 +41,30 @@ describe('候选季/版本校验', () => {
   })
 
   it('集数不够这一集、年份对不上都要降权', () => {
+    // 评分统一收口到 core.DanmakuRank（自动/手动共用同一套权重）
+    expect(backend).toContain('core.DanmakuRank.scoreSeries')
     // 覆盖不了目标集号 → 直接排除（原来只按"集数多"加分，短片也能压正片）
-    expect(backend).toContain('if (episodes < wantEp) score -= 300;')
+    expect(rank).toContain('if (episodeCount < wantEp) score -= 320;')
     // 年份一致加分、不一致重罚；两边都缺年份时跳过这一维
-    expect(backend).toContain('score += (gotYear == wantYear) ? 80 : -150;')
+    expect(rank).toContain('score += candidateYear == wantYear ? 80 : -150;')
   })
 })
 
 describe('手动搜索：并发 + 缓存 + 去重', () => {
   it('三源并发，总预算 9 秒', () => {
-    expect(backend).toContain('fs.add(POOL.submit(() -> searchIqiyi(clean, wantYear)));')
-    // 2026-12-30：手动搜索把目标集号/年份传给腾讯搜索，按正片打分排序
+    // 2026-12-31：手动搜索把目标集号/年份传给三家，按统一候选评分排序
+    expect(backend).toContain('fs.add(POOL.submit(() -> searchIqiyi(clean, wantEp, wantYear)));')
     expect(backend).toContain('fs.add(POOL.submit(() -> searchTencent(clean, wantEp, wantYear)));')
-    expect(backend).toContain('fs.add(POOL.submit(() -> search360(clean)));')
+    expect(backend).toContain('fs.add(POOL.submit(() -> search360(clean, wantYear)));')
     expect(backend).toContain('long deadline = System.currentTimeMillis() + 9_000L;')
   })
 
   it('手动搜索透传 year/episode，并优先同年份候选', () => {
     expect(backend).toContain('q.getOrDefault("year", "")')
     expect(backend).toContain('q.getOrDefault("episode", "")')
-    expect(backend).toContain('int ra = ya == wantYear ? 0 : (ya > 0 ? 2 : 1);')
+    expect(backend).toContain('yearRank(danmakuCandidateYear(a), wantYear)')
+    expect(backend).toContain('isKnownWrongYear(danmakuCandidateYear(o), wantYear)')
+    expect(rank).toContain('public static int yearRank(int candidateYear, int wantYear)')
   })
 
   it('搜索结果非空缓存 5 分钟、空结果 30 秒，支持 fresh=1 跳过', () => {
@@ -95,7 +101,7 @@ describe('预取质量门与让路', () => {
 
   it('预取延迟 5s，主请求在跑就放弃', () => {
     expect(backend).toContain('Thread.sleep(5_000)')
-    expect(backend).toContain('fetchDanmakuAutoPrefetch(clean, ep, year)')
+    expect(backend).toContain('fetchDanmakuAutoPrefetch(clean, ep, year, dmPart)')
     expect(backend).toContain('if (DANMAKU_INFLIGHT.contains(cacheKey))')
   })
 
@@ -124,8 +130,8 @@ describe('腾讯时长校验', () => {
 
 describe('手选源跨集沿用', () => {
   it('后端 prefer 排到降级链最前', () => {
-    // 2026-11-29：末尾多了上/下分段参数 dmPart（综艺一期拆两集）
-    expect(backend).toContain('fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, dmPart)')
+    // 末尾参数已扩成：分段 + 候选元数据输出（主请求为 mainPick）
+    expect(backend).toContain('fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, dmPart, mainPick)')
     expect(backend).toContain('reordered.add(p)')
   })
 
