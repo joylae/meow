@@ -125,7 +125,7 @@ PC（Tauri）插件是独立 sidecar 进程：manifest + 可执行文件 + 端�
 - 远程播放状态轮询、自动下一首、播放器音量同步对插件设备同样生效（`musicPlayer.ts` 的通用远端逻辑）。
 - 「音响与输出」设置可固定本机局域网地址（`speaker-config.json: lanIp`），解决多网卡 / 容器 / 端口转发时
   插件或设备拉不到流的问题。
-- 本地曲目可切「兼容转码 MP3」：宿主用已有 FFmpeg 插件转码缓存到 `cache/speaker-audio/`，
+- 本地与在线曲目都可切「兼容转码 MP3」：宿主用已有 FFmpeg 插件转码缓存到 `cache/speaker-audio/`（在线曲目按曲目 id + URL 哈希缓存，首次可能较慢），
   通过带 `ct` 的 `/api/speaker/audio?id=...` 提供给 DLNA / 小爱 / 外置插件设备。
 
 ## 四、验证

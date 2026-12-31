@@ -45,6 +45,7 @@
 | 倒计时电源动作（关机 / 休眠 / 退出应用） | `guide/playback.md`、`dev/power-actions.md`、`dev/tv-integration.md` |
 | 直播（频道源、EPG、回看） | `guide/vod-live.md`、`dev/live.md` |
 | 片库 / 离线缓存 / 转码 | `guide/library.md`、`dev/library-cache.md`、`dev/library-local-browse.md`、`dev/playback.md` |
+| 音乐 / KTV / 音响输出与语音 | `guide/music.md`、`guide/ktv.md`、`guide/backup.md`、`guide/storage.md`、`dev/music-ktv-plan.md`、`dev/speaker-plugin.md` |
 | 构建与发版（版本号、资产名、CI 触发） | `deploy/README.md`、`dev/build-release.md` |
 | 数据与状态（配置落盘、迁移、清理） | `dev/data-state.md` |
 | fnOS 套件 / fpk / 应用中心 | `guide/fnos.md`、`dev/fnos-gateway-auth.md` |

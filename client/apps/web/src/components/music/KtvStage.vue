@@ -36,6 +36,8 @@ import KtvRemotePanel from '@/components/music/KtvRemotePanel.vue'
 import PillSelect from '@/components/common/PillSelect.vue'
 import { findActiveLineIndex, formatTime, parseLyrics, type LyricLine } from '@/utils/lyrics'
 
+const emit = defineEmits<{ (e: 'openGuide'): void }>()
+
 const SESSION_KEY = 'meow.ktv.host'
 
 const room = ref<KtvRoom | null>(null)
@@ -1847,7 +1849,10 @@ onBeforeUnmount(() => {
   >
     <div v-if="!room" class="ktv-setup card-panel">
       <div class="ktv-setup-icon" aria-hidden="true">🎤</div>
-      <h2 class="ktv-setup-title">KTV 房间模式</h2>
+      <div class="ktv-setup-title-row">
+        <h2 class="ktv-setup-title">KTV 房间模式</h2>
+        <button type="button" class="ktv-guide-link" @click="emit('openGuide')">看《KTV》说明</button>
+      </div>
       <p class="ktv-setup-hint">
         在电视上开一个房间，手机/平板打开本应用「音乐 → KTV」即可自动发现并连接遥控；也可以继续用扫码遥控。曲库支持本地/NAS 音乐与 MV、在线音乐（需洛雪源）以及 B 站 KTV 视频（需 Node 运行时）。
       </p>
@@ -2405,6 +2410,32 @@ onBeforeUnmount(() => {
   letter-spacing: 0.01em;
   color: var(--color-ink);
   margin-top: 0.7rem;
+}
+.ktv-setup-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  margin-top: 0.7rem;
+}
+.ktv-setup-title-row .ktv-setup-title {
+  margin-top: 0;
+}
+.ktv-guide-link {
+  border: 0;
+  background: transparent;
+  padding: 0.15rem 0;
+  color: var(--color-accent);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ktv-guide-link:hover,
+.ktv-guide-link:focus-visible {
+  text-decoration: underline;
 }
 .ktv-setup-hint {
   font-size: var(--fs-base);

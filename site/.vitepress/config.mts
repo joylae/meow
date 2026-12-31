@@ -134,6 +134,8 @@ const guideSidebar = [
       { text: '播放与弹幕', link: '/guide/playback' },
       { text: '点播与直播', link: '/guide/vod-live' },
       { text: '片库与缓存', link: '/guide/library' },
+      { text: '音乐与音响', link: '/guide/music' },
+      { text: 'KTV（客厅 K 歌）', link: '/guide/ktv' },
       { text: 'AI 助手', link: '/guide/ai' },
     ],
   },

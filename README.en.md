@@ -28,10 +28,10 @@
 
 # Meow
 
-**One frontend, every screen: phone, desktop, TV and NAS share the same sources and progress.** Danmaku, live TV, cloud-drive libraries and the AI assistant work out of the box across Web, Windows, macOS, iOS, Android TV and fnOS.
+**One frontend, every screen: phone, desktop, TV and NAS share the same sources and progress.** Danmaku, live TV, cloud-drive libraries, music & KTV and the AI assistant work out of the box across Web, Windows, macOS, iOS, Android TV and fnOS.
 
 - 🎨 **One UI**: the browser, Windows / macOS, iOS and Android TV share a single Vue frontend — identical layout, interactions and settings.
-- ⚙️ **One feature set**: playback, danmaku, live TV, library cache and the AI assistant ship across every client together, with no forks.
+- ⚙️ **One feature set**: playback, danmaku, live TV, library cache, music & KTV and the AI assistant ship across every client together, with no forks.
 - 🔌 **One source stack**: the same spider jar and config semantics, and the same source pack loads on every client.
 
 <table align="center">
@@ -81,7 +81,8 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 4. ▶️ **Click and play, auto-switch when stuck** — HLS / DASH / HTTP-FLV; line switching, resume, subtitles and casting.
 5. 📺 **Live TV + danmaku** — aggregated live sites / IPTV / webpage live channels with EPG, catch-up and dead-channel skipping; multi-source danmaku with customizable styles.
 6. 🗂️ **Cloud-drive & NAS library** — 10 cloud drives plus WebDAV / SMB / local, with poster scraping, on-demand transcoding and offline cache.
-7. 🧠 **AI assistant** — search, source health and diagnostics.
+7. 🎵 **Music, KTV & speakers** — local / NAS library, online search on NetEase / QQ Music / Kugou / Kuwo plus QQ Music charts, optional LX sources, personal playlist sync, offline downloads; living-room KTV with QR remote, DLNA / Xiaomi speaker output and Xiaomi voice requests.
+8. 🧠 **AI assistant** — search, source health and diagnostics.
 
 > 🛠️ **In preparation**: Music (LX Music source ecosystem, etc.) and KTV. Not included in current releases yet.
 
@@ -94,6 +95,7 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 - **Multiple qualities**: most third-party sources only offer a "try another quality" option on the playback-failure page, with no persistent selector; the **built-in Bilibili source** does support quality/codec switching in the player's B menu.
 - **Some projectors**: the 32-bit aggregated-search GC crash on Android 9 / armeabi-v7a is not fully fixed; it is isolated in a `:spider` process with automatic backoff retry, so the main UI stays up.
 - **iPhone / iPad**: the IPA is unsigned and must be self-signed; a free Apple ID expires after 7 days; no on-device ffmpeg transcoding, and pure ARM32 shell packs / Guard site forwarding are still unsupported.
+- **Music & KTV**: online search and resolution depend on third-party public endpoints and may fluctuate; LX sources require the Node runtime; personal playlist sync currently supports NetEase Cloud Music and QQ Music (expired cookies need re-login); DLNA / Xiaomi output depends on speaker codecs and the local network.
 
 For the complete list (per-client boundaries, cache / danmaku, TV specifics), see [Known limitations](https://upchr.github.io/meow/reference/limits.html).
 
@@ -101,10 +103,24 @@ For the complete list (per-client boundaries, cache / danmaku, TV specifics), se
 
 ---
 
+## Music & KTV
+
+Open **Music & KTV** from the top bar. With the same backend, library, favorites, playlists and history are shared across clients, while personal playback control stays per-device:
+
+- **Local & online**: music folders reuse the video library config (local / WebDAV / SMB / Alist / cloud drives), with artist / album views, multi-select batch actions and library health cleanup; built-in resolution searches and plays NetEase, QQ Music, Kugou and Kuwo, with optional LX sources as fallback; QQ Music public charts, search history and recommendations from favorites / history.
+- **Playlist migration**: paste a public playlist link, import TXT / M3U and export; connect NetEase (QR / Cookie) or QQ Music (mobile QQ QR / Cookie) and sync your liked / created / collected playlists, with rename and reorder.
+- **Playback & output**: word-by-word / translated lyrics with click-to-seek, fullscreen mode and offset editing, comments, drag-and-drop queue, shuffle / repeat, sleep timer, playback speed, quality preference and offline downloads (batch, pause / resume, quota cleanup); DLNA / UPnP and Xiaomi speaker output (MP3 compatibility transcoding) with Xiaomi voice requests.
+- **KTV room**: host on the big screen and use a phone QR page or nearby-room discovery as remote; queue, replay / skip, original / accompaniment, lyrics offset, on-screen danmaku and microphone scoring.
+
+Chinese user guides: [Music & speakers](https://upchr.github.io/meow/guide/music.html) · [KTV](https://upchr.github.io/meow/guide/ktv.html)
+
+---
+
 ## Latest updates
 
 <!-- Update this section on each release -->
 
+- **Music & KTV**: new music center with local / NAS library, four-platform online search and QQ Music charts, LX and built-in concurrent resolvers, NetEase / QQ Music personal playlist sync, offline downloads, lyrics / queue, DLNA / Xiaomi speaker output and Xiaomi voice requests; living-room KTV rooms with QR remote, queue, original / accompaniment and danmaku.
 - **Playback & privacy**: incognito playback, episode-count sleep timer, multi-season auto-continue, and a PIN-protected local private space for favorites / history.
 - **Mobile & desktop**: immersive vertical short-drama feed on phones / tablets / desktop and portrait TV (landscape video stays centered at its original ratio); desktop boss key, always-on-top mini window and external player.
 - **Bilibili & TV**: official Bilibili AI summary, comments, message center and live-room danmaku; Sogou-style TV search keyboard with phone input; settings navigation fixes.
