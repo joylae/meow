@@ -16,6 +16,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useRemoteControls } from '@/stores/webRemote'
 import {
   meowCacheStart,
   meowDiagnose,
@@ -1116,13 +1117,18 @@ async function runCommand(cmd: ParsedCommand, msgId: number): Promise<void> {
   }
 }
 
-async function submit() {
-  const text = q.value.trim().slice(0, 100)
+if (props.inline) useRemoteControls({
+  media: () => ({ title: 'AI 助手', aiBusy: busy.value }),
+  askAi: text => { void submit(text) },
+})
+
+async function submit(remoteText?: string) {
+  const text = (remoteText ?? q.value).trim().slice(0, 100)
   if (!text || busy.value) return
-  // 立刻清空输入框：用户能马上接着问下一句，也让"已发送"有可见反馈。
-  // 放在 busy 之后是因为上面的早退分支不该动输入框（空提交要保留原文）。
-  q.value = ''
-  cmdList.value = []
+  if (remoteText === undefined) {
+    q.value = ''
+    cmdList.value = []
+  }
   busy.value = true
   startElapsed()
   errMsg.value = ''
@@ -1922,7 +1928,7 @@ onBeforeUnmount(() => {
 
       <form
         class="relative flex items-center gap-2 border-t border-line px-3 py-2.5"
-        @submit.prevent="submit"
+        @submit.prevent="submit()"
       >
         <!--
           命令候选：输入 `/` 时向上展开（下方是面板底边，向下没有空间）。

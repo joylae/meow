@@ -7,16 +7,8 @@ import { haptic } from '@/utils/haptic'
  * 手机底部标签栏（< 640px，透明玻璃）。
  *
  * <p><b>为什么要有</b>：手机顶栏只放得下 logo + 站点胶囊 + 搜索 + 「…」，
- * 内容页全被折进菜单里，点两次才到。底部五个一级入口常驻在拇指区，
+ * 内容页全被折进菜单里，点两次才到。底部一级入口常驻在拇指区，
  * 比"顶栏 … → 二级菜单"合理（2026-11-12 用户点名要 直播 / 我的）。
- *
- * <p><b>五项顺序</b>：首页 / 直播 / AI / 音乐 / 我的。
- *
- * <p><b>为什么音乐取代「设置」成为第 4 项</b>（2026-12-31）：
- * 音乐是内容消费，使用频率高，装在「我的」页头部的小胶囊里不够显眼；
- * 设置是低频工具，收进「我的」页头作为清晰入口（与私密空间并列），
- * 「我的」保留历史 / 收藏 / 片库这些每天要点的个人内容。
- * 设置页仍从「我的 → 设置」一键到达，底栏亮「我的」。
  *
  * <p><b>为什么 AI 用标签而不是只留悬浮球</b>：悬浮球和小屏内容抢右下角
  * （历史/收藏的最后一行总被压住）。对话状态在 `stores/aiChat.ts` 是模块级
@@ -74,7 +66,6 @@ const liveActive = computed(() => route.name === 'live')
 const aiActive = computed(() => route.name === 'ai')
 /** 「我的」含历史 / 收藏 / 片库，以及收进「我的」的「设置」 */
 const meActive = computed(() => ['me', 'history', 'favorites', 'library', 'settings', 'privateSpace'].includes(String(route.name)))
-const musicActive = computed(() => String(route.name) === 'music')
 
 /**
  * 键盘弹起时把底栏收走（2026-11-12）。
@@ -145,15 +136,6 @@ onBeforeUnmount(() => {
         </svg>
       </span>
       <span class="mtb-ai-label">AI</span>
-    </RouterLink>
-
-    <RouterLink to="/music" class="mtb-item" :class="{ 'is-on': musicActive }" aria-label="音乐与 KTV">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M9 18V5l12-2v13" />
-        <circle cx="6" cy="18" r="3" />
-        <circle cx="18" cy="16" r="3" />
-      </svg>
-      <span>音乐</span>
     </RouterLink>
 
     <RouterLink

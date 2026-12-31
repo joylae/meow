@@ -288,7 +288,7 @@ describe('AI 面板契约（docs/47 §三）', () => {
     expect(AI_VIEW).toMatch(/<AiPanel inline \/>/)
     // 只应有一处消息循环与一处提交表单
     expect((PANEL.match(/v-for="m in msgs"/g) || []).length).toBe(1)
-    expect((PANEL.match(/@submit\.prevent="submit"/g) || []).length).toBe(1)
+    expect((PANEL.match(/@submit\.prevent="submit(?:\(\))?"/g) || []).length).toBe(1)
   })
 
   it('Ctrl/Cmd+K 打开，不用单键（播放器已占 f/d/Esc）', () => {

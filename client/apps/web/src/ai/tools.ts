@@ -1308,7 +1308,7 @@ export async function meowTranscode(): Promise<ToolResult<{
  * 描述里刻意写「什么时候用它」，模型靠这个选工具（§一 规模建议 9 个）。
  */
 export const TOOL_DEFS = [
-  { name: 'meow_state', desc: '建立上下文：版本、站点数、降级源、日志概况、可用日志模块，以及客户端/后端部署形态、插件与时钟偏差（envText）。任何操作前先调。要看具体日志再调 meow_logs。', args: [] },
+  { name: 'meow_state', desc: '建立上下文：版本、站点数、降级源、日志概况、可用日志模块，以及客户端/后端部署形态、插件与时钟偏差（envText）。需要环境信息时每个问题只查一次。要看具体日志再调 meow_logs。', args: [] },
   { name: 'meow_logs', desc: '统一日志查询：默认合并后端日志 + 客户端/壳日志（TV process.log/crash.log、PC shell.log、插件 stderr、更新器/安装器/插件安装器事件）。用户问"刚才报什么错/为什么失败/更新或插件安装失败/后端怎么了"，或 meow_diagnose 的结论不够、需要按级别/模块/时间窗确认时用它。source 可选 all（默认）/ ring / file（后端落盘，含重启前）/ client。条件由你决定：拿不准就先不带条件取 50 条看全局，再按需收窄。', args: ['minLevel?', 'tag?', 'keyword?', 'minutes?', 'limit?', 'source?', 'sinceId?'] },
   { name: 'meow_transcode', desc: '转码任务清单：在跑几个、各转出多少秒、失败码、空了多久、ffmpeg 是否可用。用户问"为什么一直转不完/很慢/卡在转码"时用它。', args: [] },
   { name: 'meow_diagnose', desc: '解释"为什么播不了"：返回 cause/evidence/suggestion。', args: ['withBackendLogs'] },

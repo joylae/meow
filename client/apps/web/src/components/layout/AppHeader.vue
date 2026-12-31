@@ -564,20 +564,6 @@ function pickSite(key: string) {
       <span class="nav-label">直播</span>
     </RouterLink>
 
-    <!-- 音乐：与直播/片库同级；独立路由承载曲库、在线源与 KTV 房间 -->
-    <RouterLink
-      to="/music"
-      class="hidden shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink md:flex"
-      title="音乐与 KTV"
-    >
-      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M9 18V5l11-2v13" />
-        <circle cx="6" cy="18" r="3" />
-        <circle cx="17" cy="16" r="3" />
-      </svg>
-      <span class="nav-label">音乐</span>
-    </RouterLink>
-
     <!-- 本地片库：与点播并列。片库不是"一个在线源"，放源下拉里会被埋掉 -->
     <RouterLink
       to="/library"
@@ -786,9 +772,6 @@ function pickSite(key: string) {
       <!--
         「更多」菜单：只给 640–767 这一段。
 
-        <640（2026-11-12 用户要求）整条撤掉：底栏五项（首页/直播/AI/音乐/我的）
-        + 我的页里的片库页签与「设置」入口已覆盖原来菜单里的全部入口（历史/收藏/直播/片库/
-        音乐/设置/刷新首页），再留一个「…」就是重复入口；刷新走首页下拉。
         640–767 没有底部标签栏，直播/收藏/历史/设置仍只能从这里进。
       -->
       <div class="relative md:hidden max-sm:hidden" data-more-menu>

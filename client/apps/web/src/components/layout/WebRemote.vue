@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from '@/api'
 import { relay, type Command } from '@/api/remote'
-import { controlMedia, remoteDialog as open, remotePaired as paired, screenState, searchSong } from '@/stores/webRemote'
+import { askAi, controlMedia, remoteDialog as open, remotePaired as paired, screenState, searchSong } from '@/stores/webRemote'
 import { qrSvg } from '@/utils/qr'
 import tvNavUrl from '../../../../tv/app/src/main/assets/tv-nav.js?url'
 
@@ -78,6 +78,10 @@ async function execute({ key, value }: Command) {
     await router.push({ name: 'music', query: { tab: 'online' } })
     await nextTick()
     searchSong(value)
+  } else if (key === 'ai') {
+    if (router.currentRoute.value.name !== 'ai') await router.push({ name: 'ai' })
+    await nextTick()
+    if (value) askAi(value)
   } else if (['left', 'right', 'up', 'down', 'enter'].includes(key)) {
     await loadNav()
     tv.__meowTvNav?.(key)

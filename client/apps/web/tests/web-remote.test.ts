@@ -65,6 +65,34 @@ describe('网页手机遥控', () => {
     }
   })
 
+  it('手机能在大屏打开 AI 并发送问题，影视关键词不会带到提问框', async () => {
+    const sent: { key: string; value: string }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/send')) sent.push(JSON.parse(String(init.body)))
+      return { ok: true, json: async () => ({ ok: true, online: true, state: { title: '猫窝' } }) }
+    }))
+    localStorage.setItem('meow.remote.phone', 'phone')
+    const view = mount(RemoteView)
+    try {
+      await flushPromises()
+      expect(view.get('form').text()).not.toContain('音乐')
+      await view.get('input').setValue('上一部电影')
+      await view.get('form button:nth-child(2)').trigger('click')
+      await flushPromises()
+      expect(sent).toEqual([expect.objectContaining({ key: 'ai', value: '' })])
+      expect(view.get('input').element.value).toBe('')
+      expect(view.get('.submit').attributes('disabled')).toBeDefined()
+      await view.get('input').setValue('  有几个站点？ ')
+      await view.get('form').trigger('submit')
+      await flushPromises()
+      expect(sent[1]).toMatchObject({ key: 'ai', value: '有几个站点？' })
+      expect(view.text()).toContain('回答显示在大屏上')
+    } finally {
+      view.unmount()
+      localStorage.removeItem('meow.remote.phone')
+    }
+  })
+
   it('结果重排不会选错影片，手机收不到播放地址', () => {
     const pick = vi.fn()
     const items = [{ key: 'private-url', label: '第一集', pick }]

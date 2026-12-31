@@ -119,6 +119,8 @@ public final class RemoteRoutes {
             case "play_pause": case "seek_back": case "seek_forward": case "prev": case "next":
             case "volume_up": case "volume_down":
                 return value.isEmpty();
+            case "ai":
+                return value.length() <= 100;
             case "search": case "song":
                 return !value.isEmpty() && value.length() <= 100;
             case "pick": case "remove":

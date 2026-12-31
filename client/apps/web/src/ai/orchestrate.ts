@@ -15,7 +15,7 @@
  *   前端展示的任何变化必须由工具执行结果驱动。
  */
 
-import { chat, type ChatMessage } from './llm'
+import type { ChatMessage } from './llm'
 import { logEvent } from '@/api/logs'
 import { reportClientLog } from '@/api'
 import { ORCH_SYSTEM_PROMPT } from './prompt'
@@ -141,7 +141,7 @@ function noteAiFailure(msg: string): void {
 
 const TOOLS: Record<string, ToolSpec> = {
   meow_state: {
-    desc: '建立上下文：版本、站点数、降级源、日志概况（各级别条数、有哪些模块），以及客户端/后端部署形态、环境文本、插件与时钟偏差（envText）。任何任务开始前先调它。要看具体日志正文再调 meow_logs。',
+    desc: '建立上下文：版本、站点数、降级源、日志概况（各级别条数、有哪些模块），以及客户端/后端部署形态、环境文本、插件与时钟偏差（envText）。需要环境信息时每个问题只查一次，后续直接使用已返回的状态。要看具体日志正文再调 meow_logs。',
     params: {},
     run: () => meowState(),
   },
@@ -524,6 +524,10 @@ export async function orchestrate(
     { role: 'user', content: userText },
   ]
 
+  const tools = toolSchemas()
+  let stateRead = false
+  let finishFromState = false
+
   // 死循环判定，两个维度：
   //   ① 同工具 + 同参数连续 2 次  → 模型在机械重复
   //   ② 同工具连续失败 2 次        → 换参数硬试也没用，得换方法
@@ -544,7 +548,7 @@ export async function orchestrate(
     try {
       opts.onProgress?.(round === 0 ? '正在分析…' : '正在思考下一步…')
       reply = await withTimeout(
-        chatWithTools(messages, deltaArg),
+        chatWithTools(messages, deltaArg, stateRead ? tools.filter(t => t.function.name !== 'meow_state') : tools),
         ROUND_TIMEOUT_MS,
         '模型调用',
       )
@@ -572,9 +576,19 @@ export async function orchestrate(
       return { ok: true, answer: reply.text, calls, stopReason: 'done', usage, ...modelMeta() }
     }
 
+    // 部分兼容端点会再次返回已经撤下的工具。只剩重复状态查询时，改用无工具请求收尾。
+    if (stateRead && reply.toolCalls.every(tc => tc?.function?.name === 'meow_state')) {
+      finishFromState = true
+      break
+    }
+
     // ---- 执行工具（本轮所有调用串行，避免并发打后端）----
     for (const tc of reply.toolCalls) {
       const name = tc?.function?.name ?? ''
+      if (name === 'meow_state') {
+        if (stateRead) continue
+        stateRead = true
+      }
       let args: Record<string, unknown> = {}
       try {
         args = tc?.function?.arguments ? JSON.parse(tc.function.arguments) : {}
@@ -675,19 +689,23 @@ export async function orchestrate(
     }
   }
 
-  // 轮数用尽：让模型基于已有信息给个结论
   try {
     messages.push({
       role: 'user',
-      content: '已达到调用上限。请基于已知信息直接给结论，不要再调用工具。',
+      content: finishFromState
+        ? '本次状态查询已结束。请使用已有的工具结果直接回答最初的问题。信息不足时说明缺少的证据。'
+        : '已达到调用上限。请基于已知信息直接给结论，不要再调用工具。',
     })
     const final = await withTimeout(
-      chatWithTools(messages, deltaArg),
+      chatWithTools(messages, deltaArg, []),
       ROUND_TIMEOUT_MS,
       '收尾',
     )
     noteReplyMeta(final)
-    return { ok: true, answer: final.text, calls, stopReason: 'max_rounds', usage, ...modelMeta() }
+    return {
+      ok: true, answer: final.text || 'AI 未能给出结论，请检查模型的工具调用兼容性。',
+      calls, stopReason: finishFromState ? 'done' : 'max_rounds', usage, ...modelMeta(),
+    }
   } catch (e) {
     noteAiFailure('收尾调用失败：' + (e instanceof Error ? e.message : String(e)))
     const partial = streamedText.trim()
@@ -697,7 +715,7 @@ export async function orchestrate(
 
 （回答可能不完整：模型调用超时）` : '',
       calls,
-      stopReason: 'max_rounds',
+      stopReason: finishFromState ? 'timeout' : 'max_rounds',
       usage,
       ...modelMeta(),
     }
@@ -712,10 +730,11 @@ export async function orchestrate(
  */
 async function chatWithTools(
   messages: ChatMessage[],
-  onDelta?: (text: string) => void,
+  onDelta: ((text: string) => void) | undefined,
+  tools: ReturnType<typeof toolSchemas>,
 ): Promise<{ text: string; toolCalls: any[]; model?: string; fallback?: boolean; fallbackReason?: string }> {
   const { chatWithTools: impl } = await import('./llm')
-  return impl(messages, toolSchemas(), {
+  return impl(messages, tools, {
     timeoutMs: MODEL_ABORT_MS,
     minTokens: MIN_ROUND_TOKENS,
     // 没给 onDelta 就走非流式：工具轮多、增量收益小，少一层解析更稳

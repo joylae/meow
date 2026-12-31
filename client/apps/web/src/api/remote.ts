@@ -2,6 +2,7 @@ export interface RemoteState {
   title: string
   kind?: 'music' | 'video' | 'live'
   playing?: boolean
+  aiBusy?: boolean
   seekable?: boolean
   position?: number
   duration?: number

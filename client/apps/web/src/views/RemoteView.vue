@@ -18,7 +18,9 @@ const status = ref('正在连接…')
 const warning = ref('')
 const query = ref('')
 const mode = ref('search')
-const tabs = [{ key: 'search', label: '影视' }, { key: 'song', label: '音乐' }]
+const tabs = [{ key: 'search', label: '影视' }, { key: 'ai', label: 'AI 助手' }]
+const isAi = computed(() => mode.value === 'ai')
+const canSend = computed(() => !!query.value.trim() && !(isAi.value && state.value.aiBusy))
 const directions = { up: '上', down: '下', left: '左', right: '右' }
 const step = computed(() => state.value.kind === 'live' ? '台' : state.value.kind === 'music' ? '首' : '集')
 
@@ -76,6 +78,17 @@ function press(key: string, value = '') {
     if (r.code === 'expired') stop('配对已结束，请重新扫码')
     else if (!r.ok) warning.value = '大屏暂未接收，请重试'
   }).catch(() => { warning.value = '发送失败，请重试' })
+}
+
+function selectMode(key: string) {
+  if (mode.value !== key) query.value = ''
+  mode.value = key
+  if (isAi.value) press('ai')
+}
+
+function submit() {
+  if (!canSend.value) return
+  press(mode.value, query.value.trim())
 }
 
 async function disconnect() {
@@ -145,13 +158,14 @@ onBeforeUnmount(() => {
         <button :disabled="!state.kind || state.kind === 'live' || state.seekable === false" aria-label="快进 10 秒" @click="press('seek_forward')">+10s</button>
         <button :disabled="!state.kind" @click="press('next')">下一{{ step }}</button>
       </div>
-      <form @submit.prevent="press(mode, query.trim())">
-        <button v-for="t in tabs" :key="t.key" type="button" :aria-pressed="t.key === mode" @click="mode = t.key">{{ t.label }}</button>
-        <input v-model="query" type="search" maxlength="100" :placeholder="mode === 'search' ? '片名或演员' : '歌名或歌手'" aria-label="搜索关键词">
-        <button class="submit" :disabled="!query.trim()">搜索</button>
+      <form @submit.prevent="submit">
+        <button v-for="t in tabs" :key="t.key" type="button" :aria-pressed="t.key === mode" @click="selectMode(t.key)">{{ t.label }}</button>
+        <input v-model="query" type="search" maxlength="100" :placeholder="isAi ? '向 AI 提问' : '片名或演员'" :aria-label="isAi ? '向 AI 提问' : '搜索关键词'">
+        <button class="submit" :disabled="!canSend">{{ isAi ? '发送' : '搜索' }}</button>
       </form>
+      <p v-if="isAi" class="ai-hint" role="status">{{ state.aiBusy ? 'AI 正在回答…' : '回答显示在大屏上' }}</p>
       <p v-if="warning" role="alert">{{ warning }}</p>
-      <section v-if="state.list">
+      <section v-if="!isAi && state.list">
         <h3>{{ state.list }}</h3>
         <div v-for="item in state.choices" :key="item.id" class="item">
           <button @click="press('pick', item.id)">{{ item.label }}</button>
@@ -197,6 +211,7 @@ svg { display: block; margin: auto; width: 24px; height: 24px; fill: none; strok
 form { gap: 3px; background: #1b2332; padding: 4px; margin-top: 20px; border-radius: 16px }
 form button { padding: 0 8px; background: transparent; font-size: 14px }
 button[aria-pressed=true] { background: #33435c }
+.ai-hint { text-align: center; color: #a6b4cc; font-size: 13px }
 .submit { color: #96c2ff; font-weight: 600 }
 input { flex: 1; background: transparent; font-size: 16px; padding: 4px 6px }
 .item { border-bottom: 1px solid #2c3648 }

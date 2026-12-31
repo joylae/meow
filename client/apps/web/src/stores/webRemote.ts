@@ -18,6 +18,7 @@ interface Controls {
   media?: () => RemoteState
   choices?: () => { list: string; items: Choice[] } | undefined
   searchSong?: (text: string) => void
+  askAi?: (text: string) => void
 }
 
 let controls: Controls | undefined
@@ -31,6 +32,10 @@ export function useRemoteControls(source: Controls) {
 
 export function searchSong(text: string) {
   controls?.searchSong?.(text)
+}
+
+export function askAi(text: string) {
+  controls?.askAi?.(text)
 }
 
 function musicState(): RemoteState | undefined {

@@ -1331,8 +1331,7 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
       </RouterView>
     </main>
 
-    <!-- 音乐迷你播放条：跨页面保持播放，播放/直播/沉浸刷剧页不占画面 -->
-    <MusicMiniBar v-if="!isPlay && !isLive && !isShortPlay" />
+    <MusicMiniBar v-if="isMusic" />
 
     <!-- 手机底部一级入口（首页 / AI / 设置）。桌面与电视不显示，见组件内 CSS。 -->
     <MobileTabBar v-if="showTabBar" />

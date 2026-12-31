@@ -137,13 +137,12 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   const header = read('components/layout/AppHeader.vue')
   const tokens = readFileSync(TOKENS, 'utf8')
 
-  it('五个一级入口：首页 / 直播 / AI / 音乐 / 我的（设置收进我的）', () => {
-    // 2026-12-31：音乐升为底栏一级入口；设置收进「我的」头部，与私密空间并列；
-    // 播放设置/其它工具页时底栏高亮「我的」；片库仍收在我的页签（历史/收藏/片库）。
+  it('底栏保留首页、直播、AI、我的，设置收进我的', () => {
     expect(tab).toContain('to="/"')
     expect(tab).toContain('to="/live"')
     expect(tab).toContain('to="/ai"')
-    expect(tab).toContain('to="/music"')
+    expect(tab).not.toContain('to="/music"')
+    expect(header).not.toContain('to="/music"')
     expect(tab).toContain('to="/me"')
     expect(tab).not.toContain('to="/settings"')
     expect(tab).not.toContain('to="/library"')
@@ -213,7 +212,7 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-12-31 调整）', () => {
     // 菜单只给 640–767（那段没有底部标签栏）；<640 撤掉，不留重复入口
     expect(header).toContain('relative md:hidden max-sm:hidden" data-more-menu')
-    // 音乐升为底栏一级入口；设置 / 历史 / 收藏 / 片库 / 私密空间合并进竖屏统一胶囊栏并在各自页面常显
+    // 设置 / 历史 / 收藏 / 片库 / 私密空间合并进竖屏统一胶囊栏并在各自页面常显
     const me = read('views/MeView.vue')
     expect(me).toContain('<MeTabs :active="tab" />')
     // 竖屏用统一胶囊；横屏保留原「设置 / 私密空间」入口，不干扰横屏 TV
@@ -245,7 +244,6 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     const library = read('views/LibraryView.vue')
     expect(library).toContain('<MeTabs active="library" />')
     expect(tab).not.toContain('setActive')
-    expect(tab).toContain("const musicActive = computed(() => String(route.name) === 'music')")
     // 我的高亮包含片库、设置与私密空间（它们都收在「我的」下，底栏仍亮「我的」）
     expect(tab).toContain("['me', 'history', 'favorites', 'library', 'settings', 'privateSpace']")
     })

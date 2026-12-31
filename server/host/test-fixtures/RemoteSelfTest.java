@@ -36,6 +36,15 @@ public final class RemoteSelfTest {
         check(call("poll", screen, 15001).getBoolean("paired"));
         check(call("close", screen, 15002).getBoolean("ok"));
         check(!call("status", phone, 15003).getBoolean("ok"));
+        JSONObject ai = call("open", "", 15004);
+        String controller = call("pair", ai.getString("pair"), 15005).getString("token");
+        JSONObject ask = new JSONObject().put("token", controller).put("key", "ai");
+        check(RemoteRoutes.dispatch("send", ask, 15006).getBoolean("ok"));
+        check(RemoteRoutes.dispatch("send", ask.put("value", "有哪些台？"), 15007).getBoolean("ok"));
+        check(!RemoteRoutes.dispatch("send", ask.put("value", new String(new char[101]).replace('\0', 'a')), 15008).getBoolean("ok"));
+        check(RemoteRoutes.dispatch("send", ask.put("key", "song").put("value", "音乐"), 15009).getBoolean("ok"));
+        check(call("poll", ai.getString("token"), 15010).getJSONArray("commands").length() == 3);
+        check(call("close", controller, 15011).getBoolean("ok"));
         JSONObject other = call("open", "", 16000);
         check(!call("pair", other.getString("pair"), 140000).getBoolean("ok"));
         System.out.println("RemoteSelfTest OK");

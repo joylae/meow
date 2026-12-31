@@ -56,6 +56,16 @@ describe('iOS：安全区与输入缩放', () => {
     expect(tokens).toContain("html[data-shell='ios'] .has-tabbar")
   })
 
+  it('Safari 与主屏 Web App 无需注入原生桥，聚焦前输入控件就有 16px', () => {
+    const rule = tokens.match(/@supports \(-webkit-touch-callout: none\)\s*\{([^}]+)\}/)?.[1] || ''
+    expect(rule).toContain('input')
+    expect(rule).toContain('textarea')
+    expect(rule).toContain('select')
+    expect(rule).not.toContain('data-shell')
+    expect(rule).not.toContain(':focus')
+    expect(rule).toContain('font-size: 16px !important')
+  })
+
   it('iOS 壳锁住页面缩放，且输入控件抬到 16px', () => {
     // 首帧脚本按注入的 meowIos 桥认壳，不靠 UA
     expect(html).toContain("window.meowIos.platform === 'ios'")
