@@ -12,19 +12,29 @@ OUT="$ROOT/build/plugins/ffmpeg"
 CACHE="$ROOT/build/.tmp/ffmpeg-dl"
 ARCH="${ARCH:-x86_64}"
 case "$ARCH" in
-    x86_64) FF_ASSET=x64 ;;
-    arm64)  FF_ASSET=arm64 ;;
+    x86_64|x64)    FF_ASSET=x64;   EXPECT_ARCH=x86_64 ;;
+    arm64|aarch64) FF_ASSET=arm64; EXPECT_ARCH=arm64 ;;
     *) echo "ARCH 只支持 x86_64 / arm64" >&2; exit 2 ;;
 esac
 BIN_URL="${FFMPEG_URL:-https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-darwin-$FF_ASSET}"
 
 mkdir -p "$OUT" "$CACHE"
 
+NEED_DL=0
 if [ ! -s "$OUT/ffmpeg" ] || [ "$(du -m "$OUT/ffmpeg" | cut -f1)" -lt 20 ]; then
+    NEED_DL=1
+elif ! file -b "$OUT/ffmpeg" | grep -q "$EXPECT_ARCH"; then
+    NEED_DL=1
+fi
+if [ "$NEED_DL" -eq 1 ]; then
     echo "  下载 ffmpeg（约 80MB）：$BIN_URL"
     curl -L --fail --retry 3 -o "$OUT/ffmpeg" "$BIN_URL"
 fi
 chmod +x "$OUT/ffmpeg"
+file -b "$OUT/ffmpeg" | grep -q "$EXPECT_ARCH" || {
+    echo "ffmpeg 架构不匹配：期望 ${EXPECT_ARCH}，实际 $(file -b "$OUT/ffmpeg")" >&2
+    exit 1
+}
 
 # tool 型 manifest：exec 不带扩展名，look_local 在 Windows 会自动补 .exe；
 # macOS 直接用文件名。value 里的路径不带后缀，Windows 侧由 ps1 生成自己的 manifest。

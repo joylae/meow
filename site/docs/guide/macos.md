@@ -12,6 +12,8 @@ Mac 桌面应用，用法与 Windows 桌面端一样：安装后在本机插件�
 
 ## 装好它
 
+系统要求：**macOS 11（Big Sur）及以上**（支持 Apple 芯片与 Intel 机型；注：Apple 芯片端的可选 FFmpeg 插件因上游构建要求需 macOS 12+，Intel 机型在 macOS 11 上全量插件均可用）。
+
 按本机芯片选一个。不确定时：终端执行 `uname -m`，输出 `arm64` 是 Apple 芯片、`x86_64` 是 Intel；
 或打开「关于本机」看「芯片」一行（Apple M 系列 / Intel）。
 
