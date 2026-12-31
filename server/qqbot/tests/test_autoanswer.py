@@ -364,6 +364,29 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         reasons = [x["reason"] for x in self.decisions.recent(10) if x["action"] == "cancelled"]
         self.assertIn("admin_replied", reasons)
 
+    async def test_observe_does_not_cancel_while_sending(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        auto = self.make()
+
+        async def sender(raw, text, question, status):
+            self.sent.append({"raw": raw, "text": text, "status": status})
+            started.set()
+            await release.wait()
+            return "image"
+
+        auto.sender = sender
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        auto.observe("g1", msg("m2", "这个我来处理吧", user="admin1"))
+        release.set()
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn("g1", auto._pending)
+        reasons = [x["reason"] for x in self.decisions.recent(10) if x["action"] == "cancelled"]
+        self.assertNotIn("admin_replied", reasons)
+
     async def test_merge_admin_mention_upgrades_pending_delay_and_flag(self):
         engine = FakeEngine()
         auto = self.make(engine=engine)

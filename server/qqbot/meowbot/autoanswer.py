@@ -258,6 +258,7 @@ class Candidate:
     task: asyncio.Task | None = None
     followup: bool = False
     processing: bool = False
+    sending: bool = False
 
 
 class AutoDecisionStore:
@@ -937,6 +938,11 @@ class AutoAnswerer:
 
     def _cancel(self, group: str, reason: str) -> None:
         with self._lock:
+            candidate = self._pending.get(group)
+            if candidate is not None and candidate.sending:
+                # 已经进入发送阶段，取消会中断分段发送并让 outbox 重试造成重复消息；让本轮发完。
+                log.info("自动答发送中，忽略取消 group=%s reason=%s", group, reason)
+                return
             candidate = self._pending.pop(group, None)
         if not candidate:
             return
@@ -1368,6 +1374,7 @@ class AutoAnswerer:
                 admin=candidate.admin, answer=text,
             )
             return
+        candidate.sending = True
         delivery, sent_meta = await self._deliver(
             candidate.raw, text, candidate.content, "auto"
         )
@@ -1586,6 +1593,7 @@ class AutoAnswerer:
             )
             return
 
+        candidate.sending = True
         delivery, sent_meta = await self._deliver(
             candidate.raw, text, candidate.content, "auto"
         )
@@ -1649,6 +1657,7 @@ class AutoAnswerer:
                 answer=text, note=f"missing={missing}",
             )
             return
+        candidate.sending = True
         delivery, sent_meta = await self._deliver(
             candidate.raw, text, candidate.content, "auto"
         )
