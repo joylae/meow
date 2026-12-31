@@ -15,6 +15,7 @@ import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWind
 import { isDesktopShell, isTvShell } from '@/compat/shell'
 import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
 import WindowControls from './WindowControls.vue'
+import ShellStatusBar from './ShellStatusBar.vue'
 
 /** 红黄绿只在 Tauri 壳渲染 */
 const desktopShell = isDesktopShell()
@@ -443,6 +444,9 @@ function pickSite(key: string) {
     @pointerdown="beginWindowDrag"
     @dblclick="toggleMaximizeOnDblClick"
   >
+    <!-- 竖屏移动端（TV APK / iOS）顶栏安全区：显示本机时间与电量 -->
+    <ShellStatusBar />
+
     <!-- 左上角红黄绿（B4）：只在 Tauri 壳渲染；Web/TV/fpk 不显示 -->
     <WindowControls v-if="desktopShell" class="mr-1 shrink-0" />
 

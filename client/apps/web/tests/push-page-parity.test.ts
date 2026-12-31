@@ -188,6 +188,21 @@ describe('手机扫码页与设置页配置项对齐', () => {
     }
   })
 
+  it('右上角信息在手机页是四态下拉，不是旧的开关', () => {
+    const src = readFileSync(PUSH, 'utf8')
+    expect(src, '手机页缺少右上角信息四态下拉').toContain('id=\\"p_timeBadgeMode\\"')
+    expect(src, '旧布尔开关未清理').not.toContain('p_showTimeBadge')
+    expect(src).toMatch(/\['p_timeBadgeMode','timeBadgeMode','text'\]/)
+    for (const [val, label] of [
+      ['clock', '时间'],
+      ['progress', '进度'],
+      ['both', '进度+整点时间'],
+      ['off', '关闭'],
+    ]) {
+      expect(src, `手机页缺少 ${label} 选项`).toContain(`value=\\"${val}\\">${label}`)
+    }
+  })
+
   it('safeDns 是 boolean、dnsProvider 才是服务商字符串', () => {
     const src = readFileSync(PUSH, 'utf8')
     // 踩过：把 safeDns 做成下拉框（off/ali/...），而 policy.json 里它是布尔值，

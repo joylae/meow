@@ -202,12 +202,16 @@ export interface Prefs {
    */
   skipCountdown: number
   /**
-   * 播放器右上角常驻信息：**播放中显示「当前 / 总时长」，暂停时显示本机时间**。
+   * 播放器右上角常驻信息模式（2026-12-31 用户口径）：
+   *  - clock：只显示本机时间（默认）
+   *  - progress：只显示「当前 / 总时长」
+   *  - both：进度 + 整点时间
+   *  - off：关闭
    *
-   * 暂停时用户想看的是几点，不是又一遍进度（进度中央/底栏已经有了）；
-   * 客厅电视这个场景尤其明显。默认关，避免常驻信息挡画面。
+   * 旧版本是布尔 `showTimeBadge`（播放中进度、暂停时时间），
+   * 迁移时 true → both、false → off；不再写回旧键。
    */
-  showTimeBadge: boolean
+  timeBadgeMode: 'clock' | 'progress' | 'both' | 'off'
   /**
    * 缓冲策略（2026-12-05）。
    *
@@ -222,7 +226,7 @@ export interface Prefs {
    * （有些人宁可卡也不接受画质波动）。
    */
   autoDownshift: boolean
-  /** 播放器最底部常驻一条细进度条（不唤控制栏也能看到位置）。默认关。 */
+  /** 播放器最底部常驻一条细进度条（不唤控制栏也能看到位置）。默认开。 */
   showMiniProgress: boolean
   /** 上次使用的音量 0 ~ 1，进播放页时恢复 */
   volume: number
@@ -466,10 +470,10 @@ export const DEFAULTS: Prefs = {
   nativeOnSilent: false,
   silentAction: 'ask',
   skipCountdown: 5,
-  showTimeBadge: false,
+  timeBadgeMode: 'clock',
   bufferMode: 'auto',
   autoDownshift: true,
-  showMiniProgress: false,
+  showMiniProgress: true,
   volume: 1,
   muted: false,
   rate: 1,
@@ -589,13 +593,28 @@ function migrate(): void {
     touched = true
   }
   delete raw.autoNext
-  // timeBadgeMode 是短暂试过的三态（off/progress/clock），已回到布尔。
-  // 选过 progress/clock 的都视为"开"，别把用户的选择吞掉。
-  if (typeof raw.timeBadgeMode === 'string' && raw.showTimeBadge === undefined) {
-    raw.showTimeBadge = raw.timeBadgeMode !== 'off'
+  // 右上角信息：旧布尔 showTimeBadge → 新四态 timeBadgeMode。
+  // 旧版本「开」是播放中进度、暂停时时间，语义上同时包含两者 → both；
+  // 「关」保持 off；早期短暂试过的 timeBadgeMode 三态值是合法子集，直接保留。
+  // 旧键必须从存储里删掉，否则会跟着备份/同步到处跑。
+  const badgeModes = ['clock', 'progress', 'both', 'off']
+  const rawBadgeMode = raw.timeBadgeMode
+  const rawShowTimeBadge = raw.showTimeBadge
+  if (typeof rawShowTimeBadge === 'boolean' && !badgeModes.includes(rawBadgeMode as string)) {
+    raw.timeBadgeMode = rawShowTimeBadge ? 'both' : 'off'
     touched = true
   }
-  delete raw.timeBadgeMode
+  if (rawShowTimeBadge !== undefined) {
+    delete raw.showTimeBadge
+    touched = true
+  }
+  if (
+    raw.timeBadgeMode !== undefined &&
+    !badgeModes.includes(raw.timeBadgeMode as string)
+  ) {
+    delete raw.timeBadgeMode
+    touched = true
+  }
   if (touched) localStorage.setItem(KEY, JSON.stringify(raw))
 }
 
@@ -627,6 +646,9 @@ export function getPrefs(): Prefs {
   if (!['list', 'grid'].includes(out.searchLayout)) out.searchLayout = 'grid'
   // 缓冲策略：老数据没有这个字段 → auto（默认行为不变，慢源才动态加）
   if (!['auto', 'low', 'aggressive'].includes(out.bufferMode)) out.bufferMode = 'auto'
+  if (!['clock', 'progress', 'both', 'off'].includes(out.timeBadgeMode)) {
+    out.timeBadgeMode = DEFAULTS.timeBadgeMode
+  }
   if (!['immediate', 'countdown', 'off'].includes(out.autoNextMode)) out.autoNextMode = 'countdown'
   // TV 网页直播虚拟鼠标步伐：只接受设置页给出的四档，非法值回落默认 24dp
   if (![12, 24, 36, 48].includes(out.liveWebCursorStep)) {

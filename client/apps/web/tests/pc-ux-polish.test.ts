@@ -87,7 +87,7 @@ describe('PC 体验补全（2026-12-29）', () => {
     expect(player).toContain('v-show="!miniMode"')
     expect(player).toContain("padding: '0.5rem 6rem 0.5rem 0.75rem'")
     expect(player).toContain('v-if="canCast"')
-    expect(player).toContain('prefs.showTimeBadge && !miniMode')
+    expect(player).toContain("prefs.timeBadgeMode !== 'off' && !miniMode")
     expect(player).toContain("dmHeat && !miniMode")
     expect(player).toContain('if (isIosShell() && Date.now() < overlayGuardUntil)')
     expect(player).toContain('if (isIosShell() && userPausedAt && Date.now() - userPausedAt < 900)')

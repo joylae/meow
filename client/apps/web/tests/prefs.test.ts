@@ -345,6 +345,55 @@ describe('主题风格迁移（2026-11-09 移除 miuix）', () => {
   })
 })
 
+describe('右上角信息四态与底部迷你进度条默认值（2026-12-31）', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    __resetPrefsCache()
+  })
+
+  it('默认右上角信息显示时间、底部迷你进度条开启', () => {
+    const p = getPrefs()
+    expect(DEFAULTS.timeBadgeMode).toBe('clock')
+    expect(p.timeBadgeMode).toBe('clock')
+    expect(DEFAULTS.showMiniProgress).toBe(true)
+    expect(p.showMiniProgress).toBe(true)
+    expect('showTimeBadge' in (p as unknown as Record<string, unknown>)).toBe(false)
+  })
+
+  it('旧布尔 showTimeBadge=true 迁成 both，false 迁成 off，并移除旧键', () => {
+    localStorage.setItem('meow.prefs', JSON.stringify({ showTimeBadge: true }))
+    __resetPrefsCache()
+    expect(getPrefs().timeBadgeMode).toBe('both')
+    let raw = JSON.parse(localStorage.getItem('meow.prefs') || '{}')
+    expect(raw.timeBadgeMode).toBe('both')
+    expect(raw.showTimeBadge).toBeUndefined()
+
+    localStorage.clear()
+    localStorage.setItem('meow.prefs', JSON.stringify({ showTimeBadge: false }))
+    __resetPrefsCache()
+    expect(getPrefs().timeBadgeMode).toBe('off')
+    raw = JSON.parse(localStorage.getItem('meow.prefs') || '{}')
+    expect(raw.timeBadgeMode).toBe('off')
+    expect(raw.showTimeBadge).toBeUndefined()
+  })
+
+  it('四种合法模式都能写入并读回；非法值回落默认时间', () => {
+    for (const m of ['clock', 'progress', 'both', 'off'] as const) {
+      savePrefs({ timeBadgeMode: m })
+      expect(getPrefs().timeBadgeMode).toBe(m)
+    }
+    localStorage.setItem('meow.prefs', JSON.stringify({ timeBadgeMode: 'wat' }))
+    __resetPrefsCache()
+    expect(getPrefs().timeBadgeMode).toBe('clock')
+  })
+
+  it('用户显式关闭底部迷你进度条后保持关闭', () => {
+    savePrefs({ showMiniProgress: false })
+    __resetPrefsCache()
+    expect(getPrefs().showMiniProgress).toBe(false)
+  })
+})
+
 describe('损坏的 meow.prefs 容错', () => {
   beforeEach(() => {
     localStorage.clear()

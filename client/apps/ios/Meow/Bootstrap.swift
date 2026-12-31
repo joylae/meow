@@ -397,6 +397,10 @@ final class Bootstrap: ObservableObject {
         js.append("window.meowIos.setNavGesture=function(on){try{"
                   + "window.webkit.messageHandlers.meowIos.postMessage({op:'navGesture',value:!!on})"
                   + "}catch(e){}}")
+        /* 状态栏电量：iOS 没有 Battery Status API，由原生读 UIDevice 后回调 __meowShellBattery */
+        js.append("window.meowIos.getBattery=function(){try{"
+                  + "window.webkit.messageHandlers.meowIos.postMessage({op:'battery'})"
+                  + "}catch(e){}}")
         /*
          * 播放倒计时：原生层计时（JS setInterval 切后台会被挂起）。
          * 秒数传 0 = 取消；到点原生 eval `window.__meowPowerFire`。

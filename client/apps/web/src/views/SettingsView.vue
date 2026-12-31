@@ -1464,6 +1464,12 @@ const onOff = [
   { value: 'on', label: '开' },
   { value: 'off', label: '关' },
 ]
+const timeBadgeOptions = [
+  { value: 'clock', label: '时间' },
+  { value: 'progress', label: '进度' },
+  { value: 'both', label: '进度+整点时间' },
+  { value: 'off', label: '关闭' },
+]
 const scaleOptions = [0.8, 1, 1.2, 1.4].map((v) => ({
   value: v,
   label: v === 1 ? '标准' : `${Math.round(v * 100)}%`,
@@ -11713,15 +11719,15 @@ onBeforeUnmount(() => {
           @update:model-value="(v) => update('skipOutro', Number(v))"
         />
         <!--
-          TV 上控制栏会自动隐藏，想知道播到哪只能按键唤出。
-          右上角信息 = 播放中显示进度、暂停时显示本机时间；底部迷你条给
-          想一直看到位置的人（默认都关，不挡画面）。
+          TV 上控制栏会自动隐藏，想知道播到哪/几点只能按键唤出。
+          右上角信息 = 时间 / 进度 / 进度+整点时间 / 关闭（默认时间）；
+          底部迷你条默认开，控制栏隐藏时也能看到播放位置。
         -->
         <TileSelect
-          :model-value="prefs.showTimeBadge ? 'on' : 'off'"
+          :model-value="prefs.timeBadgeMode"
           label="右上角信息"
-          :options="onOff"
-          @update:model-value="(v) => update('showTimeBadge', v === 'on')"
+          :options="timeBadgeOptions"
+          @update:model-value="(v) => update('timeBadgeMode', v as Prefs['timeBadgeMode'])"
         />
         <TileSelect
           :model-value="prefs.showMiniProgress ? 'on' : 'off'"
@@ -11731,8 +11737,8 @@ onBeforeUnmount(() => {
         />
       </div>
       <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-        「右上角信息」播放中显示进度、暂停时显示本机时间；「底部迷你进度条」
-        是常驻显示，控制栏隐藏时也能看到位置。迷你条只在控制栏隐藏时出现，
+        「右上角信息」可选时间、进度、进度+整点时间、关闭，默认显示时间；
+        「底部迷你进度条」默认开，控制栏隐藏时也能看到位置，只在控制栏隐藏时出现，
         避免与底栏自带的进度条重复。
       </p>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">

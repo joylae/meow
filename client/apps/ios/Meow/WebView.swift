@@ -228,6 +228,28 @@ struct WebView: UIViewRepresentable {
                         // 播放/直播页关掉边缘返回手势，避免和横滑 seek 冲突
                         message.webView?.allowsBackForwardNavigationGestures =
                             dict["value"] as? Bool ?? true
+                    case "battery":
+                        // 竖屏顶栏状态区显示电量；UIDevice 读取必须在主线程
+                        let wv = message.webView
+                        let pushBattery: () -> Void = {
+                            let raw = UIDevice.current.batteryLevel
+                            let pct = raw >= 0 ? Int((raw * 100).rounded()) : -1
+                            let state = UIDevice.current.batteryState
+                            let charging = state == .charging || state == .full
+                            wv?.evaluateJavaScript(
+                                "window.__meowShellBattery&&window.__meowShellBattery(\(pct),\(charging ? "true" : "false"))",
+                                completionHandler: nil)
+                        }
+                        DispatchQueue.main.async {
+                            UIDevice.current.isBatteryMonitoringEnabled = true
+                            // 首次开启监控时电量可能还没就绪（-1），短暂重试一次
+                            if UIDevice.current.batteryLevel < 0 {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3,
+                                                              execute: pushBattery)
+                            } else {
+                                pushBattery()
+                            }
+                        }
                     case "powerTimer":
                         // 倒计时（原生计时：JS 切后台会被挂起）
                         PowerTimer.start(seconds: (dict["value"] as? NSNumber)?.intValue ?? 0)

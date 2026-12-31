@@ -295,6 +295,49 @@ public class TvBridge {
     }
 
     /**
+     * 状态栏用的电量信息（TV APK 竖屏装在手机上时顶栏安全区显示）。
+     *
+     * <p>返回 JSON：{"level":0-100,"charging":bool}；取不到返回空串，Web 侧
+     * 只显示时间、不伪造电量。只读系统 sticky broadcast / BatteryManager，
+     * 无副作用；仍走 trustedOrigin，避免外部页面探测设备状态。
+     */
+    @JavascriptInterface
+    public String batteryInfo() {
+        if (!trustedOrigin()) return "";
+        try {
+            int level = -1;
+            int scale = 100;
+            int status = -1;
+            Intent battery = activity.registerReceiver(
+                    null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battery != null) {
+                level = battery.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                scale = battery.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+                status = battery.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
+            }
+            if (level < 0) {
+                Object svc = activity.getSystemService(android.content.Context.BATTERY_SERVICE);
+                if (svc instanceof android.os.BatteryManager) {
+                    level = ((android.os.BatteryManager) svc)
+                            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                    scale = 100;
+                }
+            }
+            int pct = (level >= 0 && scale > 0)
+                    ? Math.max(0, Math.min(100, Math.round(level * 100f / scale)))
+                    : -1;
+            boolean charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == android.os.BatteryManager.BATTERY_STATUS_FULL;
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("level", pct);
+            out.put("charging", charging);
+            return out.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
      * 最近一次 TV 原生播放器弹幕诊断（解析/过滤/合并/轨道/字号/autoFit 指标）。
      *
      * <p>原生播放器解析弹幕时落盘；Web 播放信息面板与日志页在返回/回到前台后

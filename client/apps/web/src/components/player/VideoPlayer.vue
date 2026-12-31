@@ -895,30 +895,26 @@ const stage = ref<HTMLDivElement>()
 const playing = ref(false)
 
 /*
- * 右上角信息（`showTimeBadge`）：**播放中显示进度，暂停时显示本机时间**
- * （2026-12-04 用户口径）。暂停时用户想看的是几点，不是又一遍进度。
+ * 右上角信息（`timeBadgeMode`）：时间 / 进度 / 进度+整点时间 / 关闭。
  *
- * 时钟每秒一跳（2026-12-06 改为 24 小时制带秒）。只在 showTimeBadge
- * 打开时挂定时器；暂停瞬间补一次 tick，暂停时立即显示准确到秒的本机时间。
+ * 时钟每秒一跳（24 小时制带秒）。只在模式需要时间时挂定时器；
+ * 暂停瞬间补一次 tick，保证暂停时显示准确到秒的本机时间。
  */
 const clockText = ref('')
 let clockTimer: number | undefined
-/*
- * 24 小时制 + 秒（2026-12-06 用户口径）。
- *
- * ★ 不用 Intl.DateTimeFormat：它会跟系统区域走（中文环境给出「上午 9:37」），
- *   而且要显示秒就得每秒重算一次 locale 格式化；这里直接 padStart 更稳，
- *   老内核（投影仪 Chrome 66）也没有 Intl hourCycle 支持。
- */
+/* 24 小时制 + 秒（2026-12-06 用户口径）。 */
 function tickClock() {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
   clockText.value = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
-function syncClockTimer(on: boolean = prefs.value.showTimeBadge) {
+function needsClockBadge(mode: Prefs['timeBadgeMode'] = prefs.value.timeBadgeMode) {
+  return mode === 'clock' || mode === 'both'
+}
+function syncClockTimer(on: boolean = needsClockBadge()) {
   if (on && !clockTimer) {
     tickClock()
-    // 带秒就必须每秒跳；只在 showTimeBadge 打开时存在，单节点文本更新开销可忽略
+    // 带秒就必须每秒跳；只在模式需要时间时存在，单节点文本更新开销可忽略
     clockTimer = window.setInterval(tickClock, 1_000)
   } else if (!on && clockTimer) {
     clearInterval(clockTimer)
@@ -926,14 +922,20 @@ function syncClockTimer(on: boolean = prefs.value.showTimeBadge) {
   }
 }
 watch(
-  () => prefs.value.showTimeBadge,
-  (on) => syncClockTimer(on),
+  () => prefs.value.timeBadgeMode,
+  (mode) => syncClockTimer(needsClockBadge(mode)),
   { immediate: true },
 )
 // 暂停那一刻立即对齐时钟（不然可能显示上半小时的分钟数）
 watch(playing, (now) => {
-  if (!now && prefs.value.showTimeBadge) tickClock()
+  if (!now && needsClockBadge()) tickClock()
 })
+const timeBadgeShowProgress = computed(
+  () => prefs.value.timeBadgeMode === 'progress' || prefs.value.timeBadgeMode === 'both',
+)
+const timeBadgeShowClock = computed(
+  () => prefs.value.timeBadgeMode === 'clock' || prefs.value.timeBadgeMode === 'both',
+)
 
 /**
  * 暂停浮层的显示延迟。
@@ -12024,17 +12026,19 @@ defineExpose({
     </div>
 
     <!--
-      右上角信息（设置项 showTimeBadge）：播放中显示「当前 / 总时长」，
-      暂停时显示本机时间。控制栏 5 秒后自动隐藏，想知道播到哪/几点就得按键，
-      这个开关让它们常驻。pointer-events-none：不干扰点击与电视焦点。
+      右上角信息（设置项 timeBadgeMode）：时间 / 进度 / 进度+整点时间 / 关闭。
+      控制栏 5 秒后自动隐藏，想知道播到哪/几点就得按键，这个常驻信息
+      不干扰点击与电视焦点（pointer-events-none）。
       ★ 顶栏（返回/投屏那一排，showCtrl）显示时隐藏：两者都在右上角，
         叠在一起会盖住投屏按钮的图标（2026-12-06 用户要求）。
     -->
     <div
-      v-if="prefs.showTimeBadge && !miniMode && duration > 0 && !errorMsg && !showCtrl"
-      class="pointer-events-none absolute right-3 top-3 z-20 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
+      v-if="prefs.timeBadgeMode !== 'off' && !miniMode && duration > 0 && !errorMsg && !showCtrl"
+      class="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
-      {{ playing ? `${fmt(currentTime)} / ${fmt(duration)}` : clockText }}
+      <span v-if="timeBadgeShowProgress">{{ fmt(currentTime) }} / {{ fmt(duration) }}</span>
+      <span v-if="timeBadgeShowProgress && timeBadgeShowClock" class="opacity-50">·</span>
+      <span v-if="timeBadgeShowClock">{{ clockText }}</span>
     </div>
 
     <!-- 跳到指定时间：点底栏时间打开（数字键盘可用 1234 = 12:34） -->
