@@ -1324,14 +1324,6 @@ async function loadPolicy() {
     } else {
       playViaProxy.value = !!proxyUrl.value
     }
-    try {
-      const health = await (await fetch(`${apiBase()}/api/health`)).json()
-      dockerMode.value = Boolean(health.docker)
-      proxyEnvOn.value = Boolean(health.proxyEnv)
-    } catch {
-      dockerMode.value = false
-      proxyEnvOn.value = false
-    }
     if (typeof p.danmakuApi === 'string') danmakuApi.value = p.danmakuApi
     // 腾讯自动抓取固定开启（2026-12-17 去掉开关；旧 policy 的 false 在下次保存时归一为 true）
     if (Array.isArray(p.danmakuOrder) && p.danmakuOrder.length) {
@@ -1349,6 +1341,7 @@ async function loadPolicy() {
     if (typeof p.danmakuPrefetchLead === 'number' && p.danmakuPrefetchLead >= 10) {
       prefetchLead.value = p.danmakuPrefetchLead
     }
+    danmakuSavedSnap.value = danmakuSnap()
     // 弹幕缓存配额/淘汰（缺省 200MB + lru，与后端一致）
     if (typeof p.danmakuCacheQuotaMb === 'number') {
       danmakuQuotaMb.value = p.danmakuCacheQuotaMb
@@ -1360,7 +1353,16 @@ async function loadPolicy() {
     const sac = (p as any).sourceAutoCheck
     sourceAutoCheck.value = Boolean(sac && sac.enabled)
   } catch {
-    /* 后端未连上时保持默认 */
+    danmakuSavedSnap.value = null
+    return
+  }
+  try {
+    const health = await (await fetch(`${apiBase()}/api/health`)).json()
+    dockerMode.value = Boolean(health.docker)
+    proxyEnvOn.value = Boolean(health.proxyEnv)
+  } catch {
+    dockerMode.value = false
+    proxyEnvOn.value = false
   }
 }
 
@@ -1398,37 +1400,39 @@ const orderFirst = ref<'builtin' | 'aggregator'>('builtin')
 const prefetchOn = ref(true)
 const prefetchLead = ref(180)
 const danmakuSaving = ref(false)
-const danmakuSavedSnap = ref('')
+const danmakuSavedSnap = ref<ReturnType<typeof danmakuSnap> | null>()
 
-function danmakuSnap(): string {
-  return JSON.stringify({
+function danmakuSnap() {
+  return {
     api: danmakuApi.value.trim(),
     order: orderFirst.value,
     prefetchOn: prefetchOn.value,
     prefetchLead: Number(prefetchLead.value) || 0,
-  })
+  }
 }
 /** 弹幕来源是批量字段：显式保存，但把「有未保存修改」说清楚。 */
 const danmakuDirty = computed(
-  () => !!danmakuSavedSnap.value && danmakuSnap() !== danmakuSavedSnap.value,
+  () => !!danmakuSavedSnap.value && JSON.stringify(danmakuSnap()) !== JSON.stringify(danmakuSavedSnap.value),
 )
 
 async function saveDanmakuApi() {
+  if (!danmakuSavedSnap.value || danmakuSaving.value) return
   const snap = danmakuSnap()
   danmakuSaving.value = true
   try {
     const order =
-      orderFirst.value === 'aggregator'
+      snap.order === 'aggregator'
         ? ['aggregator', 'iqiyi', 'tencent']
         : ['iqiyi', 'tencent', 'aggregator']
-    await savePolicy({
-      danmakuApi: danmakuApi.value.trim(),
+    const saved = await savePolicy({
+      ...(snap.api !== danmakuSavedSnap.value.api ? { danmakuApi: snap.api } : {}),
       danmakuTencent: true,
       danmakuOrder: order,
-      danmakuPrefetch: prefetchOn.value,
-      danmakuPrefetchLead: prefetchLead.value,
+      danmakuPrefetch: snap.prefetchOn,
+      danmakuPrefetchLead: snap.prefetchLead,
     })
-    danmakuSavedSnap.value = snap
+    danmakuApi.value = saved.danmakuApi ?? snap.api
+    danmakuSavedSnap.value = danmakuSnap()
     showToast('已保存')
   } catch (e: any) {
     showToast('保存失败：' + (e?.message || String(e)), { duration: 3000, kind: 'error' })
@@ -7996,7 +8000,6 @@ onMounted(async () => {
   await loadPolicy()
   // 站点体检摘要/源健康要在「搜索与源」区块和弹层首次打开前就绪
   void loadHealthDetail()
-  danmakuSavedSnap.value = danmakuSnap()
   void refreshBackendAuth()
   void refreshPanStatus()
   // 直播源改到进入该分区时才拉（见 ensureLives 的注释）
@@ -11907,10 +11910,12 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 源：这才是真正决定「弹幕从哪来」的配置，放在显示项之后 -->
-      <div class="mt-3 border-t border-line pt-3">
+      <fieldset class="mt-3 min-w-0 border-t border-line pt-3" :disabled="!danmakuSavedSnap || danmakuSaving">
         <div class="set-sub">
           <span class="font-medium text-ink-2">来源</span>
-          <span>留空 = 内置直连（爱奇艺 + 腾讯）→ 兜底公共站</span>
+          <span v-if="danmakuSavedSnap === null" class="text-warn">读取失败，请重新打开设置页</span>
+          <span v-else-if="!danmakuSavedSnap">正在读取弹幕来源…</span>
+          <span v-else>留空 = 内置直连（爱奇艺 + 腾讯）→ 兜底公共站</span>
         </div>
         <!-- 地址是单行值，用 textarea 两行纯属浪费竖向空间；
              保存统一放在来源块末尾，避免看起来只保存 API 地址。 -->
@@ -12011,7 +12016,6 @@ onBeforeUnmount(() => {
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <button
             class="set-btn set-btn--primary"
-            :disabled="danmakuSaving"
             @click="saveDanmakuApi"
           >
             {{ danmakuSaving ? '保存中…' : '保存来源设置' }}
@@ -12019,7 +12023,7 @@ onBeforeUnmount(() => {
           <span class="text-[11px] text-ink-3">保存 API、腾讯抓取、优先级与下集预取</span>
           <span v-if="danmakuDirty" class="text-[11px] text-warn">有未保存修改</span>
         </div>
-      </div>
+      </fieldset>
       <!-- 本地弹幕：后端那份在 Web 部署时够不着，浏览器这份才是真离线 -->
       <div class="mt-3 rounded-md bg-field px-3 py-2.5">
         <div class="flex items-center gap-2">
