@@ -58,8 +58,11 @@ describe('后端直取分支：缓存 + 响应头 + 回退', () => {
     expect(body).toContain('sendDanmakuXml')
     expect(body).toContain('fallback=1')
     expect(body).toContain('fetchDanmakuAuto(clean, epNo, src')
-    expect(body).toContain('DANMAKU_DIRECT_HEDGE_DELAY_MS')
+    // 2026-12-31：普通直取不再等 1.5s/50 条门槛，直接与标题搜索竞争
+    expect(body).toContain('DANMAKU_DIRECT_HEDGE_WAIT_MS')
+    expect(body).toContain('dmResultBetter(fbPick, fbCount, directPick, directCount)')
     expect(body).toContain('hedgeDone.await')
+    expect(body).not.toContain('Thread.sleep(DANMAKU_DIRECT_HEDGE_DELAY_MS)')
   })
 
   it('直取缓存 key 独立，命中后不回源', () => {
@@ -83,7 +86,8 @@ describe('后端直取分支：缓存 + 响应头 + 回退', () => {
     const i = server.indexOf('private static void handleDanmakuDirect')
     const end = server.indexOf('private static String safeDmHeaderParam', i)
     const body = server.slice(i, end > i ? end : i + 12000)
-    expect(body).toContain('if ((directCount == 0 || lowDirect) && !clean.isEmpty()) {')
+    expect(body).toContain('if (!clean.isEmpty()) {')
+    expect(body).toContain('dmResultBetter(fbPick, fbCount, directPick, directCount)')
     expect(body).toContain('directValidEmpty')
     expect(body).toContain('xml = directXml;')
   })

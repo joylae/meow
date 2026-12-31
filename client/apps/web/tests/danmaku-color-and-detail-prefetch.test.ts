@@ -138,12 +138,12 @@ describe('详情页预取第 1 集', () => {
   })
 
   it('详情页预取第 1 集：先探 play，spider 弹幕预热直取，否则回退标题', () => {
-    const body = region(DETAIL, 'function maybePrefetchFirstDanmaku', 1600)
+    const body = region(DETAIL, 'function maybePrefetchFirstDanmaku', 2200)
     expect(body).toContain('fetchPlay(site, line.name, first.url)')
     expect(body).toContain('resolveDirectDanmakuTarget(pr, window.location.href)')
     expect(body).toContain('url: directDm.url')
     expect(body).toContain("via: 'spider'")
-    expect(body).toContain('prefetchDanmaku(name, first.name, year)')
+    expect(body).toContain('prefetchDanmaku(name, first.name, year, { prefer: dmPref })')
   })
 
   it('预取集中在 api 层，播放页与详情页共用同一个实现', () => {

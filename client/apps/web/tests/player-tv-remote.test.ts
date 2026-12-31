@@ -83,7 +83,7 @@ describe('问题3：弹幕搜索面板', () => {
 
   it('胶囊选中态有实心+描边+勾号（原来只换底色，深色背景上看不出）', () => {
     expect(code).toContain('ring-2 ring-accent')
-    expect(code).toContain('ring-2 ring-violet-300')
+    expect(code).toContain('ring-2 ring-[#c4b5fd]')
     // 勾号直接写在标签内容里（>✓</span>），不是字符串字面量
     expect(code).toContain('✓</span>')
     expect(code).toContain('font-semibold')

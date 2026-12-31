@@ -16,6 +16,7 @@ import {
   isDesktop,
   parsePlayLines,
   prefetchDanmaku,
+  readDmSeriesPrefSource,
   probeBackend,
   probeLine,
   proxyDanmaku,
@@ -6990,6 +6991,7 @@ async function prefetchNextPlay() {
         url: directDm.url,
         via: 'spider',
         header: directDm.header,
+        prefer: readDmSeriesPrefSource(site, vodId),
       })
       prefetchState.value = `下集弹幕：直取缓存预热（${next.name}）`
     }
@@ -7097,7 +7099,9 @@ function maybePrefetchNextDanmaku(pos: number, dur: number) {
   prefetchedEp.add(key)
   // fire-and-forget（POST，带副作用；失败静默）。实现见 api.prefetchDanmaku ——
   // 详情页预取第 1 集走同一个函数，避免两处 URL/方法漂移。
-  prefetchDanmaku(displayTitle(), next.name, titleYear)
+  prefetchDanmaku(displayTitle(), next.name, titleYear, {
+    prefer: readDmSeriesPrefSource(site, vodId),
+  })
   prefetchState.value = `下集弹幕：标题缓存预热（${next.name}）`
 }
 

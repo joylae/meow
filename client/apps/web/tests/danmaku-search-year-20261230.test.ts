@@ -21,21 +21,29 @@ describe('手动搜索透传年份/集数', () => {
   const player = read('client/apps/web/src/components/player/VideoPlayer.vue')
   const playView = read('client/apps/web/src/views/PlayView.vue')
 
-  it('searchDanmaku 支持 year/episode 并写进查询串', () => {
+  it('searchDanmaku 支持 year/episode/fresh/part 并写进查询串', () => {
     const i = api.indexOf('export async function searchDanmaku')
     expect(i).toBeGreaterThan(-1)
-    const body = api.slice(i, i + 1200)
-    expect(body).toContain('opts?: { year?: string | number; episode?: string | number }')
+    const body = api.slice(i, i + 1400)
+    expect(body).toContain('year?: string | number')
+    expect(body).toContain('episode?: string | number')
+    expect(body).toContain('fresh?: boolean')
+    expect(body).toContain('part?: string')
     expect(body).toContain("q.set('year'")
     expect(body).toContain("q.set('episode'")
+    expect(body).toContain("q.set('fresh', '1')")
   })
 
-  it('播放器手动搜索带上剧集年份和当前集号', () => {
+  it('播放器手动搜索带上年份小框、当前集号与强制刷新', () => {
     expect(player).toContain('seriesYear?: string')
+    expect(player).toContain('v-model="dmYear"')
+    expect(player).toContain("const dmYear = ref((props.seriesYear || '').trim())")
     const i = player.indexOf('const r = await searchDanmaku(k')
     expect(i).toBeGreaterThan(-1)
-    expect(player.slice(i, i + 260)).toContain('year: props.seriesYear')
-    expect(player.slice(i, i + 260)).toContain('episode: currentEpNo() || episodeFromTitle()')
+    const call = player.slice(i, i + 420)
+    expect(call).toContain('year: yearText || undefined')
+    expect(call).toContain('episode: currentEpNo() || episodeFromTitle()')
+    expect(call).toContain('fresh: forceFresh || undefined')
   })
 
   it('播放页把详情年份传给播放器', () => {

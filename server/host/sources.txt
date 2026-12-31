@@ -83,6 +83,7 @@ server/host/src/shared/core/CastReceiver.java
 server/host/src/shared/core/ClassFileCheck.java
 server/host/src/shared/core/ConfigText.java
 server/host/src/shared/core/DataPaths.java
+server/host/src/shared/core/DanmakuRank.java
 server/host/src/shared/core/Dex2Jvm.java
 server/host/src/shared/core/DexJvmFix.java
 server/host/src/shared/core/DexStub.java
@@ -159,3 +160,8 @@ server/host/src/android/webkit/WebView.java
 server/host/src/android/webkit/WebViewClient.java
 server/host/src/android/graphics/drawable/ClipDrawable.java
 server/host/src/android/graphics/drawable/LayerDrawable.java
+server/host/src/android/content/BroadcastReceiver.java
+server/host/src/android/graphics/Shader.java
+server/host/src/android/os/CountDownTimer.java
+server/host/src/android/util/TypedValue.java
+server/host/src/jvm/ChmodShim.java
