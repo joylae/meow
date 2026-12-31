@@ -6477,7 +6477,18 @@ onBeforeUnmount(() => {
   .music-tab {
     flex: 0 0 auto;
     min-height: 2.35rem;
-    padding: 0.45rem 0.8rem;
+    padding: 0.45rem 0.6rem;
+  }
+  /* 竖屏 440dp：6 个分区能一屏排下，不把「来源与设置」裁到边缘外 */
+  .music-tabs {
+    justify-content: space-between;
+  }
+  .music-section-head > div:first-child {
+    flex: 1 1 100%;
+  }
+  .music-section-head > .music-section-actions {
+    width: 100%;
+    justify-content: flex-start;
   }
   .music-exit {
     height: 2.35rem;
@@ -7275,5 +7286,11 @@ html[data-tv='1'] .music-account-current .music-btn {
   font-size: 1.35rem;
   font-weight: 700;
   opacity: 1;
+}
+@media (max-width: 720px) {
+  /* TV 壳的手机竖屏（HTML data-tv=1 且 data-form=phone）沿用更紧凑的分区标签，6 个一屏排下 */
+  html[data-tv='1'] .music-tab {
+    padding: 0.45rem 0.6rem;
+  }
 }
 </style>
