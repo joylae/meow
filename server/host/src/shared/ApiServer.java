@@ -524,6 +524,18 @@ public class ApiServer {
     private static final Map<String, Object> CACHE = new ConcurrentHashMap<>();
     private static final ExecutorService POOL = Executors.newFixedThreadPool(12);
     /**
+     * 弹幕专用后台池（daemon，空闲 60s 自动回收）。
+     *
+     * <p>不能复用 {@link #POOL}：POOL 会被官方源慢请求/超时重试占满，
+     * 2026-12-31 实测 24 个并发手动搜索时 48 个聚合 host 探测只执行了 28 个，
+     * 多个请求退化成 0 候选；360 查 vid 的慢路径也不能再阻塞腾讯搜索。
+     */
+    private static final ExecutorService DM_BG_POOL = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "meow-dm-bg");
+        t.setDaemon(true);
+        return t;
+    });
+    /**
      * 图片上游拉取并发闸（2026-11-30 性能批）。
      *
      * <p>图片代理和 API 共用 HTTP 监听线程：一张坏图床（connect 6s / read 15s）
@@ -12615,7 +12627,7 @@ public class ApiServer {
 
         int perHost = Math.max(1_000, Math.min(timeout, 3_000));
         java.util.concurrent.ExecutorCompletionService<List<JSONObject>> cs =
-                new java.util.concurrent.ExecutorCompletionService<>(POOL);
+                new java.util.concurrent.ExecutorCompletionService<>(DM_BG_POOL);
         List<java.util.concurrent.Future<List<JSONObject>>> fs = new ArrayList<>();
         for (String h : hosts) {
             fs.add(cs.submit(() -> {
@@ -12657,7 +12669,7 @@ public class ApiServer {
             } catch (Exception ignored) {
             }
         }
-        // 未完成的请求取消，别继续占 POOL 线程；HTTP 读不一定立刻中断，但不再等
+        // 未完成的请求取消，别继续占 DM_BG_POOL 线程；HTTP 读不一定立刻中断，但不再等
         for (java.util.concurrent.Future<List<JSONObject>> f : fs) {
             if (!f.isDone()) f.cancel(true);
         }
@@ -14213,7 +14225,7 @@ public class ApiServer {
                             // 直取失败才回退标题链；合法空 XML（r 非空）不回退，
                             // 避免把同名别的剧的弹幕串进来。
                             if (r.isEmpty() && !clean.isEmpty()) {
-                                fetchDanmakuAutoPrefetch(clean, ep, year, dmPart);
+                                fetchDanmakuAutoPrefetch(clean, ep, year, dmPart, prefPref);
                             }
                         } finally {
                             DM_NO_NEGATIVE_CACHE.remove();
@@ -14221,7 +14233,7 @@ public class ApiServer {
                         }
                         return;
                     }
-                    String r = fetchDanmakuAutoPrefetch(clean, ep, year, dmPart);
+                    String r = fetchDanmakuAutoPrefetch(clean, ep, year, dmPart, prefPref);
                     if (r == null) {
                         // 主请求在跑 → 预取主动让路；这不是"没抓到结果"（日志 A13）
                         System.err.println("[danmaku] prefetch " + clean + " ep" + ep
@@ -14665,7 +14677,12 @@ public class ApiServer {
     }
 
     private static String fetchDanmakuAutoPrefetch(String clean, int ep, int year, String part) {
-        String cacheKey = dmCacheKey(clean, ep, year, part, null);
+        return fetchDanmakuAutoPrefetch(clean, ep, year, part, null);
+    }
+
+    private static String fetchDanmakuAutoPrefetch(String clean, int ep, int year, String part,
+            String prefer) {
+        String cacheKey = dmCacheKey(clean, ep, year, part, prefer);
         if (DANMAKU_INFLIGHT.contains(cacheKey)) {
             // null = 跳过（主请求在跑），调用方不要把它记成"无结果"
             System.err.println("[danmaku] prefetch skipped (main request running): "
@@ -14675,8 +14692,8 @@ public class ApiServer {
         DANMAKU_PREFETCHING.add(cacheKey);
         DM_NO_NEGATIVE_CACHE.set(Boolean.TRUE);
         try {
-            // 与主请求同一组入参（含年份/分段/配置指纹）：预取写的就是主请求要读的缓存键
-            return fetchDanmakuAuto(clean, ep, null, false, null, year, part);
+            // 与主请求同一组入参（含年份/分段/偏好/配置指纹）：预取写的就是主请求要读的缓存键
+            return fetchDanmakuAuto(clean, ep, null, false, prefer, year, part);
         } finally {
             DM_NO_NEGATIVE_CACHE.remove();
             DANMAKU_PREFETCHING.remove(cacheKey);
@@ -15334,11 +15351,7 @@ public class ApiServer {
         return fetchDanmakuFromTencent(clean, ep, year, null);
     }
 
-    private static String fetchDanmakuFromTencent(String clean, int ep, int year, DmPick pick) {
-        if (!isTencentAutoEnabled()) {
-            System.err.println("[danmaku] tencent auto disabled by policy");
-            return "";
-        }
+    private static String fetchTencentByVid360(String clean, int ep, int year, DmPick pick) {
         try {
             DmPick p360 = new DmPick();
             String vid = tencentVidFrom360(clean, ep, year, p360);
@@ -15354,6 +15367,10 @@ public class ApiServer {
         } catch (Throwable t) {
             System.err.println("[danmaku] tencent via 360 threw: " + t);
         }
+        return "";
+    }
+
+    private static String fetchTencentBySearch(String clean, int ep, int year, DmPick pick) {
         try {
             List<JSONObject> tx = searchTencent(clean, ep, year);
             for (JSONObject cand : tx) {
@@ -15385,6 +15402,66 @@ public class ApiServer {
             if (!tx.isEmpty()) System.err.println("[danmaku] tencent empty for " + clean);
         } catch (Throwable t) {
             System.err.println("[danmaku] tencent threw: " + t);
+        }
+        return "";
+    }
+
+    private static String fetchDanmakuFromTencent(String clean, int ep, int year, DmPick pick) {
+        if (!isTencentAutoEnabled()) {
+            System.err.println("[danmaku] tencent auto disabled by policy");
+            return "";
+        }
+        /*
+         * 360 只负责查 vid，但 search360 冷启动最坏 3 次 × 8s 重试；串行挡在
+         * 腾讯搜索前会把自动首屏 10s 预算占满（三体 2023 实测 10s 超时返回空）。
+         * 有 360 缓存时查表是内存操作，维持旧顺序、不再额外打腾讯搜索；
+         * 冷启动则让 360 与腾讯搜索并行：搜索先出成片结果就直接用，小结果再给
+         * 360 一个短窗口择优，慢 360 不再拖垮首屏。
+         */
+        String c360 = S360_CACHE.get(clean + "|y" + year);
+        if (c360 != null && !c360.isEmpty()) {
+            String s = fetchTencentByVid360(clean, ep, year, pick);
+            if (!s.isEmpty()) return s;
+            return fetchTencentBySearch(clean, ep, year, pick);
+        }
+        final DmPick p360 = new DmPick();
+        final DmPick pSearch = new DmPick();
+        Future<String> f360 = DM_BG_POOL.submit(
+                () -> fetchTencentByVid360(clean, ep, year, p360));
+        String sSearch = fetchTencentBySearch(clean, ep, year, pSearch);
+        if (!sSearch.isEmpty()) {
+            int searchN = countTags(sSearch);
+            /*
+             * 搜索路径先出结果也不能一刀切丢掉 360：实测新聊斋 ep8 搜索只给
+             * 1058 条（score 200），360 给 32789 条（score 260）。
+             * 大结果（≥5000）短等 800ms 就走；小结果多等 3.5s 给 360 补齐，
+             * 仍等不到才回退搜索小结果。超时不取消后台任务，让它继续暖
+             * S360_CACHE，同一部剧下一集就能走缓存快路径。
+             */
+            long graceMs = searchN >= 5_000 ? 800L : 3_500L;
+            try {
+                String s360 = f360.get(graceMs, TimeUnit.MILLISECONDS);
+                int n360 = countTags(s360);
+                if (!s360.isEmpty() && dmResultBetter(p360, n360, pSearch, searchN)) {
+                    if (pick != null) copyPick(pick, p360);
+                    return s360;
+                }
+            } catch (java.util.concurrent.TimeoutException te) {
+                // 360 仍在跑：留给后台，别取消（下一集可直接命中 S360_CACHE）
+            } catch (Exception ignored) {
+            }
+            if (pick != null) copyPick(pick, pSearch);
+            return sSearch;
+        }
+        try {
+            String s360 = f360.get(6_000, TimeUnit.MILLISECONDS);
+            if (!s360.isEmpty()) {
+                if (pick != null) copyPick(pick, p360);
+                return s360;
+            }
+        } catch (java.util.concurrent.TimeoutException te) {
+            f360.cancel(true);
+        } catch (Exception ignored) {
         }
         return "";
     }

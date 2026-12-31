@@ -9,6 +9,7 @@ import {
   fetchSearchSnapshot,
   parsePlayLines,
   prefetchDanmaku,
+  readDmSeriesPrefSource,
   proxyImage,
   removeStateFavorite,
   startSearch,
@@ -1522,6 +1523,7 @@ function maybePrefetchFirstDanmaku(name: string) {
     const mySeq = seq
     void (async () => {
       const year = item.value?.vod_year || ''
+      const dmPref = readDmSeriesPrefSource(site, item.value?.vod_id || id)
       /*
        * 2026-12-18：详情页首集预取不再只按标题。
        * 先轻量探一次 play：如果线路自带 spider 精确弹幕地址，直接预热
@@ -1538,6 +1540,7 @@ function maybePrefetchFirstDanmaku(name: string) {
             url: directDm.url,
             via: 'spider',
             header: directDm.header,
+            prefer: dmPref,
           })
           return
         }
@@ -1545,7 +1548,7 @@ function maybePrefetchFirstDanmaku(name: string) {
         if (detailUnmounted || mySeq !== prefetchFirstSeq) return
       }
       if (detailUnmounted || mySeq !== prefetchFirstSeq) return
-      prefetchDanmaku(name, first.name, year)
+      prefetchDanmaku(name, first.name, year, { prefer: dmPref })
     })()
   }, 1500)
 }

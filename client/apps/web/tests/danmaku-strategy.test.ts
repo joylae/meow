@@ -101,7 +101,7 @@ describe('预取质量门与让路', () => {
 
   it('预取延迟 5s，主请求在跑就放弃', () => {
     expect(backend).toContain('Thread.sleep(5_000)')
-    expect(backend).toContain('fetchDanmakuAutoPrefetch(clean, ep, year, dmPart)')
+    expect(backend).toContain('fetchDanmakuAutoPrefetch(clean, ep, year, dmPart, prefPref)')
     expect(backend).toContain('if (DANMAKU_INFLIGHT.contains(cacheKey))')
   })
 

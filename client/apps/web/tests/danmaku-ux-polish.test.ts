@@ -102,7 +102,7 @@ describe('预取更早触发 + 失败重试一次', () => {
     expect(body).toContain('url: directDm.url')
     expect(body).toContain("via: 'spider'")
     expect(body).toContain('if (detailUnmounted || mySeq !== prefetchFirstSeq) return')
-    expect(body).toContain('prefetchDanmaku(name, first.name, year)')
+    expect(body).toContain('prefetchDanmaku(name, first.name, year, { prefer: dmPref })')
   })
 })
 

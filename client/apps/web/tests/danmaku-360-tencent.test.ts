@@ -159,7 +159,7 @@ describe('自动播放的降级顺序可配（danmakuOrder）', () => {
   })
 
   it('腾讯开关关掉时整档跳过（只影响自动播放，手动搜索仍有）', () => {
-    const body = region('private static String fetchDanmakuFromTencent', 900)
+    const body = region('private static String fetchDanmakuFromTencent(String clean, int ep, int year, DmPick pick)', 900)
     expect(body).toContain('isTencentAutoEnabled')
   })
 

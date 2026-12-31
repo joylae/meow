@@ -1639,6 +1639,22 @@ export function proxyDanmakuByUrl(
 }
 
 /**
+ * 读取本剧上次手选的弹幕平台（与 VideoPlayer 的 meow.dm.sourcePref 存储一致）。
+ * 预取与主请求都用它拼缓存键，避免“预取了但主请求因 prefer 没命中”。
+ */
+export function readDmSeriesPrefSource(site: string, vodId: string): string {
+  try {
+    if (typeof localStorage === 'undefined') return ''
+    const raw = localStorage.getItem(`meow.dm.sourcePref:${site || ''}|${vodId || ''}`)
+    if (!raw) return ''
+    const o = JSON.parse(raw) as { source?: unknown }
+    return typeof o?.source === 'string' ? o.source.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
  * 预取某集弹幕（后台抓，不阻塞调用方）。
  *
  * <p>后端立刻回 `{queued}` 或 `{cached}`，真正的抓取在 daemon 线程里跑。
@@ -1659,6 +1675,8 @@ export function prefetchDanmaku(
     url?: string
     via?: string
     header?: string | Record<string, unknown>
+    /** 本剧手选的弹幕平台（与主请求 withDmPrefer 的 prefer 同一值，缓存键要一致） */
+    prefer?: string
     base?: string
     token?: string
   },
@@ -1670,6 +1688,7 @@ export function prefetchDanmaku(
   if (year !== undefined && year !== null && String(year) !== '') {
     params.set('year', String(year))
   }
+  if (opts?.prefer) params.set('prefer', opts.prefer)
   const direct = opts?.url?.trim()
   if (direct) {
     params.set('url', direct)
