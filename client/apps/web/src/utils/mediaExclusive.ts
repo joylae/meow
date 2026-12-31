@@ -114,9 +114,13 @@ export function installMediaExclusivity(): void {
         }
       }
     }
+    // 脱离 DOM 的播放器（musicPlayer 的 new Audio()）不在上面的选择器里：
+    // 广播给它们自己按"暂停并记住续播意图"处理
+    window.dispatchEvent(new CustomEvent('meow:webview-hidden'))
   }
 
   w.__meowWebviewResume = () => {
+    window.dispatchEvent(new CustomEvent('meow:webview-shown'))
     if (!pausedBySystem) return
     pausedBySystem = false
     const all = document.querySelectorAll('video,audio')

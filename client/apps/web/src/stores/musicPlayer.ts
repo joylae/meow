@@ -51,6 +51,12 @@ let audio: HTMLAudioElement | null = null
 let loadingToken = 0
 let lastHistoryAt = 0
 let lastPersist = 0
+/** 后台/原生页盖上来时正在播：回前台要续上（对齐 VideoPlayer 的暂停-恢复意图） */
+let bgResumeWanted = false
+let bgResumePos = 0
+let lastAudioPlayingAt = 0
+let userPausedAt = 0
+let bgHooksInstalled = false
 let remotePollTimer: ReturnType<typeof setInterval> | null = null
 let remotePollBusy = false
 let remoteTickAt = 0
@@ -130,6 +136,82 @@ export function setVoiceHold(on: boolean) {
   voiceHold = !!on
 }
 
+function installBgHooks() {
+  if (bgHooksInstalled || typeof document === 'undefined') return
+  bgHooksInstalled = true
+  const remember = () => {
+    if (!audio || musicPlayer.output || !musicPlayer.current) return
+    const recentlyPlaying = Date.now() - lastAudioPlayingAt < 3500 || (!audio.paused && !audio.ended)
+    if (!recentlyPlaying) return
+    if (userPausedAt && Date.now() - userPausedAt < 800) return
+    bgResumeWanted = true
+    bgResumePos = Math.max(audio.currentTime || 0, musicPlayer.positionMs / 1000)
+  }
+  const resume = () => {
+    if (!bgResumeWanted || !audio || musicPlayer.output) return
+    if (!audio.src || !musicPlayer.current) {
+      bgResumeWanted = false
+      return
+    }
+    if (userPausedAt && Date.now() - userPausedAt < 1500) {
+      bgResumeWanted = false
+      return
+    }
+    const target = bgResumePos
+    const retry = (delay: number) => {
+      window.setTimeout(() => {
+        if (!bgResumeWanted || !audio || musicPlayer.output) return
+        if (!audio.paused) {
+          bgResumeWanted = false
+          return
+        }
+        // 切后台被内核重置进度时拉回原位置；后台一直播的话不倒退
+        if (target > 1 && audio.currentTime < target - 3) {
+          try {
+            audio.currentTime = target
+          } catch {
+            /* 元数据未就绪，下一次重试再说 */
+          }
+        }
+        if (pauseFadeTimer) {
+          clearTimeout(pauseFadeTimer)
+          pauseFadeTimer = null
+        }
+        audio.volume = musicPlayer.volume
+        void audio
+          .play()
+          .then(() => {
+            bgResumeWanted = false
+          })
+          .catch(() => {})
+      }, delay)
+    }
+    retry(80)
+    retry(650)
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') remember()
+    else resume()
+  })
+  // TV 壳 onPause/onResume（mediaExclusive.__meowWebviewPause/Resume 广播）
+  window.addEventListener('meow:webview-hidden', () => {
+    remember()
+    // 原生播放器盖上来 / 切后台：WebView 里的媒体要停，否则和 ExoPlayer 双出声
+    if (bgResumeWanted && audio && !audio.paused) {
+      try {
+        audio.pause()
+      } catch {
+        /* 忽略 */
+      }
+    }
+  })
+  window.addEventListener('meow:webview-shown', resume)
+}
+/**
+ * 后台/原生播放器盖上来时的暂停-续播意图：
+ * 只有本机音频在播才记；音响输出由后端/设备自己维持。
+ */
+
 function ensureAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null
   if (audio) return audio
@@ -138,6 +220,8 @@ function ensureAudio(): HTMLAudioElement | null {
   audio.volume = musicPlayer.volume
   audio.addEventListener('play', () => {
     if (musicPlayer.output) return
+    bgResumeWanted = false
+    lastAudioPlayingAt = Date.now()
     musicPlayer.playing = true
     musicPlayer.error = ''
   })
@@ -147,6 +231,7 @@ function ensureAudio(): HTMLAudioElement | null {
   })
   audio.addEventListener('timeupdate', () => {
     if (musicPlayer.output) return
+    if (audio && !audio.paused) lastAudioPlayingAt = Date.now()
     musicPlayer.positionMs = Math.round((audio?.currentTime || 0) * 1000)
     maybePersist()
     const cur = musicPlayer.current
@@ -177,6 +262,7 @@ function ensureAudio(): HTMLAudioElement | null {
     musicPlayer.loading = false
     musicPlayer.error = '音频播放失败：格式不支持、文件丢失或链接已过期'
   })
+  installBgHooks()
   musicPlayer.ready = true
   return audio
 }
@@ -339,6 +425,7 @@ function speakerTrackPayload(track: PlayableTrack): MusicTrack {
 function stopLocalAudio() {
   const a = audio
   if (!a) return
+  bgResumeWanted = false
   try {
     a.pause()
     a.removeAttribute('src')
@@ -598,6 +685,8 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
   const a = ensureAudio()
   if (!a) return
   const token = ++loadingToken
+  bgResumeWanted = false
+  userPausedAt = 0
   musicPlayer.error = ''
   musicPlayer.loading = true
   try {
@@ -708,6 +797,8 @@ export async function togglePlay() {
     return
   }
   if (a.paused) {
+    userPausedAt = 0
+    bgResumeWanted = false
     a.playbackRate = musicPlayer.playbackRate
     a.volume = 0
     await a.play().catch((e) => {
@@ -715,6 +806,9 @@ export async function togglePlay() {
     })
     fadeAudioTo(musicPlayer.volume, 220)
   } else {
+    // 用户主动暂停：清掉后台续播意图，切后台再回来不要替用户续上
+    userPausedAt = Date.now()
+    bgResumeWanted = false
     stopAudioFade()
     fadeAudioTo(0, 120)
     if (pauseFadeTimer) clearTimeout(pauseFadeTimer)

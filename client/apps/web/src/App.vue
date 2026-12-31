@@ -825,9 +825,11 @@ watch(
  * <p>播放页 / 沉浸刷剧不显示：那是整屏画面或海报流，底栏会盖住控制栏与下一张作品。
  * 直播页保留底栏 —— 它是一级入口，藏掉的话"直播"这格永远不亮，
  * 用户也回不到其它入口；直播自己的控制栏与频道面板用 --tabbar-clear 让位。
+ * 音乐页也不显示：音乐是沉浸页面（有播放台 / 迷你条 / 退出音乐），底栏留着只会
+ * 在竖屏占掉一整条高度并和播放台控件抢位置。
  * <p>只在 <640px 出现（组件内部 CSS 控制），桌面/电视不受影响。
  */
-const showTabBar = computed(() => !isPlay.value && !isShortPlay.value)
+const showTabBar = computed(() => !isPlay.value && !isShortPlay.value && !isMusic.value)
 
 /**
  * 是否有元素处于全屏（真全屏或伪全屏）。

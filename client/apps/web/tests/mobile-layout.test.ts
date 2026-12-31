@@ -176,7 +176,7 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     )
     expect(app).toContain("const isShortPlay = computed(() => route.name === 'shortPlay')")
     expect(app).toContain(
-      'const showTabBar = computed(() => !isPlay.value && !isShortPlay.value)',
+      'const showTabBar = computed(() => !isPlay.value && !isShortPlay.value && !isMusic.value)',
     )
     expect(tokens).toContain('--tabbar-h: calc(6rem + env(safe-area-inset-bottom))')
     // 满屏画面（直播）只让开标签栏本体，不需要 6rem

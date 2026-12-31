@@ -34,7 +34,7 @@ function openNow() {
 </script>
 
 <template>
-  <div v-if="show" class="music-mini" role="region" aria-label="音乐播放控制">
+  <div v-if="show" class="music-mini" :class="{ 'is-on-music': route.name === 'music' }" role="region" aria-label="音乐播放控制">
     <button type="button" class="mm-main" title="打开正在播放" @click="openNow">
       <span class="mm-cover">
         <img v-if="musicPlayer.current?.coverUrl" :src="musicPlayer.current.coverUrl" alt="" />
@@ -203,6 +203,10 @@ html[data-tv='1'] .mm-btn {
     bottom: calc(6.6rem + env(safe-area-inset-bottom));
     gap: 0.45rem;
     padding: 0.45rem 0.55rem;
+  }
+  /* 竖屏音乐页隐藏了底栏：迷你条贴底，不再为底栏预留 6.6rem */
+  .music-mini.is-on-music {
+    bottom: calc(0.85rem + env(safe-area-inset-bottom));
   }
   .music-mini .mm-cover {
     width: 2.6rem;

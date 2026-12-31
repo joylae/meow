@@ -2531,11 +2531,11 @@ onBeforeUnmount(() => {
               </button>
               <span class="music-note">点击行首方框选择，可批量操作</span>
             </div>
-            <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id, selected: selectedIds.includes(t.id) }">
-              <label class="music-row-check" title="选择">
+            <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id, selected: selectedIds.includes(t.id) }" @click="playFromLibrary(t)">
+              <label class="music-row-check" title="选择" @click.stop>
                 <input type="checkbox" :checked="selectedIds.includes(t.id)" @change="toggleSelectTrack(t.id)" />
               </label>
-              <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t)">▶</button>
+              <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t)">▶</button>
               <div class="music-row-cover" :class="{ ph: !t.coverUrl }" aria-hidden="true">
                 <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
                 <span v-else>{{ (t.title || '♪').trim().slice(0, 1) || '♪' }}</span>
@@ -2554,10 +2554,10 @@ onBeforeUnmount(() => {
                   <span v-if="t.ext"> · {{ t.ext.toUpperCase() }}</span>
                 </div>
               </div>
-              <button type="button" class="music-icon-btn" :class="{ on: isFav(t.id) }" :title="isFav(t.id) ? '取消收藏' : '收藏'" @click="toggleFav(t)">
+              <button type="button" class="music-icon-btn" :class="{ on: isFav(t.id) }" :title="isFav(t.id) ? '取消收藏' : '收藏'" @click.stop="toggleFav(t)">
                 {{ isFav(t.id) ? '★' : '☆' }}
               </button>
-              <button type="button" class="music-icon-btn" title="加入歌单" @click="playlistTarget = t">＋</button>
+              <button type="button" class="music-icon-btn" title="加入歌单" @click.stop="playlistTarget = t">＋</button>
               <span class="music-row-index">{{ (page - 1) * pageSize + i + 1 }}</span>
             </div>
           </div>
@@ -2668,8 +2668,8 @@ onBeforeUnmount(() => {
           <p class="music-empty-hint">换一个关键词、切换平台筛选，或检查当前网络与 Node 运行时 / 洛雪源状态。</p>
         </div>
         <div v-else class="music-list card-panel">
-          <div v-for="t in filteredOnlineItems" :key="t.id" class="music-row">
-            <button type="button" class="music-row-play" title="播放" @click="playOnline(t)">▶</button>
+          <div v-for="t in filteredOnlineItems" :key="t.id" class="music-row" @click="playOnline(t)">
+            <button type="button" class="music-row-play" title="播放" @click.stop="playOnline(t)">▶</button>
             <img v-if="t.coverUrl" :src="t.coverUrl" class="music-cover-sm" alt="" loading="lazy" />
             <div v-else class="music-cover-sm music-cover-ph" aria-hidden="true">♪</div>
             <div class="music-row-main">
@@ -2680,7 +2680,7 @@ onBeforeUnmount(() => {
               <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}<span v-if="t.album"> · {{ t.album }}</span></div>
             </div>
             <span v-if="t.durationMs" class="music-row-dur">{{ formatTime(t.durationMs) }}</span>
-            <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click="playlistTarget = t">＋</button>
+            <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click.stop="playlistTarget = t">＋</button>
           </div>
         </div>
       </template>
@@ -2730,9 +2730,10 @@ onBeforeUnmount(() => {
           :key="t.id + '-' + i"
           class="music-row music-chart-row"
           :class="{ playing: musicPlayer.current?.id === t.id }"
+          @click="playChartAt(i)"
         >
           <span class="music-chart-rank" :class="{ top: i < 3 }">{{ i + 1 }}</span>
-          <button type="button" class="music-row-play" title="播放" @click="playChartAt(i)">▶</button>
+          <button type="button" class="music-row-play" title="播放" @click.stop="playChartAt(i)">▶</button>
           <div class="music-row-cover" :class="{ ph: !t.coverUrl }" aria-hidden="true">
             <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
             <span v-else>♪</span>
@@ -2745,7 +2746,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <span class="music-row-dur">{{ t.durationMs ? formatTime(t.durationMs) : '' }}</span>
-          <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click="playlistTarget = t">＋</button>
+          <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click.stop="playlistTarget = t">＋</button>
         </div>
       </div>
     </section>
@@ -2862,15 +2863,15 @@ onBeforeUnmount(() => {
                 <button type="button" class="music-btn accent" @click="setTab('library')">去曲库挑歌</button>
               </div>
               <div v-else class="music-lib-tracks">
-                <div v-for="(t, ti) in playlistTracks" :key="t.id" class="music-row">
-                  <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, playlistTracks)">▶</button>
+                <div v-for="(t, ti) in playlistTracks" :key="t.id" class="music-row" @click="playFromLibrary(t, playlistTracks)">
+                  <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t, playlistTracks)">▶</button>
                   <div class="music-row-main">
                     <div class="music-row-title">{{ t.title }}</div>
                     <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
                   </div>
-                  <button type="button" class="music-icon-btn" title="上移" :disabled="ti === 0" @click="onMovePlaylistTrack(t, -1)">↑</button>
-                  <button type="button" class="music-icon-btn" title="下移" :disabled="ti === playlistTracks.length - 1" @click="onMovePlaylistTrack(t, 1)">↓</button>
-                  <button type="button" class="music-icon-btn" title="从歌单移除" @click="removeTrackFromActive(t)">－</button>
+                  <button type="button" class="music-icon-btn" title="上移" :disabled="ti === 0" @click.stop="onMovePlaylistTrack(t, -1)">↑</button>
+                  <button type="button" class="music-icon-btn" title="下移" :disabled="ti === playlistTracks.length - 1" @click.stop="onMovePlaylistTrack(t, 1)">↓</button>
+                  <button type="button" class="music-icon-btn" title="从歌单移除" @click.stop="removeTrackFromActive(t)">－</button>
                 </div>
               </div>
             </template>
@@ -2907,13 +2908,13 @@ onBeforeUnmount(() => {
               <button type="button" class="music-btn accent" @click="setTab('library')">去曲库看看</button>
             </div>
             <div v-else class="music-lib-tracks">
-              <div v-for="t in favoriteTracks" :key="t.id" class="music-row">
-                <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, favoriteTracks)">▶</button>
+              <div v-for="t in favoriteTracks" :key="t.id" class="music-row" @click="playFromLibrary(t, favoriteTracks)">
+                <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t, favoriteTracks)">▶</button>
                 <div class="music-row-main">
                   <div class="music-row-title">{{ t.title }}</div>
                   <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
                 </div>
-                <button type="button" class="music-icon-btn on" title="取消收藏" @click="toggleFav(t)">★</button>
+                <button type="button" class="music-icon-btn on" title="取消收藏" @click.stop="toggleFav(t)">★</button>
               </div>
             </div>
           </template>
@@ -2937,8 +2938,8 @@ onBeforeUnmount(() => {
               <button type="button" class="music-btn accent" @click="setTab('library')">去曲库听歌</button>
             </div>
             <div v-else class="music-lib-tracks">
-              <div v-for="t in historyTracks" :key="t.id" class="music-row">
-                <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, historyTracks)">▶</button>
+              <div v-for="t in historyTracks" :key="t.id" class="music-row" @click="playFromLibrary(t, historyTracks)">
+                <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t, historyTracks)">▶</button>
                 <div class="music-row-main">
                   <div class="music-row-title">{{ t.title }}</div>
                   <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
@@ -6376,6 +6377,11 @@ onBeforeUnmount(() => {
 .music-row {
   transition: background-color 0.16s ease;
 }
+/* 列表整行可点播放；播放台队列行不整行触发，保持默认指针 */
+.music-list .music-row,
+.music-lib-tracks .music-row {
+  cursor: pointer;
+}
 .music-row:hover {
   background-color: var(--color-card-hover);
 }
@@ -6435,7 +6441,8 @@ onBeforeUnmount(() => {
   }
   /* 竖屏：头部分两行且 tabs 横向滚动；列表触控目标放大、隐藏次要序号 */
   .music-page {
-    padding: 0 0.75rem calc(11.8rem + env(safe-area-inset-bottom));
+    /* 音乐页隐藏了底部 tabbar，只给贴底的迷你播放条留高度 */
+    padding: 0 0.75rem calc(5.2rem + env(safe-area-inset-bottom));
   }
   .music-head {
     position: sticky;

@@ -70,6 +70,28 @@ const stageEl = ref<HTMLElement | null>(null)
 const fullscreen = ref(typeof document !== 'undefined' && !!document.fullscreenElement)
 const pseudoFs = ref(false)
 const isFullscreen = computed(() => fullscreen.value || pseudoFs.value)
+/** 全屏时是否是我们把界面转了横屏（退出全屏要转回竖屏，对齐 VideoPlayer） */
+let rotatedByFs = false
+function shellSetOrientation(mode: 'landscape' | 'portrait') {
+  const tv = (window as unknown as { meowTv?: { setOrientation?: (m: string) => void } }).meowTv
+  if (tv && typeof tv.setOrientation === 'function') tv.setOrientation(mode)
+  const ios = (window as unknown as { meowIos?: { setOrientation?: (m: string) => void } }).meowIos
+  if (ios && typeof ios.setOrientation === 'function') ios.setOrientation(mode)
+}
+async function lockLandscapeQuietly() {
+  const so = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined
+  if (!so?.lock) return
+  try {
+    await so.lock('landscape')
+  } catch {
+    /* 未全屏 / 浏览器不支持：由原生桥或用户手动旋转处理 */
+  }
+}
+function restoreFsOrientation() {
+  if (!rotatedByFs) return
+  rotatedByFs = false
+  shellSetOrientation('portrait')
+}
 const danmakuEnabled = ref(true)
 const queueOpen = ref(false)
 const dmHostEl = ref<HTMLElement | null>(null)
@@ -1767,6 +1789,16 @@ watch(
   isFullscreen,
   (on) => {
     document.documentElement.classList.toggle('ktv-fullscreen-open', on)
+    if (on) {
+      // 对齐点播全屏：竖屏进入全屏时把 Activity 转横屏；横屏 / TV 不动
+      if (!rotatedByFs && window.innerHeight > window.innerWidth) {
+        rotatedByFs = true
+        shellSetOrientation('landscape')
+        void lockLandscapeQuietly()
+      }
+    } else {
+      restoreFsOrientation()
+    }
     // Vue 重渲染会重写 className，遥控器焦点要在下一拍补回全屏切换按钮；
     // 退出时 App 的 scope 关闭逻辑可能晚一拍清焦点，稍等再落一次。
     if (isTvShell()) {
@@ -1829,6 +1861,7 @@ onBeforeUnmount(() => {
   if (document.fullscreenElement && stageEl.value?.contains(document.fullscreenElement)) {
     void document.exitFullscreen().catch(() => {})
   }
+  restoreFsOrientation()
   if (isDesktopShell()) void setWindowFullscreen(false)
   document.documentElement.classList.remove('ktv-fullscreen-open')
   resetDanmakuRuntime()
@@ -2347,14 +2380,20 @@ onBeforeUnmount(() => {
 .ktv-stage.is-fullscreen {
   position: fixed;
   top: 0;
+  right: 0;
+  bottom: 0;
   left: 0;
-  width: 100%;
-  height: 100%;
+  width: auto;
+  height: auto;
+  max-width: none;
   max-height: none;
   min-height: 0;
+  aspect-ratio: auto;
+  margin: 0;
   border-radius: 0;
   border: 0;
-  z-index: 100;
+  /* 盖过 App 顶栏 / 悬浮入口 / 底栏（它们在 30 / 40 层） */
+  z-index: 1000;
 }
 .ktv-setup-remote {
   display: flex;
@@ -4132,6 +4171,284 @@ onBeforeUnmount(() => {
     padding: 0.9rem;
   }
 }
+/*
+ * 竖屏手机：舞台改为流式纵向布局（顶栏 → 待机/画面 → 底部控制坞），
+ * 不再让顶栏、歌名、二维码、歌词互相用 absolute + top 值叠在一起。
+ * 只作用于普通舞台；全屏（.is-fullscreen）保留横屏/TV 的铺满叠层布局。
+ */
+@media (max-width: 720px) {
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
+    max-width: 100%;
+    aspect-ratio: auto;
+    margin-inline: 0;
+    border-radius: 1rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-topbar {
+    position: relative;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    min-height: 0;
+    padding: 0.5rem 0.65rem 0.45rem;
+    background: rgba(6, 10, 18, 0.92);
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-brand {
+    padding: 0.16rem 0.55rem 0.16rem 0.22rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-logo {
+    width: 1.8rem;
+    height: 1.8rem;
+    margin-right: 0.4rem;
+    font-size: 0.95rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-roomname {
+    max-width: 9.5rem;
+    font-size: 0.86rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-roommeta {
+    margin-top: 0;
+    font-size: 0.62rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-top-actions {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 0.1rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-top-actions::-webkit-scrollbar {
+    display: none;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-top-actions > * {
+    margin-left: 0;
+    margin-right: 0.3rem;
+    flex: 0 0 auto;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-chip {
+    height: 1.85rem;
+    padding: 0 0.6rem;
+    font-size: 0.68rem;
+  }
+
+  /* 待机态：标题、房间信息、二维码全部回到文档流 */
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-hero {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.55rem;
+    padding: 0.75rem 0.85rem 0.9rem;
+    overflow: visible;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-copy {
+    padding-left: 0;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-eyebrow {
+    font-size: 0.62rem;
+    letter-spacing: 0.18em;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-title {
+    margin: 0.2rem 0 0.25rem;
+    font-size: 2.2rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-sub {
+    font-size: 0.76rem;
+    line-height: 1.5;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-room-row {
+    margin-top: 0.6rem;
+    gap: 0.5rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-room {
+    padding: 0.35rem 0.7rem;
+    font-size: 0.7rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-pick {
+    height: 2.25rem;
+    padding: 0 0.95rem;
+    font-size: 0.78rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-steps,
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-eq {
+    display: none;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-idle-qr-card {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 0.7rem 0.75rem 0.65rem;
+    border-radius: 1rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-qr {
+    width: 7.2rem;
+    height: 7.2rem;
+    margin: 0.4rem auto 0.35rem;
+    padding: 0.4rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-qr-fallback {
+    width: 7.2rem;
+    min-height: 5rem;
+    margin: 0.4rem auto 0.35rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-qr-url {
+    max-height: 2.9em;
+    font-size: 0.58rem;
+    word-break: break-all;
+  }
+
+  /* 演唱态：16:9 画面 + 文档流内的控制坞 */
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-main-stage {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-media-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    width: 100%;
+    height: 56.25vw;
+    max-height: 44vh;
+    min-height: 180px;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-dm-layer {
+    top: 0;
+    bottom: 0;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-song-overlay {
+    top: 0.65rem;
+    left: 0.65rem;
+    max-width: calc(100% - 5rem);
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-song-kicker {
+    font-size: 0.58rem;
+    letter-spacing: 0.14em;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-song-title {
+    font-size: 0.98rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-song-sub {
+    font-size: 0.72rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-song-tags {
+    margin-top: 0.3rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-tag {
+    height: 1.2rem;
+    margin-right: 0.3rem;
+    font-size: 0.58rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-qr-badge {
+    top: 0.55rem;
+    right: 0.55rem;
+    padding: 0.25rem;
+    border-radius: 0.75rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-qr-badge-code {
+    width: 3rem;
+    height: 3rem;
+    padding: 0.18rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-qr-badge-label {
+    display: none;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-media-lyrics,
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-media-lyrics.is-mv {
+    right: 3%;
+    bottom: 0.45rem;
+    left: 3%;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-lyric-line.current {
+    font-size: 1.18rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-lyric-line.prev,
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-lyric-line.next {
+    margin-top: 0.18rem;
+    margin-bottom: 0.18rem;
+    font-size: 0.72rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-no-lyric-overlay {
+    bottom: 0.7rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-score-card {
+    top: 0.55rem;
+    left: 0.55rem;
+    min-width: 5.6rem;
+    padding: 0.3rem 0.5rem 0.4rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-bottom-dock {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    padding: 0.5rem 0.65rem 0.65rem;
+    background: linear-gradient(180deg, rgba(3, 6, 12, 0.95), rgba(3, 6, 12, 0.99));
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-dock-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-progress-row {
+    width: 100%;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-dock-tools {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    margin-top: 0.35rem;
+    padding-bottom: 0.1rem;
+    scrollbar-width: none;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-dock-tools::-webkit-scrollbar {
+    display: none;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-dock-tools .ktv-queue-btn {
+    flex: 0 0 auto;
+    height: 1.75rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-controls {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    overflow: visible;
+    margin-top: 0.4rem;
+    row-gap: 0.35rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-ctrl {
+    flex: 0 0 auto;
+    height: 2.3rem;
+    margin: 0 0.16rem 0 0;
+    padding: 0 0.55rem;
+    font-size: 0.7rem;
+  }
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) .ktv-ctrl.primary {
+    min-width: 4.4rem;
+  }
+}
+/* 手机横屏（高度很矮）的非全屏舞台：不能按 78vh 缩成 610px 小舞台，
+   否则顶栏换行、待机页标题/二维码被固定比例裁掉；放宽到接近视口高度 */
+@media (orientation: landscape) and (max-height: 560px) and (min-width: 721px) {
+  .ktv-stage:not(.is-setup):not(.is-fullscreen) {
+    max-width: min(100%, calc(100vh * 16 / 9));
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .dlg-fade-enter-active,
   .dlg-fade-leave-active,
@@ -4143,13 +4460,25 @@ onBeforeUnmount(() => {
 </style>
 
 <style>
-/* 沉浸全屏需越过 App 主内容的 z-10 与 page-fade 层叠上下文，才能盖住 sticky 顶栏 */
+/*
+ * 沉浸全屏：music-section 的入场动画（fill-mode: both）与 .mobile-tabbar /
+ * .music-head 的层叠上下文会让 fixed 全屏被限制在内容区，实测会只剩一条顶栏。
+ * 全屏时把这些祖先的 transform/animation 清掉，并直接隐藏页面 chrome 兜底。
+ */
 html.ktv-fullscreen-open main {
   z-index: auto !important;
 }
-html.ktv-fullscreen-open .music-page {
+html.ktv-fullscreen-open .music-page,
+html.ktv-fullscreen-open .music-section,
+html.ktv-fullscreen-open .page-fade {
   animation: none !important;
+  transform: none !important;
   opacity: 1 !important;
+}
+html.ktv-fullscreen-open .music-head,
+html.ktv-fullscreen-open .mobile-tabbar,
+html.ktv-fullscreen-open .music-mini {
+  display: none !important;
 }
 html.ktv-fullscreen-open body {
   overflow: hidden;
