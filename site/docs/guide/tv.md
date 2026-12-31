@@ -90,9 +90,13 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 ### 手机 / 平板（触屏操作）
 
 同一个 APK 直接装在安卓手机或平板上（Android 8.0+）就是一台触屏客户端：
-首页、搜索、播放、弹幕与电视版一致，布局自动切竖屏，底部是「首页 / 直播 / AI / 音乐 / 我的」导航（设置收进「我的」）。竖屏「我的」体系顶部统一为一条胶囊栏：设置 / 历史 / 收藏 / 片库 / 私密空间，五个页面常显；横屏与横屏 TV 隐藏该胶囊栏，仍沿用原导航。
+首页、搜索、播放、弹幕与电视版一致，布局自动切竖屏。
 
-<img src="/screenshots/android-phone.png" alt="安卓手机上的 TV 版：顶栏站点与搜索、分类胶囊、海报墙与底部导航" width="720" height="1520" loading="lazy" decoding="async">
+- 竖屏底栏是「首页 / 直播 / AI / 音乐 / 我的」五个入口，原「设置」收进「我的」。
+- 「我的」体系顶部统一为一条胶囊栏：设置 / 历史 / 收藏 / 片库 / 私密空间；这五个页面常显，可直接互相切换。
+- 音乐页在竖屏下隐藏底栏；横屏与横屏 TV 仍沿用原导航，不显示这条胶囊栏。
+
+<img src="/screenshots/android-phone-settings.png" class="mw-phone" alt="安卓手机上的 TV 版设置页：底部导航为首页 / 直播 / AI / 音乐 / 我的，顶部胶囊栏含设置 / 历史 / 收藏 / 片库 / 私密空间" width="486" height="1059" loading="lazy" decoding="async">
 
 触屏和遥控器不同（遥控器按键表见 [播放与弹幕 · 遥控器操作](/guide/playback#遥控器操作)）：
 

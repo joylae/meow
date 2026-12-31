@@ -4,7 +4,7 @@
   "capability": "backend",
   "required": true,
   "fatal": false,
-  "version": "1.7.2",
+  "version": "1.8.0",
   "exec": "jre/bin/java",
   "execFallback": [
     "java"
