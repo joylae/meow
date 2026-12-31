@@ -1542,8 +1542,8 @@ class MeowClient(botpy.Client):
         image_min = int(
             self._setting("image_min_chars", group, self.config.image_min_chars)
         )
-        if bool(self._setting("image_smart", group, True)) and image_reply == "always":
-            # 开启后短回答保持文本（可复制/搜索），只有长回答才转卡片图。
+        if bool(self._setting("image_smart", group, False)) and image_reply == "always":
+            # 默认关闭，沿用“回答转图片”的始终转卡片行为；显式开启后短回答保持文本、长回答才转图。
             image_reply = "auto"
         if prefer_image and render.want_image(text, image_reply, image_min):
             # 图片占当前 seq；失败也从下一个 seq 开始，避免“重复发送”

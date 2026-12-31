@@ -172,7 +172,7 @@ class SendMentionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[3], 1)
         self.assertEqual(row[4], 0)
 
-    async def test_image_smart_keeps_short_answers_text(self):
+    async def test_image_smart_off_by_default_keeps_always_image(self):
         client = self.make_client({"id": "bot-1", "ext_info": {}})
         client.config.image_reply = "always"
         client._send_image = AsyncMock(return_value=True)
@@ -180,16 +180,17 @@ class SendMentionTest(unittest.IsolatedAsyncioTestCase):
         delivery = await client._send(
             message, "短回答", question="怎么安装", status="llm", prefer_image=True
         )
-        self.assertEqual(delivery, "text")
-        client._send_image.assert_not_awaited()
+        self.assertEqual(delivery, "image")
+        self.assertTrue(client._send_image.await_count >= 1)
+        client._send_image.reset_mock()
         client._setting = lambda key, group, default: (
-            False if key == "image_smart" else default
+            True if key == "image_smart" else default
         )
         delivery2 = await client._send(
             message, "短回答", question="怎么安装", status="llm", prefer_image=True
         )
-        self.assertEqual(delivery2, "image")
-        self.assertTrue(client._send_image.await_count >= 1)
+        self.assertEqual(delivery2, "text")
+        client._send_image.assert_not_awaited()
 
     async def test_partial_segment_failure_keeps_remaining_in_outbox(self):
         client = self.make_client(None)
