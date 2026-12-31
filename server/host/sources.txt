@@ -160,3 +160,8 @@ server/host/src/android/webkit/WebView.java
 server/host/src/android/webkit/WebViewClient.java
 server/host/src/android/graphics/drawable/ClipDrawable.java
 server/host/src/android/graphics/drawable/LayerDrawable.java
+server/host/src/android/content/BroadcastReceiver.java
+server/host/src/android/graphics/Shader.java
+server/host/src/android/os/CountDownTimer.java
+server/host/src/android/util/TypedValue.java
+server/host/src/jvm/ChmodShim.java
