@@ -216,6 +216,159 @@ async function runInWorker(api, ext, action, body) {
   })
 }
 
+/*
+ * park / hgx / hpp 引擎池。
+ *
+ * 三个引擎都会在插件里同步请求网络（sync-fetch / sync-http 的
+ * SharedArrayBuffer + Atomics.wait）；留在主线程时一个慢 hpp 站点就能把
+ * park/hgx、普通规则源、甚至 /health 全钉死。这里每个引擎独立小池：
+ * 按需创建（不用的引擎不占内存）、空闲 60 秒回收、超时直接 terminate
+ * 线程并补位。池大小 DRPY_ENGINE_POOL 默认 2。
+ */
+const ENGINE_POOL_SIZE = Math.max(1, Math.min(6, Number(process.env.DRPY_ENGINE_POOL || 2) || 2))
+const ENGINE_TASK_TIMEOUT_MS = Math.max(1000, Number(process.env.DRPY_ENGINE_TASK_TIMEOUT || 7500) || 7500)
+/** /live.m3u 聚合多路直播源，首刷可能超过动作超时；单独给更宽预算。 */
+const ENGINE_LIVE_TIMEOUT_MS = Math.max(5000, Number(process.env.DRPY_ENGINE_LIVE_TIMEOUT || 120000) || 120000)
+const ENGINE_IDLE_MS = Math.max(5000, Number(process.env.DRPY_ENGINE_IDLE || 60_000) || 60_000)
+const enginePools = Object.create(null)
+
+function enginePool(name) {
+  if (!enginePools[name]) {
+    enginePools[name] = {
+      idle: [],
+      all: new Set(),
+      queue: [],
+      waiting: 0,
+      stat: { served: 0, failed: 0, timedOut: 0 },
+    }
+  }
+  return enginePools[name]
+}
+
+function spawnEngineWorker(name) {
+  const pool = enginePool(name)
+  const w = new Worker(path.join(__dirname, 'engine-worker.js'), { workerData: { engine: name } })
+  w._engine = name
+  w._busy = false
+  w._current = null
+  w._idleTimer = null
+  w._dropped = false
+  w.on('error', (e) => {
+    console.error(`[drpy] ${name} engine worker error:`, e && e.message)
+    dropEngineWorker(name, w, `${name} engine worker error`)
+  })
+  w.on('exit', () => {
+    if (!w._dropped) dropEngineWorker(name, w, `${name} engine worker exited`)
+  })
+  pool.all.add(w)
+  return w
+}
+
+function clearEngineIdleTimer(w) {
+  if (w && w._idleTimer) {
+    clearTimeout(w._idleTimer)
+    w._idleTimer = null
+  }
+}
+
+function pumpEngineQueue(name) {
+  const pool = enginePool(name)
+  while (pool.queue.length) {
+    let w = pool.idle.pop()
+    if (w) clearEngineIdleTimer(w)
+    if (!w && pool.all.size < ENGINE_POOL_SIZE) w = spawnEngineWorker(name)
+    if (!w) break
+    const next = pool.queue.shift()
+    pool.waiting--
+    next.resolve(w)
+  }
+}
+
+function dropEngineWorker(name, w, reason) {
+  if (!w || w._dropped) return
+  w._dropped = true
+  const pool = enginePool(name)
+  pool.all.delete(w)
+  const i = pool.idle.indexOf(w)
+  if (i >= 0) pool.idle.splice(i, 1)
+  clearEngineIdleTimer(w)
+  const cur = w._current
+  w._current = null
+  w._busy = false
+  try { w.terminate() } catch (_) { /* ignore */ }
+  if (cur) {
+    clearTimeout(cur.timer)
+    cur.resolve(JSON.stringify({ code: -1, msg: reason || `${name} task aborted` }))
+  }
+  pumpEngineQueue(name)
+}
+
+function acquireEngineWorker(name) {
+  const pool = enginePool(name)
+  const idleW = pool.idle.pop()
+  if (idleW) {
+    clearEngineIdleTimer(idleW)
+    return Promise.resolve(idleW)
+  }
+  if (pool.all.size < ENGINE_POOL_SIZE) return Promise.resolve(spawnEngineWorker(name))
+  if (pool.waiting >= MAX_QUEUE) return Promise.reject(new Error(`${name} engine queue full`))
+  pool.waiting++
+  return new Promise((resolve) => pool.queue.push({ resolve }))
+}
+
+function releaseEngineWorker(name, w) {
+  const pool = enginePool(name)
+  w._busy = false
+  w._current = null
+  if (!pool.all.has(w)) return
+  if (pool.queue.length) {
+    const next = pool.queue.shift()
+    pool.waiting--
+    next.resolve(w)
+    return
+  }
+  pool.idle.push(w)
+  clearEngineIdleTimer(w)
+  w._idleTimer = setTimeout(() => {
+    if (w._busy || !pool.idle.includes(w)) return
+    dropEngineWorker(name, w, null)
+  }, ENGINE_IDLE_MS)
+  if (typeof w._idleTimer.unref === 'function') w._idleTimer.unref()
+}
+
+async function runEngine(name, key, action, body, opts) {
+  const w = await acquireEngineWorker(name)
+  const pool = enginePool(name)
+  const timeoutMs = Math.max(1000, Number(opts && opts.timeoutMs) || ENGINE_TASK_TIMEOUT_MS)
+  return new Promise((resolve) => {
+    let done = false
+    let onMsg = null
+    const finish = (text, ok) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (onMsg) w.off('message', onMsg)
+      if (ok) pool.stat.served++
+      else pool.stat.failed++
+      if (w._current) w._current = null
+      if (pool.all.has(w)) releaseEngineWorker(name, w)
+      resolve(text)
+    }
+    const timer = setTimeout(() => {
+      pool.stat.timedOut++
+      dropEngineWorker(name, w, `${name} task timeout after ${timeoutMs}ms`)
+    }, timeoutMs)
+    w._busy = true
+    w._current = { timer, resolve: (text) => finish(text || JSON.stringify({ code: -1, msg: `${name} task aborted` }), false) }
+    onMsg = (m) => {
+      if (m && m.ok) finish(m.text || '{}', true)
+      else finish(JSON.stringify({ code: -1, msg: String((m && m.error) || 'unknown') }), false)
+    }
+    w.once('message', onMsg)
+    w.postMessage({ id: Math.random().toString(36).slice(2), key, action, body: body || {} })
+  })
+}
+
 function send(res, code, body, type = 'application/json; charset=utf-8') {
   const data = Buffer.from(body, 'utf8')
   res.writeHead(code, {
@@ -306,12 +459,6 @@ function authorized(req) {
   return TRUST_PRIVATE && isPrivatePeer(req)
 }
 
-// Park 引擎：源脚本跟源链走（PARKRT_SOURCE_BASE），引擎随本进程启动即具备
-const parkEngine = require('./park-engine')
-// HGhubX 引擎：包跟源链走（HGXRT_SOURCE_BASE / HGXRT_SOURCES），与 Park 共用进程
-const hgxEngine = require('./hgx-engine')
-// HPP 引擎（HGhub Plugin Protocol）：单文件 ES 模块，跟源链走（HPPRT_SOURCE_BASE / HPPRT_SOURCES）
-const hppEngine = require('./hpp-engine')
 // 红果短剧门面（/hongguo/cms|stream|health）：内置源，复用本进程的 Node 能力
 const hongguoCms = require('./hongguo-cms')
 // 猫源（猫爪 / 猫影视 / xiugou-tv `.js.md5` Node 整包源）：独立 Worker 承载
@@ -361,7 +508,7 @@ const server = http.createServer(async (req, res) => {
   // 必须在"仅 POST"判断之前 —— 猫窝直播页是 GET。
   if (req.method === 'GET' && url.pathname === '/live.m3u') {
     try {
-      const body = await parkEngine.liveM3u()
+      const body = await runEngine('park', '__liveM3u', '__liveM3u', {}, { timeoutMs: ENGINE_LIVE_TIMEOUT_MS })
       res.writeHead(200, {
         'Content-Type': 'audio/x-mpegurl; charset=utf-8',
         'Content-Length': Buffer.byteLength(body),
@@ -470,42 +617,36 @@ const server = http.createServer(async (req, res) => {
     // 完全不同（标准 DOM + Park 全局），不进 worker，走内置 Park 引擎模块。
     // 源脚本从源镜像（PARKRT_SOURCE_BASE）按 key 拉取落缓存。
     if (api.startsWith('park:')) {
-      const out = await parkEngine.handle(api.slice(5), action, body)
-      // park 引擎返回对象（CatVod JSON），drpy 的 runInWorker 返回字符串 ——
-      // send 只吃字符串，这里先序列化。实测直接传对象会在 send 的
-      // byteLength 上抛 "Received an instance of Object"。
-      text = typeof out === 'string' ? out : JSON.stringify(out)
-      stat.ok++
-      if (process.env.DRPY_DEBUG === '1') {
-        console.log(`[drpy] park ${site}/${action} -> ${String(text).length}B`)
+      try {
+        text = await runEngine('park', api.slice(5), action, body)
+        stat.ok++
+        if (process.env.DRPY_DEBUG === '1') {
+          console.log(`[drpy] park ${site}/${action} -> ${String(text).length}B`)
+        }
+        send(res, 200, text || '{}')
+      } catch (e) {
+        stat.failed++
+        sendJson(res, 200, { code: -1, msg: String((e && e.message) || e) })
       }
-      send(res, 200, text || '{}')
       return
     }
-    /*
-     * hgx: 前缀 = HGhubX v1 源包（manifest + 内联 code），B 方案的第三个引擎。
-     * 与 park 一样不进 worker：包代码要在自己的 vm 上下文里跑（引擎内部限时），
-     * 塞进规则 worker 会互相污染全局与超时语义。
-     */
     if (api.startsWith('hgx:')) {
-      const out = hgxEngine.handle(api.slice(4), action, body)
-      text = typeof out === 'string' ? out : JSON.stringify(out)
-      stat.ok++
-      if (process.env.DRPY_DEBUG === '1') {
-        console.log(`[drpy] hgx ${site}/${action} -> ${String(text).length}B`)
+      try {
+        text = await runEngine('hgx', api.slice(4), action, body)
+        stat.ok++
+        if (process.env.DRPY_DEBUG === '1') {
+          console.log(`[drpy] hgx ${site}/${action} -> ${String(text).length}B`)
+        }
+        send(res, 200, text || '{}')
+      } catch (e) {
+        stat.failed++
+        sendJson(res, 200, { code: -1, msg: String((e && e.message) || e) })
       }
-      send(res, 200, text || '{}')
       return
     }
-    /*
-     * hpp: 前缀 = HGhub Plugin Protocol 插件（单文件 ES 模块，Minireel/HGhub 格式）。
-     * 与 park/hgx 一样不进 worker：插件代码要在引擎自己的 vm 上下文里跑（内部限时）。
-     * 错误自己兜成 {code:-1,msg}，避免落到下面的通用 catch 被打成 "drpy overloaded"。
-     */
     if (api.startsWith('hpp:')) {
       try {
-        const out = await hppEngine.handle(api.slice(4), action, body)
-        text = typeof out === 'string' ? out : JSON.stringify(out)
+        text = await runEngine('hpp', api.slice(4), action, body)
         stat.ok++
         if (process.env.DRPY_DEBUG === '1') {
           console.log(`[drpy] hpp ${site}/${action} -> ${String(text).length}B`)

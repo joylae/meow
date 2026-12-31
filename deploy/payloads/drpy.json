@@ -19,6 +19,7 @@
   "required": [
     "server.js",
     "worker.js",
+    "engine-worker.js",
     "host.js",
     "sync-http.js",
     "sync-http-worker.js",
@@ -45,6 +46,7 @@
   "tvRequired": [
     "server.js",
     "worker.js",
+    "engine-worker.js",
     "host.js",
     "sync-http.js",
     "sync-http-worker.js",
@@ -71,6 +73,7 @@
   "tvCompare": [
     "server.js",
     "worker.js",
+    "engine-worker.js",
     "host.js",
     "sync-http.js",
     "sync-http-worker.js",

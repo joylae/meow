@@ -24,6 +24,7 @@
     "park-*.js",
     "README.md",
     "server.js",
+    "engine-worker.js",
     "worker.js",
     "tests/*",
     "node_modules/*",
