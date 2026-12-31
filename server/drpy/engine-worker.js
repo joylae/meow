@@ -18,6 +18,7 @@ try {
     park: './park-engine',
     hgx: './hgx-engine',
     hpp: './hpp-engine',
+    bili: './bili-engine',
   }
   if (!files[name]) throw new Error('unknown engine: ' + name)
   engine = require(files[name])
@@ -34,6 +35,12 @@ parentPort.on('message', async (msg) => {
     let out
     if (action === '__liveM3u') {
       out = await engine.liveM3u()
+    } else if (action === '__httpGet') {
+      out = await engine.httpPayload(
+        String((body && body.method) || 'GET'),
+        String((body && body.pathname) || ''),
+        new URLSearchParams((body && body.query) || {}),
+      )
     } else {
       out = await engine.handle(key, action, body || {})
     }

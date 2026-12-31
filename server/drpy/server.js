@@ -463,8 +463,6 @@ function authorized(req) {
 const hongguoCms = require('./hongguo-cms')
 // 猫源（猫爪 / 猫影视 / xiugou-tv `.js.md5` Node 整包源）：独立 Worker 承载
 const catEngine = require('./cat-engine')
-// B 站引擎（`bili:`）：Web 接口 + DASH MPD + XML 弹幕 + 登录/评论
-const biliEngine = require('./bili-engine')
 
 function catProxy(req, res, url) {
   if (!authorized(req)) return sendJson(res, 403, { code: -1, msg: 'drpy: unauthorized' })
@@ -572,7 +570,33 @@ const server = http.createServer(async (req, res) => {
   // 红果短剧门面：GET /hongguo/{cms,stream,health}，不走 POST /{site}/{action} 分发
   if (hongguoCms.handle(req, res, url)) return
   // B 站引擎的 GET 端点：/bili/mpd、/bili/danmaku（宿主 /api/bili/* 转发到这里）
-  if (biliEngine.serveHttp(req, res, url)) return
+  // 与 bili: 动作一样走 engine-worker，避免 sync-http 阻塞主事件循环。
+  if (url.pathname === '/bili/mpd' || url.pathname === '/bili/danmaku'
+      || url.pathname === '/bili/live' || url.pathname === '/bili/subtitle') {
+    try {
+      const text = await runEngine('bili', '__httpGet', '__httpGet', {
+        method: req.method,
+        pathname: url.pathname,
+        query: Object.fromEntries(url.searchParams),
+      })
+      const payload = JSON.parse(text)
+      if (!payload || payload.status == null) {
+        return sendJson(res, 502, { code: -1, msg: (payload && payload.msg) || 'bili http failed' })
+      }
+      const buf = Buffer.from(String(payload.body == null ? '' : payload.body), 'utf8')
+      res.writeHead(payload.status, {
+        'Content-Type': payload.type || 'text/plain; charset=utf-8',
+        'Content-Length': buf.length,
+        'Access-Control-Allow-Origin': '*',
+        ...(payload.headers || {}),
+      })
+      if (req.method === 'HEAD') res.end()
+      else res.end(buf)
+    } catch (e) {
+      sendJson(res, 502, { code: -1, msg: String((e && e.message) || e) })
+    }
+    return
+  }
 
   if (req.method !== 'POST' || parts.length < 2) {
     return sendJson(res, 404, { code: -1, msg: 'use POST /{site}/{action}' })
@@ -684,8 +708,7 @@ const server = http.createServer(async (req, res) => {
      */
     if (api.startsWith('bili:')) {
       try {
-        const out = await biliEngine.handle(api.slice(5), action, body)
-        text = typeof out === 'string' ? out : JSON.stringify(out)
+        text = await runEngine('bili', api.slice(5), action, body)
         stat.ok++
         if (process.env.DRPY_DEBUG === '1') {
           console.log(`[drpy] bili ${site}/${action} -> ${String(text).length}B`)

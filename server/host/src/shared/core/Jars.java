@@ -49,18 +49,23 @@ public final class Jars {
     private static final Map<String, URLClassLoader> PACK_MAIN = new java.util.LinkedHashMap<>();
     private static final Map<String, String> PACK_SPEC = new java.util.LinkedHashMap<>();
     private static final Map<String, URLClassLoader> SITE_LOADERS = new java.util.LinkedHashMap<>();
-    /** JVM 大配置懒加载：站点级 jar 在首次 loadForSite 时才挂载（iOS 仍保持原 eager 路径）。 */
-    private static final Map<String, LazySite> SITE_LAZY = new java.util.LinkedHashMap<>();
+    /** JVM 大配置懒加载：站点级 jar 首次 loadForSite（或后台预热）时挂载（iOS 仍走 eager）。 */
+    private static final Map<String, LazyJar> SITE_LAZY = new java.util.LinkedHashMap<>();
+    /** 同一份 jar|pack 被多个站点共用时只下载/转换一次；按 jar|pack 共享。 */
+    private static final Map<String, LazyJar> LAZY_JARS = new java.util.LinkedHashMap<>();
 
-    private static final class LazySite {
+    private static final class LazyJar {
         final String jar;
         final String pack;
         final URLClassLoader parent;
+        final int generation;
+        volatile URLClassLoader loader;
 
-        LazySite(String jar, String pack, URLClassLoader parent) {
+        LazyJar(String jar, String pack, URLClassLoader parent, int generation) {
             this.jar = jar;
             this.pack = pack;
             this.parent = parent;
+            this.generation = generation;
         }
     }
     private static volatile String BASE_SPEC = "";
@@ -446,6 +451,7 @@ public final class Jars {
         PACK_SPEC.clear();
         SITE_LOADERS.clear();
         SITE_LAZY.clear();
+        LAZY_JARS.clear();
         BASE_SPEC = "";
         try {
             String txt = DataPaths.read("config.sites.json");
@@ -475,6 +481,8 @@ public final class Jars {
              * 完整站点键。
              */
             Map<String, Integer> seen = new java.util.LinkedHashMap<>();
+            java.util.Map<LazyJar, Integer> lazyFreq = new java.util.LinkedHashMap<>();
+            int mountGen = GENERATION.get();
             for (int i = 0; i < sites.length(); i++) {
                 JSONObject s = sites.optJSONObject(i);
                 if (s == null) continue;
@@ -504,7 +512,14 @@ public final class Jars {
                 URLClassLoader loader = main;
                 if (!jar.isEmpty() && !sameSpec(jar, mainSpec)) {
                     if (!Transcode.isIos()) {
-                        SITE_LAZY.put(siteKey, new LazySite(jar, packKey, main));
+                        String lk = jar + "|" + packKey;
+                        LazyJar lj = LAZY_JARS.get(lk);
+                        if (lj == null) {
+                            lj = new LazyJar(jar, packKey, main, mountGen);
+                            LAZY_JARS.put(lk, lj);
+                        }
+                        SITE_LAZY.put(siteKey, lj);
+                        lazyFreq.merge(lj, 1, Integer::sum);
                         continue;
                     }
                     String key = jar + "|" + packKey;
@@ -517,6 +532,7 @@ public final class Jars {
                 }
                 if (loader != null) SITE_LOADERS.put(siteKey, loader);
             }
+            startLazyWarm(lazyFreq, mountGen);
         } catch (Throwable t) {
             LogBuffer.warn("jar", "多包配置解析失败：" + t);
         }
@@ -735,19 +751,114 @@ public final class Jars {
         }
     }
 
-    private static URLClassLoader lazySiteLoader(String siteKey) {
+    /** 尚未在导入阶段预转换、按需（或后台预热）挂载的远程站点 jar 份数；给导入/健康提示区分文案。 */
+    public static int deferredSiteJarCount() {
+        java.util.IdentityHashMap<LazyJar, Boolean> seen = new java.util.IdentityHashMap<>();
         synchronized (Jars.class) {
-            if (siteKey == null) return null;
-            LazySite def = SITE_LAZY.get(siteKey);
-            if (def == null) return null;
+            for (LazyJar j : SITE_LAZY.values()) {
+                if (j == null || j.jar == null) continue;
+                String u = j.jar.trim().toLowerCase();
+                if (u.startsWith("http://") || u.startsWith("https://")) seen.put(j, Boolean.TRUE);
+            }
+        }
+        return seen.size();
+    }
+
+    private static URLClassLoader lazySiteLoader(String siteKey) {
+        if (siteKey == null) return null;
+        LazyJar def;
+        synchronized (Jars.class) {
+            def = SITE_LAZY.get(siteKey);
+        }
+        if (def == null) return null;
+        return ensureLazyMounted(def);
+    }
+
+    private static URLClassLoader ensureLazyMounted(LazyJar def) {
+        URLClassLoader have = def.loader;
+        if (have != null) return have;
+        synchronized (def) {
+            if (def.loader != null) return def.loader;
+            if (def.generation != GENERATION.get()) return null;
             URLClassLoader l = mount(def.jar, def.parent == null ? Jars.class.getClassLoader() : def.parent, def.pack);
-            if (l != null) {
-                SITE_LOADERS.put(siteKey, l);
+            if (l == null) return null;
+            if (def.generation != GENERATION.get()) {
+                try { l.close(); } catch (Throwable ignored) { /* ignore */ }
+                return null;
+            }
+            synchronized (Jars.class) {
+                if (def.generation != GENERATION.get()) {
+                    try { l.close(); } catch (Throwable ignored) { /* ignore */ }
+                    return null;
+                }
+                def.loader = l;
                 EXT_LOADERS.put(def.jar + "|" + def.pack, l);
-                SITE_LAZY.remove(siteKey);
+                for (Map.Entry<String, LazyJar> e : SITE_LAZY.entrySet()) {
+                    if (e.getValue() == def) SITE_LOADERS.put(e.getKey(), l);
+                }
             }
             return l;
         }
+    }
+
+    private static boolean isWarmableJar(String spec) {
+        if (spec == null) return false;
+        String u = spec.trim();
+        int md5 = u.toLowerCase().indexOf(";md5;");
+        if (md5 > 0) u = u.substring(0, md5).trim();
+        String lower = u.toLowerCase();
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        // 配置里常见把 .txt/.png 等非 jar 地址当站点 jar 填，预热它们只会白占网络/转换
+        if (lower.endsWith(".txt") || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return false;
+        for (int i = 0; i < u.length(); i++) if (u.charAt(i) > 127) return false;
+        return true;
+    }
+
+    /**
+     * 导入结束后在后台按「被站点引用次数」预热少量远程站点 jar：
+     * 不阻塞导入响应，也不影响主线程；每个 jar 单独加锁，不会挡住其它站点首访。
+     * 可通过 -Dmeow.lazy.warm=N 或环境变量 MEOW_LAZY_WARM=N 调整/关闭（0 关闭）。
+     */
+    private static void startLazyWarm(Map<LazyJar, Integer> freq, int gen) {
+        if (freq == null || freq.isEmpty()) return;
+        int limit = 8;
+        try {
+            String prop = System.getProperty("meow.lazy.warm");
+            String env = System.getenv("MEOW_LAZY_WARM");
+            String v = prop != null ? prop : env;
+            if (v != null && !v.trim().isEmpty()) limit = Integer.parseInt(v.trim());
+        } catch (Throwable ignored) { /* 默认 8 */ }
+        if (limit <= 0) return;
+        java.util.List<Map.Entry<LazyJar, Integer>> cands = new ArrayList<>();
+        for (Map.Entry<LazyJar, Integer> e : freq.entrySet()) {
+            LazyJar lj = e.getKey();
+            if (lj != null && isWarmableJar(lj.jar)) cands.add(e);
+        }
+        if (cands.isEmpty()) return;
+        cands.sort((a, b) -> {
+            int c = Integer.compare(b.getValue() == null ? 0 : b.getValue(), a.getValue() == null ? 0 : a.getValue());
+            if (c != 0) return c;
+            return String.valueOf(a.getKey().jar).compareTo(String.valueOf(b.getKey().jar));
+        });
+        final java.util.List<LazyJar> warm = new ArrayList<>();
+        for (int i = 0; i < cands.size() && i < limit; i++) warm.add(cands.get(i).getKey());
+        Thread t = new Thread(() -> {
+            for (LazyJar lj : warm) {
+                if (GENERATION.get() != gen) break;
+                if (lj.loader != null) continue;
+                try {
+                    ensureLazyMounted(lj);
+                } catch (Throwable ignored) {
+                    /* 预热失败留给首访/冷却提示，不输出噪音 */
+                }
+                try { Thread.sleep(150); } catch (InterruptedException ie) { break; }
+            }
+        }, "meow-lazy-jar-warm");
+        t.setDaemon(true);
+        try { t.setPriority(Thread.MIN_PRIORITY); } catch (Throwable ignored) { /* ignore */ }
+        t.start();
     }
     public static List<Class<?>> proxyClasses() {
         List<Class<?>> out = new ArrayList<>();

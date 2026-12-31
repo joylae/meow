@@ -254,94 +254,105 @@ async function handle(id, action, body) {
 }
 
 /**
+ * GET /bili/{mpd,danmaku,live,subtitle} 的纯结果版本。
+ * 供 engine-worker 在独立线程里执行（主线程不再 require bili-host/sync-http）；
+ * serveHttp 仍保留给直接调用/单测。
+ */
+function httpPayload(method, pathname, searchParams) {
+  const p = pathname
+  if (p !== '/bili/mpd' && p !== '/bili/danmaku' && p !== '/bili/live' && p !== '/bili/subtitle') return null
+  const jsonType = 'application/json; charset=utf-8'
+  if (method !== 'GET' && method !== 'HEAD') {
+    return { status: 405, type: jsonType, headers: {}, body: JSON.stringify({ code: -1, msg: 'use GET' }) }
+  }
+  const q = searchParams instanceof URLSearchParams ? searchParams : new URLSearchParams(searchParams || {})
+  if (p === '/bili/live') {
+    try {
+      const m3u8 = api.livePlaylist(q)
+      return {
+        status: 200,
+        type: 'application/vnd.apple.mpegurl; charset=utf-8',
+        headers: { 'Cache-Control': 'no-cache' },
+        body: m3u8,
+      }
+    } catch (e) {
+      return { status: 502, type: jsonType, headers: {}, body: JSON.stringify({ code: -1, msg: String((e && e.message) || e) }) }
+    }
+  }
+  if (p === '/bili/subtitle') {
+    try {
+      const vtt = api.subtitleVtt(q)
+      return {
+        status: 200,
+        type: 'text/vtt; charset=utf-8',
+        headers: { 'Cache-Control': 'no-cache' },
+        body: vtt,
+      }
+    } catch (e) {
+      return { status: 502, type: jsonType, headers: {}, body: JSON.stringify({ code: -1, msg: String((e && e.message) || e) }) }
+    }
+  }
+  if (p === '/bili/mpd') {
+    try {
+      const xml = api.buildMpd(q)
+      return {
+        status: 200,
+        type: 'application/dash+xml; charset=utf-8',
+        headers: { 'Cache-Control': 'no-store' },
+        body: xml,
+      }
+    } catch (e) {
+      return { status: 502, type: jsonType, headers: {}, body: JSON.stringify({ code: -1, msg: String((e && e.message) || e) }) }
+    }
+  }
+  try {
+    const result = typeof api.danmakuResult === 'function'
+      ? api.danmakuResult(q)
+      : { xml: api.danmaku(q), format: 'xml', count: 0 }
+    const out = result && result.xml && result.xml.indexOf('<i') >= 0 ? result.xml : EMPTY_DANMAKU_XML
+    const n = result && result.count != null ? Number(result.count) || 0 : countTags(out)
+    return {
+      status: 200,
+      type: 'text/xml; charset=utf-8',
+      headers: {
+        'Access-Control-Expose-Headers': 'X-Danmaku-Source,X-Danmaku-Format,X-Danmaku-Count,X-Danmaku-Empty',
+        'X-Danmaku-Source': 'bilibili',
+        'X-Danmaku-Format': result && result.format ? result.format : 'xml',
+        'X-Danmaku-Count': String(n),
+        ...(n === 0 ? { 'X-Danmaku-Empty': '1' } : {}),
+        'Cache-Control': 'no-cache',
+      },
+      body: out,
+    }
+  } catch (e) {
+    return { status: 502, type: jsonType, headers: {}, body: JSON.stringify({ code: -1, msg: String((e && e.message) || e) }) }
+  }
+}
+
+/**
  * GET /bili/mpd、/bili/danmaku、/bili/live、/bili/subtitle
  * （由 server.js / park-server.js 在 POST 分发前调用）。
  * 返回 true 表示已经处理并写完响应。
  */
 function serveHttp(req, res, url) {
-  const p = url && url.pathname
-  if (p !== '/bili/mpd' && p !== '/bili/danmaku' && p !== '/bili/live' && p !== '/bili/subtitle') return false
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    sendJson(res, 405, { code: -1, msg: 'use GET' })
-    return true
-  }
-  if (p === '/bili/live') {
-    try {
-      const m3u8 = api.livePlaylist(url.searchParams)
-      res.writeHead(200, {
-        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-        'Content-Length': Buffer.byteLength(m3u8),
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-cache',
-      })
-      if (req.method === 'HEAD') res.end()
-      else res.end(m3u8)
-    } catch (e) {
-      sendJson(res, 502, { code: -1, msg: String((e && e.message) || e) })
-    }
-    return true
-  }
-  if (p === '/bili/subtitle') {
-    try {
-      const vtt = api.subtitleVtt(url.searchParams)
-      res.writeHead(200, {
-        'Content-Type': 'text/vtt; charset=utf-8',
-        'Content-Length': Buffer.byteLength(vtt),
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-cache',
-      })
-      if (req.method === 'HEAD') res.end()
-      else res.end(vtt)
-    } catch (e) {
-      sendJson(res, 502, { code: -1, msg: String((e && e.message) || e) })
-    }
-    return true
-  }
-  if (p === '/bili/mpd') {
-    try {
-      const xml = api.buildMpd(url.searchParams)
-      res.writeHead(200, {
-        'Content-Type': 'application/dash+xml; charset=utf-8',
-        'Content-Length': Buffer.byteLength(xml),
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-store',
-      })
-      if (req.method === 'HEAD') res.end()
-      else res.end(xml)
-    } catch (e) {
-      sendJson(res, 502, { code: -1, msg: String((e && e.message) || e) })
-    }
-    return true
-  }
-  try {
-    const result = typeof api.danmakuResult === 'function'
-      ? api.danmakuResult(url.searchParams)
-      : { xml: api.danmaku(url.searchParams), format: 'xml', count: 0 }
-    const out = result && result.xml && result.xml.indexOf('<i') >= 0 ? result.xml : EMPTY_DANMAKU_XML
-    const n = result && result.count != null ? Number(result.count) || 0 : countTags(out)
-    const buf = Buffer.from(out, 'utf8')
-    res.writeHead(200, {
-      'Content-Type': 'text/xml; charset=utf-8',
-      'Content-Length': buf.length,
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Expose-Headers': 'X-Danmaku-Source,X-Danmaku-Format,X-Danmaku-Count,X-Danmaku-Empty',
-      'X-Danmaku-Source': 'bilibili',
-      'X-Danmaku-Format': result && result.format ? result.format : 'xml',
-      'X-Danmaku-Count': String(n),
-      ...(n === 0 ? { 'X-Danmaku-Empty': '1' } : {}),
-      'Cache-Control': 'no-cache',
-    })
-    if (req.method === 'HEAD') res.end()
-    else res.end(buf)
-  } catch (e) {
-    sendJson(res, 502, { code: -1, msg: String((e && e.message) || e) })
-  }
+  const payload = httpPayload(req.method, url && url.pathname, new URLSearchParams((url && url.search) || ''))
+  if (!payload) return false
+  const body = Buffer.from(String(payload.body == null ? '' : payload.body), 'utf8')
+  res.writeHead(payload.status, {
+    'Content-Type': payload.type || 'text/plain; charset=utf-8',
+    'Content-Length': body.length,
+    'Access-Control-Allow-Origin': '*',
+    ...(payload.headers || {}),
+  })
+  if (req.method === 'HEAD') res.end()
+  else res.end(body)
   return true
 }
 
 module.exports = {
   handle,
   serveHttp,
+  httpPayload,
   isAccountTid: (tid) => String(tid) === api.ACCOUNT_TID,
   ACCOUNT_TID: api.ACCOUNT_TID,
 }

@@ -29,6 +29,7 @@ public final class GuardServeMain {
     static int proxyPort;
 
     public static void main(String[] args) throws Exception {
+        GuardTlsCompat.install();
         if (args.length < 1) {
             System.err.println("usage: GuardServeMain <payloadJar> [proxyPort]");
             System.exit(2);

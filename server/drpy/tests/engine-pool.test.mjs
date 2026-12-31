@@ -53,6 +53,7 @@ const child = spawn(process.execPath, [path.join(root, 'server.js')], {
     HGXRT_SOURCES: path.join(here, 'fixtures', 'hgx'),
     HGXRT_CACHE: path.join(tmp, 'hgx-cache'),
     HGXRT_STATE: path.join(tmp, 'hgx-state'),
+    BILI_DATA_DIR: path.join(tmp, 'bili-data'),
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
@@ -108,6 +109,15 @@ try {
   const hppText = await post({ 'x-drpy-api': 'hpp:demo' }, {})
   const hpp = JSON.parse(hppText)
   check('hpp 路由经 worker 正常返回', Array.isArray(hpp.class) && hpp.class.length > 0, hppText.slice(0, 120))
+
+  const biliText = await post({ 'x-drpy-api': 'bili:bili' }, { op: 'status' }, 'account')
+  const bili = JSON.parse(biliText)
+  check('bili 账号动作经 worker 正常返回', bili && bili.code !== -1, biliText.slice(0, 120))
+  const mpdRes = await fetch(base + '/bili/mpd', { method: 'POST' })
+  const mpdBody = await mpdRes.text()
+  let mpdJson = {}
+  try { mpdJson = JSON.parse(mpdBody) } catch (_) { /* ignore */ }
+  check('bili GET 端点经 worker 拒绝非 GET', mpdRes.status === 405 && mpdJson.code === -1 && /use GET/.test(String(mpdJson.msg || '')), `${mpdRes.status} ${mpdBody.slice(0, 120)}`)
 
   // 死循环插件占住一个 hpp worker 3 秒（vm timeout 3000ms），并发测 /health 延迟
   const loopPromise = post({ 'x-drpy-api': 'hpp:loop' }, {})

@@ -26536,8 +26536,17 @@ public class ApiServer {
             res.put("hint", "已写入 " + kept.length() + " 站，当前只有 " + implemented
                     + " 站可用（" + why + "）");
         }
-        res.put("jarsHint", core.Jars.hasFailure()
-                ? "有源 jar 未装载，相关站点在本构建不可用" : "");
+        int deferredJars = core.Jars.deferredSiteJarCount();
+        if (core.Jars.hasFailure() && deferredJars > 0) {
+            res.put("jarsHint", "部分源 jar 下载或转换失败；另有 " + deferredJars
+                    + " 份站点 jar 将在首次使用时按需加载（后台预热中）");
+        } else if (core.Jars.hasFailure()) {
+            res.put("jarsHint", "有源 jar 未装载，相关站点在本构建不可用");
+        } else if (deferredJars > 0) {
+            res.put("jarsHint", "有 " + deferredJars + " 份站点 jar 将在首次使用时按需加载（后台预热中）");
+        } else {
+            res.put("jarsHint", "");
+        }
         // 多仓：记下索引/当前仓，重启后设置页仍能一键切换
         depotRemember(url, isDepot, activeRepo, isDepot ? depotOut : null);
         /*

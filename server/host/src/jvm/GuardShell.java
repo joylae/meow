@@ -261,21 +261,15 @@ public final class GuardShell {
                         payload.getAbsolutePath(), String.valueOf(proxyPort),
                         shellJar == null ? "" : shellJar.getAbsolutePath());
                 pb.redirectErrorStream(true);
-                // Windows 没有 chmod：壳里个别的 native 释放逻辑会 ProcessBuilder("chmod", ...)，
-                // 缺命令会抛 IOException 并让调用类初始化失败。放一个 no-op shim 到 PATH 最前面。
+                // Windows 没有 chmod：壳里个别的 native 释放逻辑会 ProcessBuilder("chmod", ...)。
+                // ProcessBuilder 不能直接执行 .cmd，必须放真正的 chmod.exe no-op shim 到 PATH 最前。
                 if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
                     try {
                         File shimDir = new File(dir, "bin");
-                        if (shimDir.isDirectory() || shimDir.mkdirs()) {
-                            File shim = new File(shimDir, "chmod.cmd");
-                            if (!shim.isFile()) {
-                                Files.write(shim.toPath(),
-                                        "@echo off\r\nexit /b 0\r\n".getBytes(StandardCharsets.UTF_8));
-                            }
-                            String oldPath = pb.environment().get("PATH");
-                            pb.environment().put("PATH", shimDir.getAbsolutePath()
-                                    + (oldPath == null || oldPath.isEmpty() ? "" : ";" + oldPath));
-                        }
+                        ChmodShim.writeNoop(shimDir);
+                        String oldPath = pb.environment().get("PATH");
+                        pb.environment().put("PATH", shimDir.getAbsolutePath()
+                                + (oldPath == null || oldPath.isEmpty() ? "" : ";" + oldPath));
                     } catch (Throwable ignored) {
                     }
                 }
