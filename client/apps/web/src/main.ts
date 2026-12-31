@@ -27,7 +27,6 @@ import {
   addStateFavorite,
   apiBase,
   fetchStateFavorites,
-  fetchStatePrefs,
   fetchStateProgress,
   clearSearchCache,
   fetchSearchCacheStats,
@@ -36,13 +35,11 @@ import {
   hasStateCapability,
   initBackend,
   isDesktop,
-  pushStatePrefs,
   pushStateProgress,
   pushStateProgressBeacon,
   removeStateFavorite,
   reportClientLog,
   stateCapabilitySettled,
-  SYNCED_PREF_KEYS,
   tauriInvoke,
 } from './api'
 import { currentPlatform } from './api/appUpdate'
@@ -53,6 +50,7 @@ import { installDiagnostics } from './diagnostics'
 import { installToolBridge } from './ai/bridge'
 import { installMediaExclusivity } from './utils/mediaExclusive'
 import { autoPullOnStart, cancelPending, flushUpload, scheduleUpload } from './stores/sync'
+import { startPrefsSync } from './stores/prefsSync'
 import { isIncognito } from './stores/recordPolicy'
 import { applyRemoteHistory, flushHistoryTombstones, listHistory } from './stores/history'
 import {
@@ -63,12 +61,9 @@ import {
 import {
   getPrefs,
   getWebdav,
-  migrateDanmakuDefaults,
-  migrateSearchThreadsDefault,
   savePrefs,
   saveWebdav,
   type Prefs,
-  wasSearchThreadsDefaultMigrated,
 } from './stores/prefs'
 import {
   clearGuardBreaker,
@@ -867,7 +862,6 @@ function startBackgroundJobs() {
 // 白打一个必然失败的请求，控制台会一直刷错误。
 
 let statePushTimer: number | undefined
-let prefsPushTimer: number | undefined
 let favPushTimer: number | undefined
 
 /** 清空收藏时最多逐条删多少个远端项；超过就只清本地，避免一次打出几百个请求。 */
@@ -925,15 +919,6 @@ async function pushFavoriteChange(change: FavoriteChange): Promise<void> {
 }
 
 /**
- * 正在把远端设置应用到本地。
- *
- * 应用时会派发 `meow:prefs`（否则主题/列数不刷新），而那个事件的监听器
- * 会把"设置变了"当成用户操作再推回后端——拉取立刻变成上传，两台设备
- * 同时启动就会互相覆盖。这个标记只在同步派发期间为真，监听器据此跳过。
- */
-let applyingRemotePrefs = false
-
-/**
  * 上次与**某个后端**对齐的设置时间戳；远端不比它新就不覆盖本地。
  *
  * <p><b>为什么时间戳要按后端分开存</b>（2026-10-31 用户报的问题 1）：
@@ -968,26 +953,6 @@ function prefsSyncScope(): string {
 
 function syncedAtKey(): string {
   return `${PREFS_SYNCED_AT}.${prefsSyncScope()}`
-}
-
-/** 只取可同步的键。整份 Prefs 推上去后端也会过滤，但少传些无用字段。 */
-function pickSyncedPrefs(p: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const k of SYNCED_PREF_KEYS) {
-    if (p[k] !== undefined) out[k] = p[k]
-  }
-  return out
-}
-
-async function pushLocalPrefs(): Promise<void> {
-  const r = await pushStatePrefs(pickSyncedPrefs(getPrefs() as unknown as Record<string, unknown>))
-  if (!r || !r.at) return
-  // 记下服务端时间戳：下次启动若远端 at 不大于它，就不会反过来覆盖本地
-  try {
-    localStorage.setItem(syncedAtKey(), String(r.at))
-  } catch {
-    /* 配额满时忽略，最多下次启动多重拉一次 */
-  }
 }
 
 /**
@@ -1041,19 +1006,6 @@ function pushOnHide() {
   void pushStateProgress(item, { keepalive: true })
 }
 
-/**
- * 关页面/切后台时把待发的设置推出去。
- *
- * 不用 keepalive：请求体是整份可同步设置，比单条进度大，keepalive 有 64KB
- * 上限且部分浏览器会直接拒绝；设置丢了下次启动会重拉，代价比进度小得多。
- */
-function flushPrefsOnHide() {
-  if (!prefsPushTimer) return
-  clearTimeout(prefsPushTimer)
-  prefsPushTimer = undefined
-  void pushLocalPrefs()
-}
-
 async function startStateChannel() {
   // 先读一次本地偏好，确保老默认 searchThreads=12 的本地迁移已执行，
   // 后面才知道这次启动是否需要把迁好的 20 反推回后端。
@@ -1076,6 +1028,8 @@ async function startStateChannel() {
   // 一个必然失败的请求、控制台一直刷错误。
   if (!supported) return
 
+  await startPrefsSync(syncedAtKey)
+
   // 启动拉一次并合并。applyRemoteHistory 刻意不派发 'meow:history-changed'，
   // 否则"拉取 → 触发上传 → 下次启动又拉取"会变成自激循环。
   //
@@ -1089,60 +1043,12 @@ async function startStateChannel() {
   const remoteFavs = await fetchStateFavorites()
   if (remoteFavs.length) applyRemoteFavorites(remoteFavs)
 
-  // 设置：只有远端比本地记录的新才覆盖。
-  // 判断依据是后端写入时打的 at，不是本地时间——两台设备的时钟不一定一致。
-  const remotePrefs = await fetchStatePrefs()
-  let migratedRemoteSearchThreads = false
-  if (remotePrefs) {
-    let lastAt = 0
-    try {
-      lastAt = Number(localStorage.getItem(syncedAtKey()) || 0) || 0
-    } catch {
-      /* 读不到就当 0，最多多重拉一次 */
-    }
-    if (remotePrefs.at > lastAt) {
-      applyingRemotePrefs = true
-      try {
-        /*
-         * 后端存的也可能是旧弹幕默认（standard/12/0.7/0.9）或旧搜索线程默认 12。
-         * 本地已经迁到新默认时，这里再原样写回去就会把它翻掉 ——
-         * 先按同一口径迁移远端值；external:true 表示这不是本机用户改动，
-         * 不能打「用户选过」标记（否则用户真选标准+90% / 12 线程也会被当成没改过）。
-         */
-        migrateDanmakuDefaults(remotePrefs.prefs as Partial<Prefs>)
-        migratedRemoteSearchThreads = migrateSearchThreadsDefault(remotePrefs.prefs as Partial<Prefs>)
-        // 不 silent：主题/列数/弹幕样式要靠这个事件刷新 UI
-        savePrefs(remotePrefs.prefs as Partial<Prefs>, { external: true })
-      } finally {
-        applyingRemotePrefs = false
-      }
-      try {
-        localStorage.setItem(syncedAtKey(), String(remotePrefs.at))
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }
-  // 升级迁移出来的 20 要反推回后端，否则后端 state-prefs 仍存着旧 12，
-  // 换设备/清数据后又被旧值覆盖。只在本次确实发生过迁移时推，不搅动正常同步。
-  if (migratedRemoteSearchThreads || wasSearchThreadsDefaultMigrated()) {
-    void pushLocalPrefs()
-  }
-
   window.addEventListener('meow:history-changed', () => {
     if (isIncognito()) return
     // 8 秒防抖：暂停/拖动/切集会在几秒内连出多次事件，逐次 POST 没意义。
     // 比 WebDAV 的 5 秒长，是因为这条通道只推一条，代价在请求数而不是体积。
     clearTimeout(statePushTimer)
     statePushTimer = window.setTimeout(() => pushLatestItem(), 8000)
-  })
-
-  window.addEventListener('meow:prefs', () => {
-    // 应用远端设置时也会派发这个事件，那不是用户改动，不能推回去
-    if (applyingRemotePrefs || isIncognito()) return
-    // 设置改动更零碎（拖滑块、切下拉），防抖比进度更长一些
-    clearTimeout(prefsPushTimer)
-    prefsPushTimer = window.setTimeout(() => void pushLocalPrefs(), 4000)
   })
 
   window.addEventListener('meow:favorites-changed', (ev) => {
@@ -1157,13 +1063,11 @@ async function startStateChannel() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && !isIncognito()) {
       pushOnHide()
-      flushPrefsOnHide()
     }
   })
   window.addEventListener('pagehide', () => {
     if (isIncognito()) return
     pushOnHide()
-    flushPrefsOnHide()
   })
 }
 

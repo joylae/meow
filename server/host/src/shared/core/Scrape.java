@@ -607,7 +607,9 @@ public final class Scrape {
                 JSONObject item = new JSONObject();
                 item.put("title", title);
                 item.put("year", parseIntSafe(t.optString("year", "")));
-                item.put("type", "movie");
+                item.put("type", wrapper.optString("target_type", "movie"));
+                JSONObject rating = t.optJSONObject("rating");
+                if (rating != null) item.put("score", rating.optDouble("value", 0));
                 item.put("id", id);
                 item.put("url", "https://movie.douban.com/subject/" + id + "/");
                 String cover = t.optString("cover_url", "");
@@ -629,6 +631,10 @@ public final class Scrape {
      * 不能静默当没搜到；候选里的 poster 已是 l_，前端按卡片尺寸自行换算。
      */
     public static JSONObject searchCandidates(String title) {
+        return searchCandidates(title, false);
+    }
+
+    public static JSONObject searchCandidates(String title, boolean ratings) {
         JSONObject out = new JSONObject();
         try {
             String q = title == null ? "" : title.trim();
@@ -636,7 +642,9 @@ public final class Scrape {
                 out.put("ok", false).put("msg", "请输入片名");
                 return out;
             }
-            SearchResult sr = searchDoubanResult(q, 6_000, 8_000);
+            SearchResult sr = ratings
+                    ? searchDoubanRexxar(URLEncoder.encode(q, "UTF-8"), 2500, 4000)
+                    : searchDoubanResult(q, 6_000, 8_000);
             if (sr.upstreamError) {
                 out.put("ok", false).put("msg", "豆瓣请求失败或限流，请稍后重试");
                 return out;

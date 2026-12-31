@@ -184,6 +184,8 @@ public final class DoubanSource implements NativeSource {
             if (intro.trim().isEmpty()) intro = d.optString("card_subtitle", "");
             v.put("vod_content", intro.trim());
             v.put("vod_year", d.optString("year", ""));
+            double sc = score(d);
+            if (sc > 0 && sc <= 10) v.put("vod_score", String.format(java.util.Locale.US, "%.1f", sc));
             v.put("vod_area", first(d.optJSONArray("countries")));
             v.put("vod_remarks", d.optString("episodes_info", ""));
             v.put("vod_director", names(d.optJSONArray("directors"), 2));

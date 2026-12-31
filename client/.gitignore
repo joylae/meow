@@ -4,6 +4,7 @@ node_modules/
 
 # 构建产物
 dist/
+/apps/web/public/assets/libmedia-*/
 target/
 *.exe
 *.msi

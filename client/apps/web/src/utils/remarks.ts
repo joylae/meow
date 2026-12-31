@@ -36,11 +36,11 @@ export function posterBadges(item: { vod_remarks?: string; vod_score?: string })
   let score = ''
   if (explicit) {
     const n = Number(explicit)
-    if (Number.isFinite(n) && n > 0) {
+    if (Number.isFinite(n) && n > 0 && n <= 10) {
       score = (Math.round((n + Number.EPSILON) * 10) / 10).toFixed(1)
     }
   }
-  if (!score && isScoreRemarks(remark)) score = remark
+  if (!score && isScoreRemarks(remark) && Number(remark) > 0 && Number(remark) <= 10) score = remark
 
   // remarks 本身是评分时不再当集数显示，避免同一个数字出现两次
   return { score, remark: isScoreRemarks(remark) ? '' : remark }

@@ -593,6 +593,12 @@ function migrate(): void {
     touched = true
   }
   delete raw.autoNext
+  if (migrateTimeBadge(raw)) touched = true
+  if (touched) localStorage.setItem(KEY, JSON.stringify(raw))
+}
+
+export function migrateTimeBadge(raw: Record<string, unknown>): boolean {
+  let touched = false
   // 右上角信息：旧布尔 showTimeBadge → 新四态 timeBadgeMode。
   // 旧版本「开」是播放中进度、暂停时时间，语义上同时包含两者 → both；
   // 「关」保持 off；早期短暂试过的 timeBadgeMode 三态值是合法子集，直接保留。
@@ -615,7 +621,7 @@ function migrate(): void {
     delete raw.timeBadgeMode
     touched = true
   }
-  if (touched) localStorage.setItem(KEY, JSON.stringify(raw))
+  return touched
 }
 
 export function getPrefs(): Prefs {
@@ -782,6 +788,7 @@ export function savePrefs(
   } catch {
     /* 配额满时忽略 */
   }
+  if (!opts.external) window.dispatchEvent(new CustomEvent('meow:prefs-patch', { detail: patch }))
   if (opts.silent) return next
   // 通知各页面刷新（列数、弹幕样式等）
   window.dispatchEvent(new CustomEvent('meow:prefs', { detail: next }))

@@ -464,7 +464,7 @@ async function enterFullscreenFromHint() {
 
 /** 竖屏提示（横屏锁定失败时的兜底，与点播同文案） */
 const portraitHint = ref(false)
-let portraitHintDismissed = false
+let portraitHintDismissed = true
 
 function checkOrientation() {
   if (!isTouch.value) return

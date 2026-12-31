@@ -345,6 +345,8 @@ function nullCtx(): Ctx2D {
   }
 }
 
+const WORKER_CLOCK_WINDOW = 0.65
+
 export class DanmakuRenderer {
   private canvas: HTMLCanvasElement
   private ctx: Ctx2D
@@ -400,8 +402,8 @@ export class DanmakuRenderer {
   /**
    * 上一次 sync 收到的**视频真实时间**（不受 rAF 插值影响）。
    *
-   * <p>跳转判据只能跟它比：`now` 会被插值推到画面之前最多 0.4s，
-   * 拿它当基准会把"缓冲恢复"误判成"用户拖回去了"（详见 sync 的注释）。
+   * <p>跳转判据只能跟它比：`now` 会被插值推到画面之前，
+   * 拿它当基准会把"缓冲恢复"误判成"用户拖回去了"。
    */
   private lastSync = -1
   /** 记录 anchorTime 时的 performance.now() */
@@ -424,7 +426,7 @@ export class DanmakuRenderer {
   /** 最近一条成功上屏弹幕的发射延迟（now - d.time，秒） */
   private lastEmitDelay = 0
 
-  constructor(parent: HTMLElement, opts?: Partial<DanmakuOptions>) {
+  constructor(parent: HTMLElement, opts?: Partial<DanmakuOptions>, private readonly mediaTime?: () => number) {
     this.container = document.createElement('div')
     // ★ 必须写 top/right/bottom/left 四条长属性，不能写 `inset:0`。
     //   这是 JS 内联样式，CSS 降级层（legacy-css.css）覆盖不到它。
@@ -1047,17 +1049,6 @@ export class DanmakuRenderer {
   sync(time: number, opts?: { seek?: boolean }) {
     if (!Number.isFinite(time)) return
     /*
-     * ★ 判据跟「上一次视频真实时间」比，不能跟插值后的 now 比。
-     *
-     * tick() 会用墙钟把 now 往前推最多 0.4s。缓冲时画面时间冻结、插值继续走，
-     * 恢复后第一个 sync 的 time 比 now 小最多 0.4 —— 旧阈值是 -0.3，于是
-     * **每次缓冲停顿都被判成"用户拖回去了"**：清空在屏弹幕，再把最近 3 秒
-     * 一次性从右边缘补发。用户看到的就是"满屏弹幕消失，然后从右边重打"。
-     *
-     * 阈值 0.75 > 插值上限 0.4：缓冲恢复（最多 -0.4）永远不会误判；
-     * 真实的拖动通常都是秒级，仍会走清屏分支。
-     */
-    /*
      * 弹幕时钟 = 视频时间 - 校准值。正校准让弹幕延后，负校准让弹幕提前。
      * 所有比较（跳转阈值、cursor、插值锚点）都用平移后的 t，queue 本身不动。
      */
@@ -1065,9 +1056,10 @@ export class DanmakuRenderer {
     const prev = this.lastSync
     const jumped = opts?.seek === true || prev < 0 || t < prev - 0.75 || t > prev + 1.5
     this.lastSync = t
-    this.now = t
-    // 记下这次权威时间，rAF 在两次 timeupdate 之间做插值
-    this.anchorTime = t
+    if (!this.mediaTime || !this.running || jumped || t - this.now > WORKER_CLOCK_WINDOW * this.rate) {
+      this.now = t
+    }
+    this.anchorTime = this.now
     this.anchorClock = performance.now()
 
     if (jumped) {
@@ -1182,11 +1174,24 @@ export class DanmakuRenderer {
     if (!this.running) return
     this.raf = requestAnimationFrame(this.tick)
 
+    const age = performance.now() - this.anchorClock
     if (this.anchorTime >= 0) {
-      const elapsed = ((performance.now() - this.anchorClock) / 1000) * this.rate
-      // 插值最多超前 0.4s，超过就等下一次 timeupdate，避免和画面脱节
-      const guess = this.anchorTime + Math.min(elapsed, 0.4)
+      const elapsed = age / 1000 * this.rate
+      let guess = this.anchorTime + Math.min(elapsed, 0.4)
+      if (this.mediaTime) {
+        // 小幅偏差逐渐校准，卡住时最多外推一次 Worker 同步周期加调度余量。
+        const correction = Math.max(-0.15, Math.min(0.15, this.lastSync - this.anchorTime))
+        guess = Math.min(this.lastSync + WORKER_CLOCK_WINDOW * this.rate, this.anchorTime + elapsed * (1 + correction))
+      }
       if (guess > this.now) this.now = guess
+    }
+    // AVPlayer 每秒才通知一次进度，Worker 时钟约每 500ms 更新。重复读数不能延长插值窗口。
+    if (this.mediaTime && this.enabled && age >= 100) {
+      const time = this.mediaTime()
+      if (Number.isFinite(time) && time - this.offset > this.lastSync) {
+        this.sync(time)
+        return
+      }
     }
     this.prune()
     this.paint()

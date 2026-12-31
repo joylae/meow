@@ -1122,11 +1122,16 @@ function transcodeQueryOf(t: TranscodeCancelCoords): string {
   return q.toString()
 }
 
+function cancelHeaders(): Record<string, string> {
+  const token = localStorage.getItem('meow.authToken')
+  return token ? { 'X-Meow-Token': token } : {}
+}
+
 export async function cancelTranscode(t: TranscodeCancelCoords): Promise<boolean> {
   const q = transcodeQueryOf(t)
   if (!q) return false
   try {
-    const r = await fetch(`${apiBase()}/api/transcode?${q}`, { method: 'DELETE' })
+    const r = await fetch(`${apiBase()}/api/transcode?${q}`, { method: 'DELETE', headers: cancelHeaders() })
     return r.ok
   } catch {
     return false
@@ -1146,6 +1151,7 @@ export function cancelTranscodeOnLeave(t: TranscodeCancelCoords): void {
   try {
     void fetch(`${apiBase()}/api/transcode?${q}`, {
       method: 'DELETE',
+      headers: cancelHeaders(),
       keepalive: true,
     }).catch(() => {})
   } catch {
@@ -1618,13 +1624,10 @@ export async function controlCache(
   ids: string[],
   mode?: 'expired' | 'all',
 ): Promise<CacheControlResult> {
-  const r = await fetch(`${apiBase()}/api/cache/control`, {
+  return request<CacheControlResult>('/api/cache/control', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, ids, ...(mode ? { mode } : {}) }),
+    body: { action, ids, ...(mode ? { mode } : {}) },
   })
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  return (await r.json()) as CacheControlResult
 }
 
 export interface CacheList {
@@ -1682,13 +1685,7 @@ export async function cacheEpisode(input: {
   danmakuUrl?: string
   danmakuHeader?: string
 }): Promise<CacheTask> {
-  const r = await fetch(`${apiBase()}/api/cache`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  })
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  return (await r.json()) as CacheTask
+  return request<CacheTask>('/api/cache', { method: 'POST', body: input })
 }
 
 export async function listCache(): Promise<CacheList> {

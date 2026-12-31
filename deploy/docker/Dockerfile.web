@@ -13,6 +13,27 @@
 # 网络受限时会直接失败。前端产物与 CPU 架构无关，在 x64 上 pnpm build 出来的
 # dist 打进 arm64 镜像同样正确，所以允许跳过容器内构建。
 
+FROM node:22-alpine AS libmedia
+RUN apk add --no-cache git
+WORKDIR /libmedia
+ARG LIBMEDIA_REV=e6e8753d81d504e481ef6af31b4a182dd54b74a2
+RUN git init -q && git remote add origin https://github.com/zhaohappy/libmedia.git \
+    && git fetch --depth=1 origin "$LIBMEDIA_REV" && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$LIBMEDIA_REV" \
+    && git submodule update --init --depth 1 --jobs 2
+RUN npm ci --ignore-scripts --no-audit --no-fund --replace-registry-host=always
+# cheap 的锁文件仍引用 common 2.2，子模块当前声明要求 2.3。
+RUN npm ci --prefix packages/common --ignore-scripts --no-audit --no-fund \
+    && npm install --prefix packages/cheap --no-save --ignore-scripts --no-audit --no-fund @libmedia/common@2.3.0
+# 子模块附带的 Linux wat2wasm 依赖 glibc，Alpine 改用同一工具的 Node 发行版。
+RUN npm install --prefix /wabt --no-audit --no-fund --ignore-scripts wabt@1.0.39 \
+    && ln -sf /wabt/node_modules/.bin/wat2wasm packages/cheap/build/asm/ubuntu/wat2wasm
+RUN npm run build-avplayer > /tmp/build.log 2>&1 || { tail -c 3500 /tmp/build.log; exit 1; }
+COPY deploy/docker/libmedia.sha256 /tmp/
+RUN cd dist && sha256sum -c /tmp/libmedia.sha256 > /dev/null
+RUN mkdir /player && cp dist/avplayer/*.js COPYING.LGPLv3 /player/ \
+    && cp -R dist/decode dist/resample dist/stretchpitch /player/
+
 # ---------- 容器内构建 ----------
 FROM node:22-alpine AS build
 
@@ -34,6 +55,7 @@ RUN pnpm --filter @meow/web build
 
 # ---------- 公共运行层（不含前端文件） ----------
 FROM nginx:1.27-alpine AS base
+COPY --from=libmedia /player/ /usr/share/nginx/html/assets/libmedia-e6e8753/
 
 # 启动时 envsubst 渲染模板，替换 ${MEOW_APISERVER}
 COPY deploy/docker/nginx.conf.template /etc/nginx/templates/default.conf.template

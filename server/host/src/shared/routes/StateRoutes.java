@@ -52,11 +52,15 @@ public final class StateRoutes {
                     "autoNextMode", "autoNextDelay",
                     "showDoubanSource", "showHongguoSource", "showBiliSource", "homeSourceOrder",
                     "skipIntro", "skipOutro", "skipMiddle", "skipCountdown",
-                    "themeStyle", "themeMode"
+                    "themeStyle", "themeMode",
+                    "homeHero", "videoFit", "bufferMode", "autoDownshift",
+                    "showMiniProgress", "timeBadgeMode", "silentAction", "nativeOnSilent",
+                    "rate", "danmakuBlock", "danmakuTypes", "danmakuHeat",
+                    "biliDmSubtitleGuard", "biliDmHideLong", "biliDmHideColored", "biliDmMinWeight"
             ));
     public static final java.util.Set<String> STATE_PREFS_SKIP = new java.util.HashSet<>(
             java.util.Arrays.asList(
-                    "volume", "muted", "rate", "videoFit",
+                    "volume", "muted",
                     "wallpaper", "wallpaperBlur", "wallpaperOpacity",
                     "webdavUrl", "webdavPass", "webdavUser"
             ));

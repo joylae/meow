@@ -18,6 +18,8 @@ server/pyrt/__pycache__/
 #  Docker 排除目录后不再向下遍历，所以这里不能写 `**/dist/` 再 negate 子项，
 #  只能单独放行这一个路径。
 !client/apps/web/dist/
+client/apps/web/public/assets/libmedia-*/
+client/apps/web/dist/assets/libmedia-*/
 **/__pycache__/
 *.pyc
 server/host/classes/

@@ -27,6 +27,8 @@ vi.hoisted(() => {
   Object.defineProperty(window, 'ontouchstart', { value: null, configurable: true })
 })
 
+import { routerKey } from 'vue-router'
+import LiveView from '../src/views/LiveView.vue'
 import VideoPlayer from '../src/components/player/VideoPlayer.vue'
 import { __resetPrefsCache } from '../src/stores/prefs'
 
@@ -79,6 +81,45 @@ beforeEach(() => {
   document.documentElement.removeAttribute('data-tv')
 })
 
+it.each(['点播', '直播'])('%s 竖屏播放、旋转及退出全屏时不显示横屏建议', async (mode) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('innerWidth', 390)
+  vi.stubGlobal('innerHeight', 844)
+  vi.stubGlobal('fetch', () => new Promise(() => {}))
+  const w = mode === '直播'
+    ? mount(LiveView, { global: { provide: { [routerKey]: {} } } })
+    : mountPlayer()
+  try {
+    const state = (w.vm as any).$.setupState
+    if (mode === '直播') {
+      state.loading = false
+      state.groups = [{ name: '测试', channels: [] }]
+      state.current = { name: '测试', idx: 0, urls: [] }
+    }
+    await w.vm.$nextTick()
+    const video = w.get('video').element
+    video.pause = vi.fn()
+    video.load = vi.fn()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(w.text()).not.toContain('建议横屏观看')
+    for (const width of [900, 390]) {
+      vi.stubGlobal('innerWidth', width)
+      window.dispatchEvent(new Event('resize'))
+      await w.vm.$nextTick()
+      expect(w.text()).not.toContain('建议横屏观看')
+    }
+    state.pseudoFs = true
+    await state.toggleFullscreen()
+    await w.vm.$nextTick()
+    expect(state.pseudoFs).toBe(false)
+    expect(w.text()).not.toContain('建议横屏观看')
+  } finally {
+    w.unmount()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
+})
+
 describe('D-5 双击按事件来源分流', () => {
   it('鼠标双击 → 全屏（触摸屏 PC 不再走分区快进）', async () => {
     const w = mountPlayer()
@@ -120,5 +161,56 @@ describe('D-5 双击按事件来源分流', () => {
     expect(fullscreen).not.toHaveBeenCalled()
     expect(v.play).toHaveBeenCalledTimes(1)
     w.unmount()
+  })
+})
+
+describe('网页触控与 iPhone 原生全屏', () => {
+  it('合成的 mouse click 只切换控制栏，不暂停', async () => {
+    vi.useFakeTimers()
+    const w = mountPlayer()
+    try {
+      const v = fakeMedia(w)
+      Object.defineProperty(v, 'paused', { value: false })
+      const stage = stageOf(w)
+      const state = (w.vm as any).$.setupState
+      for (const shown of [false, true]) {
+        state.showCtrl = shown
+        stage.element.dispatchEvent(pointerdown('touch'))
+        await stage.trigger('pointerup', { pointerType: 'touch' })
+        const click = new MouseEvent('click', { bubbles: true })
+        Object.defineProperty(click, 'pointerType', { value: 'mouse' })
+        stage.element.dispatchEvent(click)
+        await vi.advanceTimersByTimeAsync(500)
+        expect(state.showCtrl).toBe(!shown)
+      }
+      expect(v.pause).not.toHaveBeenCalled()
+      expect(v.play).not.toHaveBeenCalled()
+    } finally {
+      w.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['missing', 'denied', 'standard'])('全屏接口 %s', async (mode) => {
+    const w = mountPlayer()
+    try {
+      const v = fakeMedia(w)
+      const native = vi.fn(() => v.dispatchEvent(new Event('webkitbeginfullscreen')))
+      Object.assign(v, { webkitEnterFullscreen: native })
+      const wrap = w.find('.meow-player-root').element as HTMLElement
+      if (mode === 'missing') Object.defineProperty(wrap, 'requestFullscreen', { value: undefined })
+      else wrap.requestFullscreen = mode === 'denied' ? vi.fn().mockRejectedValue(new Error('denied')) : vi.fn().mockResolvedValue(undefined)
+      const state = (w.vm as any).$.setupState
+      await state.toggleFullscreen()
+      expect(native).toHaveBeenCalledTimes(mode === 'standard' ? 0 : 1)
+      expect(state.pseudoFs).toBe(false)
+      if (mode !== 'standard') {
+        expect(state.fullscreen).toBe(true)
+        v.dispatchEvent(new Event('webkitendfullscreen'))
+        expect(state.fullscreen).toBe(false)
+      }
+    } finally {
+      w.unmount()
+    }
   })
 })

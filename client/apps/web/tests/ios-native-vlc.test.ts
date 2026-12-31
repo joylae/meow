@@ -299,7 +299,7 @@ describe('透明 WebView 控制层', () => {
      */
     const at = PLAY.indexOf('if (isLibraryPlay.value) {')
     const body = PLAY.slice(at, at + 1600)
-    expect(body).toContain('if (iosNativeLayer.value) {')
+    expect(body).toContain('if (iosNativeLayer.value || webVod) {')
     expect(body).toContain('play.value = { url: libraryDirect.value } as PlayResult')
     // 换片仍然由监听 play.url 的那一处统一发 open（带这一集的 header）
     expect(PLAY).toContain('iosNativeOpen(absoluteApi(nativePlayUrl(u)), play.value?.header, nativeSubUrl())')
@@ -377,7 +377,7 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
   it('切集：原生层 load() 跳过容器/转码判定，直接把地址交给原生', () => {
     const at = PLAY.indexOf('if (isLibraryPlay.value) {')
     const body = PLAY.slice(at, at + 1600)
-    expect(body).toContain('if (iosNativeLayer.value) {')
+    expect(body).toContain('if (iosNativeLayer.value || webVod) {')
     expect(body).toContain('play.value = { url: libraryDirect.value } as PlayResult')
     // 同一地址不重开（控制层初次加载会把自己的初始地址推一遍，重开会回到 0）
     expect(PLAYER).toContain('if target == currentMediaUrl { return }')

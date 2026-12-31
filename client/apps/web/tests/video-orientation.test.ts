@@ -74,7 +74,8 @@ describe('视频源方向判定', () => {
 
   it('相关推荐站内换片不闪首页，SVG/SPA 重建时仍带横屏归属', () => {
     expect(player).toContain('function restorePlaybackShellOrientation()')
-    expect(player).toMatch(/function onPageHide\(\)\s*\{[\s\S]*?__meowBiliRelatedNav[\s\S]*?restorePlaybackShellOrientation\(\)/)
+    expect(player).toMatch(/function onPageHide\(e: PageTransitionEvent\)\s*\{[\s\S]*?__meowBiliRelatedNav[\s\S]*?restorePlaybackShellOrientation\(\)/)
+    expect(player).toContain('if (webVod && !e.persisted) stopPlayback()')
     expect(player).toContain('CARRY_LANDSCAPE_KEY')
     expect(playView).toContain('__meowBiliRelatedNav')
     expect(playView).toContain('bili_related: String(Date.now())')

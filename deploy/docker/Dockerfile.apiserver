@@ -44,6 +44,9 @@ RUN if [ -n "$(find prebuilt -name '*.class' -print -quit 2>/dev/null)" ]; then 
       && javac -encoding UTF-8 -cp "libs/*" -d classes @sources.txt; \
     fi
 
+COPY server/host/test-fixtures/OpenListSelfTest.java ./
+RUN javac -encoding UTF-8 -cp "classes:libs/*" -d test OpenListSelfTest.java && java -cp "test:classes:libs/*" routes.OpenListSelfTest
+
 # ---------- dex2jar（只作为构建阶段，最终镜像仍是一个 apiserver） ----------
 FROM eclipse-temurin:17-jdk AS dex2jar
 ARG DEX2JAR_VERSION=2.4

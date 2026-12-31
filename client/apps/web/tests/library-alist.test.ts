@@ -57,13 +57,14 @@ describe('后端：Alist / OpenList 协议实现', () => {
     expect(lib.slice(i, i + 900)).toContain('alistRoot')
   })
 
-  it('文件地址是 /d/<path>?sign=...（sign 每次现取 + URL 编码）', () => {
-    const i = lib.indexOf('public static String alistFileUrl')
-    expect(i).toBeGreaterThan(0)
-    const body = lib.slice(i, i + 2600)
-    expect(body).toContain('/d/')
-    expect(body).toContain('optString("sign", "")')
-    expect(body).toContain('URLEncoder.encode(sign, "UTF-8")')
+  it('普通文件每次取签名，缺少可用直链时用 /d/<path>?sign=... 并编码签名', () => {
+    const file = repo('server/host/src/shared/core/OpenListFile.java')
+    expect(lib).toContain('return alistFile(lib, rel).url;')
+    expect(lib).toContain('alistCall(lib, "/api/fs/get",')
+    expect(lib).toContain('OpenListFile.resolve(alistBase(lib), full, data)')
+    expect(file).toContain('Library.joinUrl(baseUrl + "/d/", full)')
+    expect(file).toContain('optString("sign", "")')
+    expect(file).toContain('URLEncoder.encode(sign, "UTF-8")')
   })
 
   it('令牌与密码一样「留空 = 不改」，对外只回 hasToken 不回显真值', () => {
@@ -91,14 +92,15 @@ describe('路由：流 / 探测 / 转码', () => {
   const routes = repo('server/host/src/shared/routes/LibraryRoutes.java')
 
   it('stream 分派 alist → sendAlistLibraryFile，并与 WebDAV 共用 Range 透传代理', () => {
-    expect(routes).toContain('if ("alist".equals(libType)) {\n            sendAlistLibraryFile(ex, lib, path);')
-    expect(routes).toContain('private static void pipeUpstreamHttp(')
-    expect(routes).toContain('alistFileUrl(lib, rel)')
-    // 两处都要经过共用代理（Range/206/Content-Range）
-    const webdavPipe = routes.indexOf('pipeUpstreamHttp(ex, rb);')
-    expect(webdavPipe).toBeGreaterThan(0)
+    const dispatch = routes.slice(routes.indexOf('if ("alist".equals(libType)) {'))
+    expect(dispatch).toContain('if (OpenListStream.matches(ex, libId, path))')
+    expect(dispatch).toContain('sendAlistLibraryFile(ex, lib, path);')
+    expect(routes).toContain('static void pipeUpstreamHttp(')
+    expect(routes).toContain('rb.header("Range", range)')
+    expect(routes).toContain('pipeUpstreamHttp(ex, rb, FILE_CLIENT);')
     const alistBlock = routes.slice(routes.indexOf('public static void sendAlistLibraryFile'))
-    expect(alistBlock).toContain('pipeUpstreamHttp(ex, rb);')
+    expect(alistBlock).toContain('alistFileUrl(lib, rel)')
+    expect(alistBlock).toContain('pipeUpstreamHttp(ex, rb, OpenListStream.CLIENT);')
     // 原 WebDAV 的 Basic 鉴权仍保留（重构不能丢）
     expect(routes).toContain('rb.header("Authorization", "Basic " + token);')
   })

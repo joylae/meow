@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWebVod } from './webVod'
 import { isBigScreenLandscape, isLandscapeViewport, showPlayerBackButton } from '@/compat/deviceForm'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -890,6 +891,8 @@ function setFit(v: Prefs['videoFit']) {
 
 const wrap = ref<HTMLDivElement>()
 const video = ref<HTMLVideoElement>()
+const vod = useWebVod(props, message => failPlay(message, 'media'), showDmHint)
+const { webVod, vodHost, releaseVod } = vod
 const stage = ref<HTMLDivElement>()
 
 const playing = ref(false)
@@ -1273,6 +1276,7 @@ function unmute() {
 
 /** play() 的安全包装：失败静默（自动播放策略拦下来是常态） */
 function safePlay(v: HTMLVideoElement) {
+  const token = sourceSetupToken
   const r = v.play() as Promise<void> | undefined
   if (!r || typeof r.catch !== 'function') return
   r.catch((e: unknown) => {
@@ -1280,7 +1284,9 @@ function safePlay(v: HTMLVideoElement) {
      * 只有接收页（mutedFallback=true）才静音兜底：它是别的设备投过来的，
      * 页面没有用户手势；普通播放页被策略拦下时应停在播放按钮，不能悄悄静音播。
      */
+    if (token !== sourceSetupToken) return
     const name = (e as { name?: string } | null)?.name
+    if ((name === 'NotSupportedError' || name === 'EncodingError') && fallbackToLibmedia(v, true)) return
     if (name !== 'NotAllowedError' || v.muted || !props.mutedFallback) return
     v.muted = true
     muted.value = true
@@ -2219,16 +2225,19 @@ function clearNoVideoWatch() {
 }
 
 function armNoVideoWatch() {
-  if (!props.noVideoFallback || noVideoFired || noVideoTimer) return
+  const enabled = () => webVod
+    ? !releaseVod.value && video.value?.hasAttribute('src') && !errorMsg.value
+    : props.noVideoFallback
+  if (!enabled() || noVideoFired || noVideoTimer) return
   if (hls.value || dash.value) return
   const scheduleNoVideo = () => {
-    if (noVideoFired || noVideoTimer || !props.noVideoFallback) return
+    if (noVideoFired || noVideoTimer || !enabled()) return
     noVideoTimer = window.setTimeout(step, 1200)
   }
   const step = () => {
     noVideoTimer = undefined
     const v = video.value
-    if (!v || !props.noVideoFallback || noVideoFired) return
+    if (!v || !enabled() || noVideoFired) return
     if (v.videoWidth > 0 && v.videoHeight > 0) {
       noVideoFired = true // 视频帧正常，收工不再采样
       return
@@ -2253,7 +2262,8 @@ function armNoVideoWatch() {
     noVideoLastCt = ct
     if (noVideoStreak >= 2) {
       noVideoFired = true
-      emit('no-video')
+      if (webVod) fallbackToLibmedia(v)
+      else emit('no-video')
       return
     }
     scheduleNoVideo()
@@ -3481,7 +3491,7 @@ function onStartupTimeout() {
   startupTimer = null
   const v = video.value
   if (!v) return
-  if (v.readyState >= 2 || v.currentTime > 0) return
+  if (v.readyState >= 2 || v.currentTime > 0 || (webVod && v.paused && v.readyState >= 1)) return
   /*
    * T2（2026-12-05）：主文案 = parseHlsError 的映射结果（真实 HTTP 码说话），
    * 删掉按看门狗位置猜的括号。妈祖案例：manifestLoadError(403) 旧文案
@@ -3555,7 +3565,7 @@ function onStallTimeout() {  stallTimer = null
     return
   }
   // 原生路径：拿到 metadata 才算"假死"；连 metadata 都没有的交给起播那条
-  if (v.readyState < 1) return
+  if (v.readyState < 1 || (webVod && v.paused)) return
   const f = parsedFailure || createPlayFailure({
     code: 'PLAY_NATIVE_NO_FRAME',
     kind: 'stall',
@@ -3583,6 +3593,17 @@ function armWatchdogs() {
   armProgressWatchdog()
 }
 
+function fallbackToLibmedia(v: HTMLVideoElement, playRequested = false) {
+  const resume = playRequested || !v.paused || playing.value
+  if (errorMsg.value || !vod.fallback(v, v.currentTime || lastGoodPos)) return false
+  clearStartupWatchdog()
+  clearNoVideoWatch()
+  autoPlayPending = false
+  buffering.value = true
+  if (resume) safePlay(v)
+  return true
+}
+
 function setupSource(url: string) {
   // 端内原生渲染（2026-11-27）：画面不经过 <video>，src 只是换片的坐标
   if (iosNative) return
@@ -3606,6 +3627,7 @@ function setupSource(url: string) {
   activeLevelUrl = ''
   // 新源要重新自动起播（见 onLoaded 里 didAutoStart 的注释）
   didAutoStart = false
+  autoPlayPending = false
   // 位置可信要等 onLoaded（metadata + 刷新续播 seek）：之前不弹片头提示
   posReady.value = false
   // 换源时缓冲冻结状态必须复位：否则上一集残留的"冻结中"会让新源起播后
@@ -3680,6 +3702,7 @@ function setupSource(url: string) {
 
   // 元素音量按"有没有系统音量桥"落值（TV 上固定 1，见 applyElementVolume）
   applyElementVolume(v)
+  if (vod.start(v, url, armWatchdogs)) return
   // 片库直连以 CORS 模式加载（WebAudio 无声探测的前提），见 applyNoAudioCrossOrigin
   applyNoAudioCrossOrigin()
 
@@ -4237,6 +4260,7 @@ function failPlay(detail: string, kind: PlayErrorKind = 'unknown', failure?: Pla
    * 与 destroyHls() 里的清理保持一致：失败路径本来就应该收掉等待。
    */
   clearStartupWatchdog()
+  vod.stop()
   buffering.value = false
   const f = failure || createPlayFailure({
     code: `PLAY_${String(kind).toUpperCase()}`,
@@ -4328,6 +4352,7 @@ function stopPlayback() {
 }
 
 function stopMedia() {
+  vod.stop()
   const v = video.value
   if (!v) return
   try {
@@ -4657,9 +4682,8 @@ function onStageClick(e: MouseEvent) {
    * （即使手指点的），只信 pointerdown 的真实来源。iPad 接触控板时
    * pointerdown 会报 'mouse'，仍走桌面语义；手指点是 'touch'。
    */
-  const mouseClick = isIosShell()
-    ? recentDown === 'mouse'
-    : (e as PointerEvent).pointerType === 'mouse'
+  const mouseClick = !isIosPhone() &&
+    (recentDown ? recentDown === 'mouse' : !isIosShell() && (e as PointerEvent).pointerType === 'mouse')
   if (isTouch.value && !mouseClick) {
     /*
      * ★ 自识别双击（2026-11-25 iOS 真机，见 lastTapAt 注释）：
@@ -4848,7 +4872,7 @@ const isTouch = ref(
        * 只靠触屏事件判断会落到"鼠标单击=暂停"分支（2026-11-25 用户报
        * IPA 单击暂停）。壳身份是确定的，直接算触屏。
        */
-      isIosShell()),
+      isIosPhone() || isIosShell()),
 )
 
 /** 双击位置落点：左 1/3 / 中 / 右 1/3 */
@@ -4899,8 +4923,8 @@ function onStageDblClick(e: MouseEvent) {
    * 合成事件没有 pointerdown 时回退到设备判据（与原行为一致）。
    */
   const recent = Date.now() - lastDownAt < PRESS_SNAPSHOT_MS ? lastDownPointerType : ''
-  const pointerMouse =
-    (e as PointerEvent).pointerType === 'mouse' || recent === 'mouse'
+  const pointerMouse = !isIosPhone() &&
+    (recent ? recent === 'mouse' : (e as PointerEvent).pointerType === 'mouse')
   if (isTouch.value && !pointerMouse) {
     /*
      * 自识别双击已经处理过这次双击（click2 先到、dblclick 后到）：
@@ -4952,6 +4976,7 @@ function onStagePointerDown(e: PointerEvent) {
   pressVisible = showCtrl.value
   pressAt = Date.now()
   // 双击按事件来源分流的依据（见 lastDownPointerType 注释）
+  if (e.pointerType === 'touch') isTouch.value = true
   lastDownPointerType = e.pointerType || ''
   lastDownAt = pressAt
   // 手势起点对触屏与鼠标都记录：横滑 seek 两端共用
@@ -5445,7 +5470,7 @@ function onStagePointerCancel() {
  */
 const portraitHint = ref(false)
 /** 用户手动关掉竖屏提示后不再打扰 */
-let portraitHintDismissed = false
+let portraitHintDismissed = true
 
 async function tryLandscape() {
   if (isPortraitPlayback.value) return
@@ -6184,7 +6209,9 @@ function onLoaded() {
     didAutoStart = true
     if (v.paused) safePlay(v)
     autoPlayPending = true
+    const token = sourceSetupToken
     window.setTimeout(() => {
+      if (token !== sourceSetupToken) return
       const el = video.value
       if (autoPlayPending && el && el.paused) safePlay(el)
       autoPlayPending = false
@@ -6956,13 +6983,15 @@ async function exitPseudoFs() {
   checkOrientation()
 }
 
-/**
- * 进/退全屏。
- *
- * 只走「容器全屏」这一条路：弹幕层、控制栏都是容器的子元素，会一起进入
- * 全屏上下文，所以全屏后仍然是我们的播放器。
- * 容器全屏被拒时降级到伪全屏（撑满视口），**不要**退到原生播放器。
- */
+function onVideoFullscreen(active: boolean) {
+  fullscreen.value = active || !!document.fullscreenElement || pseudoFs.value
+  if (!active && !unmounting) {
+    rememberFsIntent(false)
+    wake()
+    dm.value?.resize()
+  }
+}
+
 async function toggleFullscreen() {
   const el = wrap.value
   if (!el) return
@@ -7008,7 +7037,11 @@ async function toggleFullscreen() {
     rememberFsIntent(true)
     return
   }
+  // iPhone 要求在点击的同步调用栈里进入原生视频全屏。
+  const elementFs = typeof el.requestFullscreen === 'function' && document.fullscreenEnabled !== false
+  if (!elementFs && vod.enterVideoFullscreen(video.value)) return
   try {
+    if (!elementFs) throw new Error('Fullscreen unavailable')
     await el.requestFullscreen()
     // 只有进了全屏，规范才允许锁方向；失败也无所谓，用户自己转手机即可
     if (!isPortraitPlayback.value) void lockLandscapeQuietly()
@@ -7017,7 +7050,7 @@ async function toggleFullscreen() {
     wake()
     rememberFsIntent(true)
   } catch {
-    // 拿不到真全屏：至少让画面铺满，且保住弹幕与控件
+    if (elementFs && vod.enterVideoFullscreen(video.value)) return
     await enterPseudoFs()
     syncShellOrientation(true)
     flashFsHint('已切换为铺满模式（浏览器未授予全屏）')
@@ -7916,7 +7949,7 @@ const dmRenderArea = computed(() => {
     !subDisabled.value &&
     !!subUrl.value
   ) {
-    return Math.max(0.35, base * 0.72)
+    return Math.min(base, Math.max(0.35, base * 0.72))
   }
   return base
 })
@@ -9252,7 +9285,7 @@ const dmSourceLabel = computed(() => {
 const dmBlockWordsLocal = ref(getPrefs().danmakuBlock || props.dmBlockWords || '')
 const dmBlockEdit = ref(dmBlockWordsLocal.value)
 watch(
-  () => props.dmBlockWords,
+  () => prefs.value.danmakuBlock ?? props.dmBlockWords,
   (v) => {
     const next = v || ''
     if (next !== dmBlockWordsLocal.value) applyDmBlockLocal(next)
@@ -10229,7 +10262,7 @@ onMounted(() => {
       duration: p.danmakuDuration,
       area: dmRenderArea.value,
       autoFit: p.danmakuDensity !== 'custom',
-    })
+    }, webVod && v ? () => v.currentTime : undefined)
     // 端内原生渲染时弹幕由原生 VlcDanmakuOverlay 画：web 引擎必须关掉，
     // 否则两层重复、而且透明 WebView 上的 canvas 会明显掉帧（2026-11-27 实测）
     dm.value.setEnabled(iosNative ? false : dmOn.value)
@@ -10477,9 +10510,10 @@ onMounted(() => {
   // 原生错误（非 hls 路径）：直链 404 / 编码不支持 / CORS 被拦
   v?.addEventListener('error', () => {
     // 换源瞬间 src 清空也会触发，忽略没有 src 的情况
-    if (!v.currentSrc && !v.src) return
+    if (releaseVod.value || (!v.currentSrc && !v.src)) return
     if (errorMsg.value) return
     const code = v.error?.code
+    if ((code === 3 || code === 4) && fallbackToLibmedia(v)) return
     try {
       if (localStorage.getItem('meow.debug') === '1') {
         const w = window as unknown as { __dbg?: string[] }
@@ -11014,8 +11048,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('meow-remote-media', onRemoteMedia)
 })
 
-function onPageHide() {
+function onPageHide(e: PageTransitionEvent) {
   flushProgress(true)
+  if (webVod && !e.persisted) stopPlayback()
   /*
    * 跨文档返回（B 站相关推荐整页重载后再返回详情）不会触发 Vue onBeforeUnmount，
    * 不在这里补还原的话详情页会一直停在横屏。
@@ -11489,7 +11524,10 @@ function onWebviewResume() {
 watch(
   () => props.src,
   (v) => {
-    if (!v) return
+    if (!v) {
+      if (webVod) stopPlayback()
+      return
+    }
     // 换源（切线路）也算关键节点
     flushProgress(true)
     loadingSrc.value = true
@@ -11783,7 +11821,9 @@ defineExpose({
       @pointercancel="onStagePointerCancel"
       @pointerleave="onStagePointerUp"
     >
+      <div v-show="!!releaseVod" ref="vodHost" class="pointer-events-none absolute inset-0" :style="fitStyle" />
       <video
+        v-show="!releaseVod"
         ref="video"
         class="h-full w-full bg-black"
         :class="fitClass"
@@ -11791,6 +11831,8 @@ defineExpose({
         :poster="poster"
         playsinline
         :loop="feedMode"
+        @webkitbeginfullscreen="onVideoFullscreen(true)"
+        @webkitendfullscreen="onVideoFullscreen(false)"
         @timeupdate="onTimeUpdate"
         @loadedmetadata="onLoaded"
         @durationchange="onLoaded"
@@ -12932,7 +12974,7 @@ defineExpose({
           class="shrink-0"
           :parent-visible="showCtrl"
           :model-value="rate"
-          :options="rateOptions"
+          :options="webVod ? rateOptions.filter(option => option.value <= 2) : rateOptions"
           @update:model-value="setRate(Number($event))"
         />
 

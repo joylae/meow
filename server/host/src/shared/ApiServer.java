@@ -12170,6 +12170,9 @@ public class ApiServer {
                             .put("vod_id", item.optString("vod_id", ""))
                             .put("vod_pic", pic)
                             .put("remarks", item.optString("vod_remarks", ""))
+                            .put("vod_score", item.optString("vod_score", ""))
+                            .put("vod_year", item.optString("vod_year", ""))
+                            .put("type_name", item.optString("type_name", ""))
                             /* 线路数（2026-11-30）：搜索卡片要显示「N 线路」。
                                搜索结果的 brief 不一定带播放串（实测豆瓣/CMS 多数不带），
                                带就带出去、不带就是空串，前端只在 >1 时显示。 */
@@ -21103,7 +21106,7 @@ public class ApiServer {
         }
         Map<String, String> q = query(ex);
         String title = trimToEmpty(q.get("title"));
-        sendJson(ex, 200, core.Scrape.searchCandidates(title).toString());
+        sendJson(ex, 200, core.Scrape.searchCandidates(title, "1".equals(q.get("ratings"))).toString());
     }
 
     /** 手动选豆瓣条目：POST /api/scrape/bind {lib,title,year,candidate} 写入手动绑定。 */

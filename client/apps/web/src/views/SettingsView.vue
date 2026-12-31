@@ -346,7 +346,9 @@ function moveHomeSource(key: HomeSourceKey, delta: -1 | 1): void {
  */
 function onPrefsChanged(e: Event) {
   const next = (e as CustomEvent<Prefs>).detail
-  if (next) prefs.value = next
+  if (!next) return
+  if (dmBlockInput.value === prefs.value.danmakuBlock) dmBlockInput.value = next.danmakuBlock
+  prefs.value = next
 }
 
 /** 「再次显示关闭提示」的操作反馈（与分区说明同一档字） */
@@ -1480,7 +1482,7 @@ const opacityOptions = [1, 0.9, 0.75, 0.5].map((v) => ({
   label: v === 1 ? '不透明' : `${Math.round(v * 100)}%`,
 }))
 const durationOptions = [8, 10, 12, 15, 20].map((v) => ({ value: v, label: `${v} 秒` }))
-const areaOptions = [0.4, 0.55, 0.7, 0.85, 1].map((v) => ({
+const areaOptions = [0.3, 0.4, 0.55, 0.7, 0.85, 1].map((v) => ({
   value: v,
   label: v === 1 ? '全屏' : `${Math.round(v * 100)}%`,
 }))

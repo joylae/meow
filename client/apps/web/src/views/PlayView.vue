@@ -88,6 +88,7 @@ import { nextSeasonOf } from '@/utils/seriesQueue'
 import { getExternalPlayerPath } from '@/utils/desktopPlayback'
 import { getPrefs, setPref } from '@/stores/prefs'
 import { getDmOffset } from '@/stores/dmOffset'
+import { supportsWebVod } from '@/components/player/webVod'
 import { isIosShell, isTvEnv, isTvShell, isWideLayout } from '@/compat/shell'
 import { isAndroid, isFirefox } from '@/compat/ua'
 import { getLinePref, setLinePref } from '@/stores/linePref'
@@ -255,6 +256,8 @@ const libraryLib = computed(() => (route.query.library as string) || '')
 const libraryFile = computed(() => (route.query.file as string) || '')
 /** 片库流明确标注为 HLS（阿里网页 token quick_video）：别按 .mkv 容器送转码，直接走 hls.js */
 const libraryHls = computed(() => /[?&]type=m3u8(?:&|$)/i.test(libraryDirect.value))
+const webVod = supportsWebVod()
+const openListMkv = computed(() => webVod && isLibraryPlay.value && !libraryHls.value && libraryLib.value === 'openlist' && /\.mkv$/i.test(libraryFile.value))
 const flag = ref((route.query.flag as string) || '')
 /**
  * 剧集 id。
@@ -922,7 +925,7 @@ function stopLibraryPoll() {
 
 function pollTranscodeProgress(params: Record<string, string>) {
   stopLibraryPoll()
-  libraryPollTimer = window.setInterval(async () => {
+  const timer = window.setInterval(async () => {
     try {
       const q = new URLSearchParams({ ...params, mode: 'status' })
       const r = await fetch(`${apiBase()}/api/transcode?${q}`)
@@ -933,6 +936,7 @@ function pollTranscodeProgress(params: Record<string, string>) {
         duration?: number
         startOffset?: number
       }
+      if (libraryPollTimer !== timer) return
       if (j.readySeconds) {
         libraryAhead.value = j.readySeconds
         libraryReadyCap.value = j.readySeconds
@@ -944,6 +948,7 @@ function pollTranscodeProgress(params: Record<string, string>) {
       /* 单次失败继续 */
     }
   }, 5000)
+  libraryPollTimer = timer
 }
 
 /**
@@ -964,6 +969,7 @@ function selfProxySrc(raw: string): string {
 }
 
 const playableSrc = computed(() => {
+  if (openListMkv.value) return libraryStream(libraryLib.value, libraryFile.value) + '&libmedia=1'
   /*
    * `.strm` 的目标是**外部地址**：必须包代理（源站防盗链、302、CORS 都由
    * /api/proxy/stream 处理），不能像片库直连那样原样交给 <video>（#6）。
@@ -989,7 +995,7 @@ const playableSrc = computed(() => {
   //   libraryDirect → <video> 永远挂在直连地址上，转码把 289 个分片全转完了
   //   页面还停在「播放失败」，等于 4K MKV 永远播不出来。
   if (libraryDirect.value) {
-    if (libraryNeedsTranscode.value || libraryNoDirect.value) {
+    if (!webVod && (libraryNeedsTranscode.value || libraryNoDirect.value)) {
       const u = play.value?.url
       return typeof u === 'string' ? u : ''
     }
@@ -1362,7 +1368,7 @@ async function load() {
   loadT0 = Date.now()
   ensurePlayTrace()
   // 起播前异步预热一次后端转码能力：后续路由/提示不再拿 null 猜“可转码”
-  void ensureTranscodeProbe()
+  if (!webVod) void ensureTranscodeProbe()
   /*
    * 换集/换线/重试 = 上一集的转码产物作废：让后端立刻停掉旧 ffmpeg，
    * 而不是等 120 秒空闲看门狗（#15）。必须在取新地址之前。
@@ -1438,7 +1444,7 @@ async function load() {
      * 原生模式只要把地址交出去：换片由 watch(play.url) → iosNativeOpen()
      * 完成，同地址重复投递由原生侧吞掉（不会把进度打回 0）。
      */
-    if (iosNativeLayer.value) {
+    if (iosNativeLayer.value || webVod) {
       play.value = { url: libraryDirect.value } as PlayResult
       loading.value = false
       loadingText.value = ''
@@ -3642,13 +3648,14 @@ function resolveErrorMessage(raw: string): string {
   return msg || '获取播放地址失败'
 }
 /** 后端有没有 ffmpeg；null = 还没探测过 */
-const transcodeOk = ref<boolean | null>(null)
+const transcodeOk = ref<boolean | null>(webVod ? false : null)
 /** 高丢帧自愈要求的最小输出高度（0 = 不检查）；tryTranscode 读一次就清零 */
 let healMinHeight = 0
 /** 自愈前的播放地址：转封装失败/被降分辨率时原样恢复，不把用户丢到错误页 */
 let healPrev: { url: string; header?: string } | null = null
 
 async function ensureTranscodeProbe(): Promise<boolean> {
+  if (webVod) return false
   /*
    * true 是稳定事实（装了就是装了）→ 短路，不再问。
    * false / null 都可能变（ffmpeg 插件刚装好、后端刚起来）→ 每次都重新问，
@@ -4361,6 +4368,7 @@ async function onSeekBeyond(target: number) {
   const old = { ...t }
   // 先保留旧坐标：新任务失败时用户还能再拖一次重试；成功会由 try* 覆盖。
   // （旧任务已经取消，重复取消是幂等的）
+  stopLibraryPoll()
   void cancelTranscode(old)
   // play.value 此刻是上一次的转码清单，header 已经不在里面：从任务坐标补回去，
   // 否则需要 UA/Referer 的线路会在重转时 404（2026-11-23 咕噜4K 同类问题）
@@ -4555,6 +4563,7 @@ async function tryLibraryTranscode(lib: string, file: string, copy = false, repa
       pollTranscodeProgress({
         lib,
         path: file,
+        ...(startAt > 1 ? { start: String(startAt) } : {}),
         ...(repair ? { repair: '1' } : copy ? { copy: '1' } : {}),
       })
     }
@@ -4566,7 +4575,8 @@ async function tryLibraryTranscode(lib: string, file: string, copy = false, repa
       const curH = document.querySelector('video')?.videoHeight || 0
       const outH = Number(r.outHeight || 0)
       if (r.copyVideo !== true || (curH > 0 && outH > 0 && outH < curH)) {
-        void cancelTranscode({ lib, path: file, copy })
+        loading.value = false
+        void cancelTranscode({ lib, path: file, copy, start: startAt })
         showSilentHint('该文件无法原画转封装，已保持原样播放（避免降画质）', false, false)
         transcodeTried = false
         return
@@ -5376,7 +5386,7 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
   //   （包括一次网络抖动、以及播放器换源时的无 MediaError 伪错误）都会
   //   把整集送去转码，用户看到的就是"一进去就自己转码 / 弹转码失败"。
   //   网络类交给播放器自身重连和错误页的「重试」。
-  if (!transcodeTried && isLibraryPlay.value && shouldTranscode(kind)) {
+  if (!webVod && !transcodeTried && isLibraryPlay.value && shouldTranscode(kind)) {
     transcodeTried = true
     // `.strm` 是外部地址，转码要按点播 src 传，不能按片库文件（#6）
     if (libraryStrmUrl.value) {
@@ -5395,7 +5405,7 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
    * TV 网关更是没有 ffmpeg，直接弹一句"找不到 ffmpeg"——用户看到的是
    * 一个跟影片无关的报错。先探测一次后端能力，没有 ffmpeg 就不走这条路。
    */
-  if (!transcodeTried && shouldTranscode(kind)) {
+  if (!webVod && !transcodeTried && shouldTranscode(kind)) {
     const raw = play.value?.url
     const u = typeof raw === 'string' ? raw : ''
     if (u && /^https?:/i.test(u) && (await ensureTranscodeProbe())) {
@@ -7984,9 +7994,9 @@ onBeforeUnmount(() => {
             :bili-energy="biliEnergy"
       :bili-highlights="biliHighlights"
       :dm-block-words="dmBlockWords"
-      :no-audio-fallback="true"
+      :no-audio-fallback="!webVod"
       :no-audio-cors="canAudioProbeWithCors"
-      :no-video-fallback="true"
+      :no-video-fallback="!webVod"
       @no-audio="onNoAudio(true)"
       @no-video="onNoVideo"
       @started="onPlayStarted"

@@ -84,6 +84,7 @@ export interface VodItem {
    * 单独一个字段是为了让「评分右上 + 集数左下」能**同时**显示。
    */
   vod_score?: string
+  type_name?: string
   vod_year?: string
   /** 完整发布日期（YYYY-MM-DD）；B 站 UGC 等提供 pubdate 的源会带，卡片优先于 vod_year 显示 */
   vod_pubdate?: string

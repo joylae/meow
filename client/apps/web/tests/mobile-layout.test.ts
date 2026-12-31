@@ -158,9 +158,9 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(tab).toContain('left: 0.75rem')
     expect(tab).toContain('bottom: calc(0.75rem + env(safe-area-inset-bottom))')
     expect(tab).toContain('border-radius: 1.5rem')
-    // 中间 AI 球向上顶出（用户口径「异型的向上顶出的那种」）
     expect(tab).toContain('mtb-orb')
-    expect(tab).toContain('top: -1.5rem')
+    expect(tab).toMatch(/\.mtb-item svg,\s*\.mtb-orb\s*\{\s*width: 1\.5rem;\s*height: 1\.5rem;/)
+    expect(tab).not.toMatch(/\.mtb-orb\s*\{[^}]*(?:position:\s*absolute|top:\s*-|translateY\()/)
     expect(tab).toContain('border-radius: 999px')
     // 2026-11-25 用户：竖屏底栏偏矮，56px → 60px（--tabbar-clear 同步 4.5rem）
     expect(tab).toContain('height: 3.75rem')

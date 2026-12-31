@@ -188,9 +188,27 @@ docker compose -f docker-compose.build.yml build --no-cache                     
 > Docker 取**最后一个 stage**。把“用宿主 dist”的 stage 写在最后，`docker compose
 > build` 会静默走那条路，修改前端源码不生效。
 
-网络受限、容器拉不到 `registry.npmjs.org` 时用宿主产物（与架构无关）：先
-`cd client && pnpm install && pnpm --filter @meow/web build`，再
-`docker build -f Dockerfile.web --target runtime-dist ../..`。
+本 Fork 的网页点播优先使用浏览器原生视频。浏览器无法解码时，按需加载同源的
+libmedia AVPlayer。两种 Web 镜像都从 `Dockerfile.web` 的 `libmedia` 阶段复制播放器、
+WASM 和 LGPL 许可证。该阶段首次构建需要访问 GitHub 和 npm。升级时同步更新
+`LIBMEDIA_REV`、镜像与 `client/apps/web/src/components/player/libmedia.ts` 的资源目录名，
+并在 libmedia 的 `dist` 下用 `LC_ALL=C sha256sum decode/*.wasm resample/*.wasm stretchpitch/*.wasm`
+重新生成 `deploy/docker/libmedia.sha256`。
+
+已有宿主机前端产物时，在仓库根目录执行
+`docker build -f deploy/docker/Dockerfile.web --target runtime-dist .`。
+单独运行 Vite 时，先在仓库根目录执行以下命令，将同一套播放器放入本地静态资源目录。
+
+```bash
+docker build -f deploy/docker/Dockerfile.web --target libmedia -t meow-libmedia:local .
+id=$(docker create meow-libmedia:local)
+mkdir -p client/apps/web/public/assets/libmedia-e6e8753
+docker cp "$id:/player/." client/apps/web/public/assets/libmedia-e6e8753/
+docker rm "$id"
+```
+
+API 镜像构建会运行 `server/host/test-fixtures/OpenListSelfTest.java`，
+用本机模拟片库检查签名链接、并发取流的协议选择、HEAD 和 Range。
 
 > `--build-arg INSTALL_TOOLS=false` 会连 `curl` 一起跳过，而 apiserver 的
 > `HEALTHCHECK` 用 curl；只有换用自带 curl 的 `RUNTIME_BASE` 时才关得掉。

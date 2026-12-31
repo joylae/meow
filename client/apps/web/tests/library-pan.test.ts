@@ -51,7 +51,9 @@ describe('后端：原生网盘片库分派与凭据', () => {
     expect(routes).toContain('"smb".equals(ptype) || "alist".equals(ptype) || "pan".equals(ptype)')
     expect(routes).toContain('} else if ("pan".equals(type)) {')
     expect(routes).toContain('core.PanLibrary.link(lib, rel)')
-    expect(routes).toContain('pipeUpstreamHttp(ex, rb);')
+    const panStream = routes.slice(routes.indexOf('public static void sendPanLibraryFile'))
+    expect(panStream).toContain('rb.header("Range", range)')
+    expect(panStream).toContain('pipeUpstreamResponse(ex, resp);')
   })
 
   it('saveConfigEx 保存 pan 仅保留 provider/根目录，不再写第二份密钥', () => {

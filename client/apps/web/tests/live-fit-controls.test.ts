@@ -178,12 +178,15 @@ describe('画面模式：五档 + 两处共用', () => {
     )
   })
 
-  it('画面模式只改视频元素，弹幕层仍是容器满幅（比例不受影响）', () => {
+  it('画面模式只改正在使用的视频渲染层，弹幕层仍是容器满幅（比例不受影响）', () => {
     // 弹幕容器是 stage 里的绝对定位覆盖层，canvas 按容器尺寸绘制；
-    // 拉伸/拉高只作用于 <video>，绝不能跟着变形（用户口径 2026-11-30）
+    // 拉伸/拉高只作用于视频，绝不能跟着变形（用户口径 2026-11-30）
     expect(danmaku).toContain("'position:absolute'")
     expect(danmaku).toContain("this.canvas.style.cssText = 'display:block;width:100%;height:100%'")
     expect(player).toContain('new DanmakuRenderer(s')
-    expect(player.split(':style="fitStyle"').length - 1).toBe(1)
+    const targets = player.match(/<\w+\s[^>]*:style="fitStyle"[^>]*>/g) ?? []
+    expect(targets).toHaveLength(2)
+    expect(targets).toContainEqual(expect.stringMatching(/<video\s[^>]*v-show="!releaseVod"/))
+    expect(targets).toContainEqual(expect.stringMatching(/<div\s[^>]*v-show="!!releaseVod"[^>]*ref="vodHost"/))
   })
 })

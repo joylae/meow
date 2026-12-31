@@ -101,6 +101,7 @@ import {
 } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 import { useReturnRestore } from '@/composables/useReturnRestore'
+import RatingBadge from '@/components/common/RatingBadge.vue'
 import { isScoreRemarks } from '@/utils/remarks'
 import { isTvEnv, isTvShell, isWideLayout } from '@/compat/shell'
 import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
@@ -640,6 +641,9 @@ type Hit = {
   vod_name: string
   vod_pic: string
   vod_remarks: string
+  vod_score?: string
+  vod_year?: string
+  type_name?: string
   site: string
   site_name: string
   vod_id: string
@@ -661,6 +665,9 @@ const hits = computed<Hit[]>(() => {
         vod_name: g.vod_name,
         vod_pic: pic || posterFill(site, id),
         vod_remarks: s.remarks || g.vod_remarks || '',
+        vod_score: s.vod_score,
+        vod_year: s.vod_year,
+        type_name: s.type_name,
         site,
         site_name: String(s.site_name || s.site),
         vod_id: id,
@@ -2128,13 +2135,10 @@ onBeforeUnmount(() => {
                   {{ h.site_name }}
                 </span>
                 <!-- 备注角标（24集全之类） -->
-                <span
-                  v-if="h.vod_remarks"
-                  class="poster-badge"
-                  :class="isScoreRemarks(h.vod_remarks) ? 'poster-badge--score' : ''"
-                >
+                <span v-if="h.vod_remarks && !isScoreRemarks(h.vod_remarks)" class="poster-badge">
                   {{ h.vod_remarks }}
                 </span>
+                <RatingBadge :item="h" :site="h.site" class="poster-badge poster-badge--score" />
                 <div class="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/80 to-transparent" />
               </div>
               <p class="poster-title mt-2 truncate font-medium group-hover:text-accent">
@@ -2177,7 +2181,8 @@ onBeforeUnmount(() => {
                   <span v-if="linesOf(h) > 1" class="text-[11px] text-ink-3">
                     {{ linesOf(h) }} 条线路
                   </span>
-                  <span v-if="h.vod_remarks" class="text-[11px] text-ink-3">{{ h.vod_remarks }}</span>
+                  <RatingBadge :item="h" :site="h.site" class="text-[11px] text-warn" />
+                  <span v-if="h.vod_remarks && !isScoreRemarks(h.vod_remarks)" class="text-[11px] text-ink-3">{{ h.vod_remarks }}</span>
                 </div>
               </div>
               <svg class="h-4 w-4 shrink-0 text-ink-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

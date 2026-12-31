@@ -1465,9 +1465,9 @@ public final class Library {
      * 浏览器不需要知道 token/sign（Range 也由路由层原样转发）。
      */
     public static String alistFileUrl(JSONObject lib, String rel) throws Exception {
-        String full = alistFullPath(lib, rel);
         JSONObject sh = alistShare(lib);
         if (sh != null) {
+            String full = alistFullPath(lib, rel);
             JSONObject resp = alistShareCall(lib, "/api/public/share/get", new JSONObject()
                     .put("share_id", sh.optString("shareId", ""))
                     .put("path", full));
@@ -1484,22 +1484,18 @@ public final class Library {
             }
             return url;
         }
+        return alistFile(lib, rel).url;
+    }
+
+    public static OpenListFile alistFile(JSONObject lib, String rel) throws Exception {
+        String full = alistFullPath(lib, rel);
         JSONObject resp = alistCall(lib, "/api/fs/get", new JSONObject()
                 .put("path", full)
                 .put("password", lib.optString("dirPass", "")));
         JSONObject data = resp.optJSONObject("data");
         if (data == null) throw new IOException("AList 文件不存在：" + full);
         if (data.optBoolean("is_dir", false)) throw new IllegalArgumentException("不是文件：" + rel);
-        String sign = data.optString("sign", "");
-        String url = joinUrl(alistBase(lib) + "/d/", full);
-        if (!sign.isEmpty()) {
-            try {
-                url += (url.contains("?") ? "&" : "?") + "sign="
-                        + URLEncoder.encode(sign, "UTF-8");
-            } catch (Exception ignored) {
-            }
-        }
-        return url;
+        return OpenListFile.resolve(alistBase(lib), full, data);
     }
 
     /**

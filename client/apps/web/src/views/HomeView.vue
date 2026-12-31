@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRating } from '@/utils/rating'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchCategory, fetchDetail, fetchHome, proxyImage } from '@/api'
@@ -402,21 +403,13 @@ const resumeChips = computed(() => {
   return [d.vod_year, d.vod_area, d.vod_remarks].filter(Boolean) as string[]
 })
 
-/**
- * 评分只有列表/详情里才带，而且**不是每个源都给**（AppDrama2 的 detail 就没有）。
- * 取值顺序：detail 自带 → 当前分类列表里同 id → 同站同名。
- * 都没有就返回空串，右上角不占位。
- */
-const resumeScore = computed(() => {
-  const fromDetail = resumeDetail.value?.vod_score
-  if (fromDetail) return fromDetail
+const resumeScore = useRating(() => {
   const it = resume.value
-  if (!it) return ''
-  const sameSite = (x: VodItem) => x.vod_id === it.vod_id
-  const sameName = (x: VodItem) => x.vod_name === it.vod_name
-  const hit = list.value.find(sameSite) || (it.site === site.value ? list.value.find(sameName) : undefined)
-  return hit?.vod_score || ''
-})
+  if (!it) return null
+  const detail = resumeDetail.value?.vod_id === it.vod_id ? resumeDetail.value : null
+  const hit = it.site === site.value ? list.value.find(x => x.vod_id === it.vod_id) : null
+  return { ...it, ...hit, ...detail, vod_score: detail?.vod_score || hit?.vod_score }
+}, () => resume.value?.site || '')
 
 const resumeStaff = computed(() => {
   const d = resumeDetail.value

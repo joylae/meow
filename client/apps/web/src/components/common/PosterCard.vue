@@ -5,6 +5,7 @@ import { proxyImage } from '@/api'
 import type { VodItem } from '@/api/types'
 import PosterImage from './PosterImage.vue'
 import VideoPlayer from '@/components/player/VideoPlayer.vue'
+import RatingBadge from './RatingBadge.vue'
 import { posterBadges } from '@/utils/remarks'
 import {
   cancelPosterPreviewKey,
@@ -244,9 +245,7 @@ function open() {
           两者都有时同时显示，例如「8.1」+「30集全」。
         -->
         <span v-if="badges.remark" class="poster-badge font-medium">{{ badges.remark }}</span>
-        <span v-if="badges.score" class="poster-badge poster-badge--score font-medium">
-          {{ badges.score }}
-        </span>
+        <RatingBadge :item="item" :site="site" class="poster-badge poster-badge--score font-medium" />
 
         <!--
           hover 播放按钮：纯视觉层，必须 pointer-events-none。

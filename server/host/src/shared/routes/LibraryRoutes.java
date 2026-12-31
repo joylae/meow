@@ -73,6 +73,9 @@ public final class LibraryRoutes {
                     .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                     .followRedirects(true)
                     .build();
+    static final okhttp3.OkHttpClient FILE_CLIENT = LIBRARY_CLIENT.newBuilder()
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build();
 
     /**
      * WebDAV 代理。
@@ -639,6 +642,10 @@ public final class LibraryRoutes {
             return;
         }
         if ("alist".equals(libType)) {
+            if (OpenListStream.matches(ex, libId, path)) {
+                OpenListStream.send(ex, lib, path);
+                return;
+            }
             sendAlistLibraryFile(ex, lib, path);
             return;
         }
@@ -669,7 +676,7 @@ public final class LibraryRoutes {
                     .encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8));
             rb.header("Authorization", "Basic " + token);
         }
-        pipeUpstreamHttp(ex, rb);
+        pipeUpstreamHttp(ex, rb, FILE_CLIENT);
     }
 
     /**
@@ -678,16 +685,14 @@ public final class LibraryRoutes {
      * <p>WebDAV 与 Alist 共用：上游可能是 NAS 的 WebDAV，也可能是 Alist 的 /d/
      * （它内部再 302 到网盘或自己吐流，OkHttp 跟随重定向时保留 Range）。
      */
-    private static void pipeUpstreamHttp(HttpExchange ex, okhttp3.Request.Builder rb)
-            throws IOException {
+    static void pipeUpstreamHttp(HttpExchange ex, okhttp3.Request.Builder rb,
+                                 okhttp3.OkHttpClient client) throws IOException {
         String range = ex.getRequestHeaders().getFirst("Range");
         if (range != null && !range.isEmpty()) rb.header("Range", range);
 
         okhttp3.Response resp;
         try {
-            resp = LIBRARY_CLIENT.newBuilder()
-                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .build().newCall(rb.build()).execute();
+            resp = client.newCall(rb.build()).execute();
         } catch (Exception e) {
             Api.sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
             return;
@@ -754,7 +759,7 @@ public final class LibraryRoutes {
             Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad url\"}");
             return;
         }
-        pipeUpstreamHttp(ex, rb);
+        pipeUpstreamHttp(ex, rb, OpenListStream.CLIENT);
     }
 
     /**
@@ -899,6 +904,12 @@ public final class LibraryRoutes {
         }
         long len = end - start + 1;
         if (partial) out.set("Content-Range", "bytes " + start + "-" + end + "/" + total);
+        if ("HEAD".equals(ex.getRequestMethod())) {
+            out.set("Content-Length", Long.toString(len));
+            ex.sendResponseHeaders(partial ? 206 : 200, -1);
+            ex.close();
+            return;
+        }
         try {
             ex.sendResponseHeaders(partial ? 206 : 200, len);
             OutputStream os = ex.getResponseBody();

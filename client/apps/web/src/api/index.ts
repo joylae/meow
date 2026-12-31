@@ -830,6 +830,9 @@ async function requestUncached<T>(
         } catch {
           /* 非浏览器环境忽略 */
         }
+        if (path.startsWith('/api/cache') && method !== 'GET') {
+          throw new Error('下载需要授权，请在「设置 → 连接 → 写操作令牌」保存正确的令牌后重试。')
+        }
       }
       throw new Error(`[${method}] ${path} → ${res.status} ${detail.slice(0, 200) || res.statusText}`)
     }
@@ -2085,30 +2088,7 @@ export async function fetchStateFavorites(): Promise<FavoriteItem[]> {
  * 前端这里少写一个就表现为"改了没同步"。两边都留一份是为了各自的类型/可读性，
  * 代价是改动时要同时改两处——已在 docs/26 §8.3 写明。
  */
-export type SyncedPrefs = Partial<{
-  homeCols: number
-  searchThreads: number
-  searchLayout: string
-  cacheDays: number
-  historyLimit: number
-  danmaku: boolean
-  danmakuDensity: string
-  danmakuOpacity: number
-  danmakuScale: number
-  danmakuDuration: number
-  danmakuArea: number
-  autoNextMode: string
-  autoNextDelay: number
-  showDoubanSource: boolean
-  showHongguoSource: boolean
-  showBiliSource: boolean
-  homeSourceOrder: string[]
-  skipIntro: number
-  skipOutro: number
-  skipCountdown: number
-  themeStyle: string
-  themeMode: string
-}>
+export type SyncedPrefs = Partial<Pick<import('@/stores/prefs').Prefs, typeof SYNCED_PREF_KEYS[number]>>
 
 /** 可跨端同步的键。与后端 `STATE_PREFS_SYNC` 白名单逐项对应，改一处要改两处。 */
 export const SYNCED_PREF_KEYS = [
@@ -2135,6 +2115,22 @@ export const SYNCED_PREF_KEYS = [
   'skipCountdown',
   'themeStyle',
   'themeMode',
+  'homeHero',
+  'videoFit',
+  'bufferMode',
+  'autoDownshift',
+  'showMiniProgress',
+  'timeBadgeMode',
+  'silentAction',
+  'nativeOnSilent',
+  'rate',
+  'danmakuBlock',
+  'danmakuTypes',
+  'danmakuHeat',
+  'biliDmSubtitleGuard',
+  'biliDmHideLong',
+  'biliDmHideColored',
+  'biliDmMinWeight',
 ] as const
 
 /** 拉远端设置。返回 null 表示"没有/拉不到"，与"空设置"区分开。 */
@@ -2166,6 +2162,7 @@ export async function pushStatePrefs(
     const r = await request<{ applied?: number; at?: number }>('/api/state/prefs', {
       method: 'POST',
       body: { prefs },
+      keepalive: true,
     })
     return { applied: Number(r.applied) || 0, at: Number(r.at) || 0 }
   } catch {

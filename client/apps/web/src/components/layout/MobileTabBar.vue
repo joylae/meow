@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { haptic } from '@/utils/haptic'
 
 /**
- * 手机底部标签栏（< 640px，透明玻璃 + 中间 AI 凸起）。
+ * 手机底部标签栏（< 640px，透明玻璃）。
  *
  * <p><b>为什么要有</b>：手机顶栏只放得下 logo + 站点胶囊 + 搜索 + 「…」，
  * 内容页全被折进菜单里，点两次才到。底部五个一级入口常驻在拇指区，
@@ -17,10 +17,6 @@ import { haptic } from '@/utils/haptic'
  * 设置是低频工具，收进「我的」页头作为清晰入口（与私密空间并列），
  * 「我的」保留历史 / 收藏 / 片库这些每天要点的个人内容。
  * 设置页仍从「我的 → 设置」一键到达，底栏亮「我的」。
- *
- * <p><b>为什么中间是凸起的圆形</b>：AI 是"发起动作"而不是"浏览分类"，
- * 视觉上要跳出来（用户口径「异型的向上顶出的那种」）。五段等宽 +
- * 中间 orb 绝对定位向上顶出，不改变其余四项的点击区。
  *
  * <p><b>为什么 AI 用标签而不是只留悬浮球</b>：悬浮球和小屏内容抢右下角
  * （历史/收藏的最后一行总被压住）。对话状态在 `stores/aiChat.ts` 是模块级
@@ -142,7 +138,6 @@ onBeforeUnmount(() => {
       :class="{ 'is-on': aiActive }"
       aria-label="AI 助手"
     >
-      <!-- 凸起的玻璃球：主题色渐变 + 上沿高光 + 外阴影 -->
       <span class="mtb-orb">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z" />
@@ -294,9 +289,12 @@ onBeforeUnmount(() => {
   -webkit-tap-highlight-color: transparent;
   transition: color 0.15s ease;
 }
-.mtb-item svg {
+.mtb-item svg,
+.mtb-orb {
   width: 1.5rem;
   height: 1.5rem;
+}
+.mtb-item svg {
   /* 选中态微弹跳 + 按压缩回（2026-12-02，iOS tab bar 手感）；transform-only */
   transition: transform 220ms var(--ease-spring);
 }
@@ -316,55 +314,16 @@ onBeforeUnmount(() => {
   opacity: 0.65;
 }
 
-/* ── 中间：向上顶出的 AI 球 ──────────────────────────────────
- * orb 直径 3.5rem（56px），top=-1.375rem 让它顶出栏顶 22px。
- * 它绝对定位、不占布局：左右两项仍是等宽 1/3，点首页/设置不会误触 AI。
- * 标签固定在栏底（orb 覆盖不到的位置）。
- */
-.mtb-item--ai {
-  position: relative;
-  justify-content: flex-end;
-  padding-bottom: 0.375rem;
-}
 .mtb-orb {
-  position: absolute;
-  left: 50%;
-  top: -1.5rem;
-  transform: translateX(-50%);
-  width: 3.75rem;
-  height: 3.75rem;
-  border-radius: 999px;
   display: grid;
   place-items: center;
+  border-radius: 999px;
   color: var(--color-on-accent);
   background: linear-gradient(150deg, var(--color-accent), var(--color-accent-dim));
-  /* 头部高光：玻璃球上沿一圈亮边 + 底部轻微内阴影做体积 */
-  box-shadow:
-    0 10px 22px -8px rgba(0, 0, 0, 0.55),
-    inset 0 1px 1px rgba(255, 255, 255, 0.55),
-    inset 0 -6px 14px rgba(0, 0, 0, 0.12);
-  transition: transform 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.45);
 }
 .mtb-orb svg {
-  width: 1.625rem;
-  height: 1.625rem;
-}
-/* 选中：球微微抬起 + 外圈高光 */
-.mtb-item--ai.is-on .mtb-orb {
-  transform: translateX(-50%) translateY(-2px);
-  box-shadow:
-    0 14px 26px -8px rgba(0, 0, 0, 0.6),
-    0 0 0 4px rgba(255, 255, 255, 0.08),
-    inset 0 1px 1px rgba(255, 255, 255, 0.6);
-}
-.mtb-item--ai:active .mtb-orb {
-  transform: translateX(-50%) scale(0.96);
-}
-.mtb-ai-label {
-  font-size: 0.6875rem;
-  line-height: 1;
-}
-.mtb-item--ai.is-on .mtb-ai-label {
-  color: var(--color-accent);
+  width: 1.125rem;
+  height: 1.125rem;
 }
 </style>

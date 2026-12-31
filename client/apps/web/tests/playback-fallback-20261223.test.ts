@@ -19,10 +19,11 @@ const NATIVE_ACT = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'c
 const EMBED_HOST = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'EmbedPlayerHost.java')
 
 describe('转码能力前置与 Hi10P 出路', () => {
-  it('进入播放页 load() 就预热一次 ensureTranscodeProbe', () => {
+  it('仅原生壳在进入播放页时预热转码能力', () => {
     const at = PLAY.indexOf('async function load()')
     expect(at).toBeGreaterThan(0)
-    expect(PLAY.slice(at, at + 500)).toContain('void ensureTranscodeProbe()')
+    expect(PLAY.slice(at, at + 500)).toContain('if (!webVod) void ensureTranscodeProbe()')
+    expect(PLAY).toContain('if (webVod) return false')
   })
 
   it('无转码能力提示：Hi10P 不再建议原生，改为换线/8-bit', () => {
@@ -41,9 +42,10 @@ describe('转码能力前置与 Hi10P 出路', () => {
 })
 
 describe('运行时无音/无画检测范围', () => {
-  it('非 HLS/DASH 渐进源都开启检测，但跨源直链按 CORS 安全条件决定是否采样', () => {
-    expect(PLAY).toContain(':no-audio-fallback="true"')
-    expect(PLAY).toContain(':no-video-fallback="true"')
+  it('非 Web 播放按 CORS 条件检测音视频，网页点播无画面时切换客户端解码', () => {
+    expect(PLAY).toContain(':no-audio-fallback="!webVod"')
+    expect(PLAY).toContain(':no-video-fallback="!webVod"')
+    expect(PLAYER).toContain('if (webVod) fallbackToLibmedia(v)')
     expect(PLAY).toContain(':no-audio-cors="canAudioProbeWithCors"')
     expect(PLAY).toContain('canAudioProbeWithCors')
   })

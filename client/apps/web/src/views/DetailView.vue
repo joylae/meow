@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useRating } from '@/utils/rating'
+import { isScoreRemarks } from '@/utils/remarks'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -87,6 +89,7 @@ const id = route.params.id as string
 useReturnRestore(`detail:${site}:${id}`, { ready: () => !loading.value && !!item.value, waitMs: 4000 })
 
 const item = ref<VodItem | null>(null)
+const rating = useRating(() => item.value, () => site)
 /** 源明确返回的多季列表（B 站 PGC 等）；无元数据时为空，不显示季签 */
 const seriesSeasons = computed(() => {
   const s = item.value?.vod_series
@@ -2328,13 +2331,13 @@ onBeforeUnmount(() => {
           <div class="surface-1 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel px-3 py-2 text-sm text-ink-3 max-sm:mt-2 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:text-[13px]">
             <!-- 评分（2026-11-30）：豆瓣原生源单独下发 vod_score，CMS 源配置里带就显示 -->
             <span
-              v-if="item.vod_score"
+              v-if="rating"
               class="flex items-center gap-0.5 rounded bg-warn/15 px-1.5 py-0.5 font-semibold tabular-nums text-warn"
             >
               <svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" />
               </svg>
-              {{ item.vod_score }}
+              {{ rating }}
             </span>
             <span v-if="item.vod_pubdate || item.vod_year">{{ item.vod_pubdate || item.vod_year }}</span>
             <span v-if="item.vod_area">{{ item.vod_area }}</span>
@@ -2343,7 +2346,7 @@ onBeforeUnmount(() => {
             <span v-if="creditMeta.genre">{{ creditMeta.genre }}</span>
             <span v-if="creditMeta.duration">{{ creditMeta.duration }}</span>
             <span v-if="creditMeta.language">{{ creditMeta.language }}</span>
-            <span v-if="item.vod_remarks" class="rounded bg-accent/15 px-1.5 py-0.5 text-accent">
+            <span v-if="item.vod_remarks && !isScoreRemarks(item.vod_remarks)" class="rounded bg-accent/15 px-1.5 py-0.5 text-accent">
               {{ item.vod_remarks }}
             </span>
             <!--
