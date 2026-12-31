@@ -104,6 +104,9 @@ public class GuardShellMain {
         // Linux 用 unicorn2（1.0.15 的 Linux unicorn1 原生是瘦身版，缺 AES/helper 符号）；
         // Windows/mac 保持默认 unicorn1（实测 DLL 正常）。
         if (System.getProperty("os.name", "").toLowerCase().contains("linux")) try {
+            // backendFactories 声明在父类 EmulatorBuilder（protected），不在 AndroidEmulatorBuilder。
+            // 之前反射 AndroidEmulatorBuilder.class 会 NoSuchFieldException 被吞，Linux 仍落回
+            // legacy UnicornBackend，而裁剪后的 unicorn-1.0.15 没有 linux_64 库 → 解密必挂。
             java.lang.reflect.Field bf = com.github.unidbg.EmulatorBuilder.class.getDeclaredField("backendFactories");
             bf.setAccessible(true);
             Object list = bf.get(builder);

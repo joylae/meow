@@ -29,8 +29,7 @@ public class NativeLoader {
         byte[] bytes;
         try (InputStream i = in) { bytes = i.readAllBytes(); }
         String hash = sha256(bytes).substring(0, 16);
-        File dir = new File(new File(System.getProperty("user.home", "."), ".meow-guard-native"), hash);
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir failed: " + dir);
+        File dir = nativeRoot(hash);
         File target = new File(dir, fileName);
         if (!target.isFile() || target.length() != bytes.length) {
             File tmp = File.createTempFile("native-", ".part", dir);
@@ -40,6 +39,33 @@ public class NativeLoader {
         System.load(target.getAbsolutePath());
         System.out.println("[NativeLoader] " + resource + " -> " + target);
     }
+    /**
+     * 选一个真正可写的落盘目录：fpk 的 meow 用户没有 /home/meow（且 /home 只读），
+     * 只认 user.home 会让 System.load 永远不执行，后面报 nativeInitialize UnsatisfiedLinkError。
+     */
+    private static File nativeRoot(String hash) throws IOException {
+        String sep = File.separator;
+        String tmp = System.getProperty("java.io.tmpdir", "/tmp");
+        java.util.List<String> bases = new java.util.ArrayList<>();
+        String prop = System.getProperty("meow.guard.nativeDir");
+        if (prop != null && !prop.trim().isEmpty()) bases.add(prop.trim());
+        String env = System.getenv("MEOW_GUARD_NATIVE_DIR");
+        if (env != null && !env.trim().isEmpty()) bases.add(env.trim());
+        String home = System.getProperty("user.home", "");
+        if (!home.trim().isEmpty()) bases.add(home + sep + ".meow-guard-native");
+        bases.add(tmp + sep + "meow-guard-native");
+        for (String b : bases) {
+            try {
+                File root = new File(b);
+                File d = new File(root, hash);
+                if (d.isDirectory() || d.mkdirs()) {
+                    if (d.canWrite()) return d;
+                }
+            } catch (Throwable ignored) { /* 换下一个 */ }
+        }
+        throw new IOException("mkdir failed: no writable native dir (tmp=" + tmp + ")");
+    }
+
     private static String sha256(byte[] b) {
         try {
             StringBuilder sb = new StringBuilder();
