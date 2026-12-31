@@ -238,18 +238,18 @@ class ImageStore:
     def context_images(
         self, group: str, *, window: float = CONTEXT_WINDOW, current_author: str = ""
     ) -> tuple[list[dict], bool]:
-        """返回 (可用于本轮的图片, 是否因多图无法判断)。
+        """返回 (可考虑的图片, 是否因多图无法判断)。
 
-        群里只有一张 → 任何人提问都可带上；多张时只有最新一张是提问者自己的才带，
-        否则不猜，交给调用方追问“引用一下”。
+        最新一张是提问者本人 → 直接可用；只有一张且是他人发的 → 也返回候选，
+        但调用方必须先做图片与提问的关联判定，不能默认当上下文；多张且最新不是本人 → 不猜。
         """
         items = self.recent(group, since=time.time() - window, limit=10)
         if not items:
             return [], False
-        if len(items) == 1:
-            return items, False
         if current_author and items[0]["author"] == current_author:
             return [items[0]], False
+        if len(items) == 1:
+            return items, False
         return [], True
 
     # -- 清理 ---------------------------------------------------------------
@@ -308,3 +308,41 @@ class ImageStore:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+
+RELEVANCE_MIN_CONFIDENCE = 0.6
+
+
+def context_image_relevant(
+    config, question: str, attachments, *, settings=None
+) -> tuple[bool, dict]:
+    """对群缓存图做快速关联判定：缩略图 + 短 JSON 判定，失败或不确认时按不相关处理。"""
+    atts = list(attachments or [])
+    if not atts:
+        return False, {"relevant": False, "reason": "no_image"}
+    try:
+        from . import llm, media
+
+        if not llm.deployments(config, settings):
+            return False, {"relevant": False, "reason": "no_model"}
+        # 判定只看缩略图，降低上传耗时；真正回答仍用完整压缩图。
+        urls = media.fetch_image_data_urls(atts[:1], max_images=1, max_side=768)
+        if not urls:
+            return False, {"relevant": False, "reason": "fetch_failed"}
+        verdict = llm.classify_image_relevance(
+            config, question, urls[:1], settings=settings
+        )
+    except Exception as exc:
+        log.warning("缓存图关联判定异常：%s", type(exc).__name__)
+        return False, {"relevant": False, "reason": "error"}
+    if not isinstance(verdict, dict):
+        return False, {"relevant": False, "reason": "judge_unavailable"}
+    try:
+        confidence = float(verdict.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    ok = bool(verdict.get("relevant")) and confidence >= RELEVANCE_MIN_CONFIDENCE
+    out = dict(verdict)
+    out["confidence"] = confidence
+    out["accepted"] = ok
+    return ok, out

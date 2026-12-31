@@ -301,7 +301,7 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
 
         class FakeImages:
             def context_images(self, group, current_author=""):
-                return ([{"attachment": {
+                return ([{"author": "u1", "ts": 0, "attachment": {
                     "content_type": "image/png", "url": "", "local_path": "/tmp/a.png",
                     "size": 10, "filename": "a.png",
                 }}], False)
@@ -341,6 +341,98 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
             await client.on_group_at_message_create(message, raw)
         self.assertEqual(sent, ["测试回答"])
         self.assertEqual(client.engine.last_images, ["data:image/png;base64,AAA"])
+
+    async def test_at_with_text_ignores_unrelated_other_cached_image(self):
+        from unittest.mock import patch
+
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"author": "u2", "ts": 0, "attachment": {
+                    "content_type": "image/png", "url": "", "local_path": "/tmp/a.png",
+                    "size": 10, "filename": "a.png",
+                }}], False)
+
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = FakeEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        client.images = FakeImages()
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            return "text"
+
+        client._send = fake_send
+        message = SimpleNamespace(
+            group_openid="g1", author=SimpleNamespace(member_openid="u1"),
+            id="m_img_unrelated", content="片库怎么添加？", attachments=[],
+        )
+        raw = {
+            "id": "m_img_unrelated", "group_openid": "g1", "content": "片库怎么添加？",
+            "author": {"member_openid": "u1"}, "attachments": [], "message_reference": {},
+        }
+        with patch(
+            "meowbot.app.context_image_relevant",
+            return_value=(False, {"relevant": False, "confidence": 0.95, "reason": "无关"}),
+        ) as judge:
+            await client.on_group_at_message_create(message, raw)
+        judge.assert_called_once()
+        self.assertEqual(client.engine.last_images, [])
+
+    async def test_at_with_text_attaches_relevant_other_cached_image_with_guard_note(self):
+        from unittest.mock import patch
+
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"author": "u2", "ts": 0, "attachment": {
+                    "content_type": "image/png", "url": "", "local_path": "/tmp/a.png",
+                    "size": 10, "filename": "a.png",
+                }}], False)
+
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = FakeEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        client.images = FakeImages()
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            return "text"
+
+        client._send = fake_send
+        message = SimpleNamespace(
+            group_openid="g1", author=SimpleNamespace(member_openid="u1"),
+            id="m_img_relevant", content="这个报错怎么修", attachments=[],
+        )
+        raw = {
+            "id": "m_img_relevant", "group_openid": "g1", "content": "这个报错怎么修",
+            "author": {"member_openid": "u1"}, "attachments": [], "message_reference": {},
+        }
+        with patch(
+            "meowbot.app.context_image_relevant",
+            return_value=(True, {"relevant": True, "confidence": 0.91, "reason": "报错对应"}),
+        ) as judge, patch(
+            "meowbot.app.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,AAA"],
+        ):
+            await client.on_group_at_message_create(message, raw)
+        judge.assert_called_once()
+        self.assertEqual(client.engine.last_images, ["data:image/png;base64,AAA"])
+        self.assertIn("自行判断", client.engine.last_question)
 
     async def test_send_active_records_bot_message_for_context(self):
         client = MeowClient.__new__(MeowClient)

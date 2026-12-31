@@ -42,7 +42,7 @@ from .embed import Embedder
 from .engine import Engine
 from .facts import Facts
 from .gateway import GatewayController
-from .images import ImageStore
+from .images import ImageStore, context_image_relevant
 from .faq import FaqStore
 from .feedback import FeedbackStore, detect_vote
 from .interactions import InteractionStore
@@ -2321,6 +2321,7 @@ class MeowClient(botpy.Client):
             images = bundle.images
             if recovered_images:
                 images = (images + recovered_images)[: self.config.max_images]
+            cached_image_note = ""
             if (
                 not images
                 and not quoted
@@ -2329,19 +2330,52 @@ class MeowClient(botpy.Client):
                 and member_id
                 and user_question
             ):
-                # 带文字 @bot 时如果本人刚发过/群里仅有一张最近截图，也带上缓存图，
-                # 避免用户“截图后 @bot 问这个报错怎么修”时模型看不到图。
+                # 带文字 @bot 时：本人刚发的图直接带；只有他人最近一张图时先做关联判定，
+                # 无关就不塞进上下文，避免拿别人的截图答偏。
                 try:
                     cached_images, ambiguous = self.images.context_images(
                         group_id, current_author=member_id
                     )
-                    cached_atts = [
-                        item["attachment"] for item in cached_images
-                    ][: self.config.max_images]
-                    if not ambiguous and cached_atts:
+                    own_atts: list = []
+                    other_atts: list = []
+                    if not ambiguous:
+                        for item in cached_images:
+                            attachment = item["attachment"]
+                            if str(item.get("author") or "") == member_id:
+                                own_atts.append(attachment)
+                            else:
+                                other_atts.append(attachment)
+                    chosen_atts: list = []
+                    if own_atts:
+                        chosen_atts = own_atts[: self.config.max_images]
+                    elif other_atts:
+                        other_atts = other_atts[:1]
+                        verdict_ok, verdict = await asyncio.to_thread(
+                            context_image_relevant,
+                            self.config,
+                            user_question,
+                            other_atts,
+                            settings=getattr(self, "settings", None),
+                        )
+                        if not isinstance(verdict, dict):
+                            verdict = {}
+                        log.info(
+                            "群缓存图关联判定 group=%s accepted=%s confidence=%.2f reason=%s model=%s",
+                            group_id, bool(verdict_ok),
+                            float(verdict.get("confidence") or 0.0),
+                            str(verdict.get("reason") or "")[:40],
+                            str(verdict.get("model") or ""),
+                        )
+                        if verdict_ok:
+                            chosen_atts = other_atts
+                            cached_image_note = (
+                                "（这张截图来自群内其他成员，已初步判断可能与当前问题相关；"
+                                "请自行判断是否真的需要参考，无关就忽略，不要硬套图中内容或臆测。）"
+                            )
+                    if chosen_atts:
                         fetched = await asyncio.to_thread(
                             media.fetch_image_data_urls,
-                            cached_atts,
+                            chosen_atts,
                             self.config.max_images,
                         )
                         if fetched:
@@ -2352,7 +2386,7 @@ class MeowClient(botpy.Client):
                             )
                 except Exception as exc:
                     log.debug("读取群缓存图失败：%s", type(exc).__name__)
-            context_note = ""
+            context_note = cached_image_note
             # 普通提问不在此处注入群消息/截图：需要看近期消息/截图时，短追问由 engine 自动补上下文，
             # 其余由模型按需调用 read_group_context 工具（默认带 2 张图，上限 12 张）。
             if bundle.texts or bundle.notes:

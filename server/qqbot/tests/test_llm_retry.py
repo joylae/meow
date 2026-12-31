@@ -385,6 +385,62 @@ class LlmRetryTest(unittest.TestCase):
             125.0,
         )
 
+    def test_classify_image_relevance_parses_json_and_requires_image(self):
+        calls = []
+
+        def fake_chat(*args, **kwargs):
+            calls.append(kwargs)
+            return {
+                "content": '{"relevant": true, "confidence": 0.9, "reason": "报错对应"}',
+                "_model": "vision",
+            }
+
+        with patch("meowbot.llm.deployments", return_value=[{"model": "vision"}]), \
+             patch("meowbot.llm.chat", side_effect=fake_chat):
+            result = llm.classify_image_relevance(
+                self.config, "这个报错怎么修", ["data:image/jpeg;base64,AAA"]
+            )
+        self.assertEqual(result["relevant"], True)
+        self.assertEqual(result["confidence"], 0.9)
+        self.assertEqual(result["model"], "vision")
+        self.assertEqual(calls[0]["task"], "image")
+        self.assertTrue(calls[0]["require_image"])
+        self.assertEqual(calls[0]["total_timeout"], 4.0)
+
+    def test_chat_require_image_skips_strip_retry_and_tries_next_model(self):
+        chain = [
+            {"provider": "p1", "base_url": "http://p1/v1", "api_key": "k", "model": "m1",
+             "max_tokens": 16, "timeout": 5},
+            {"provider": "p2", "base_url": "http://p2/v1", "api_key": "k", "model": "m2",
+             "max_tokens": 16, "timeout": 5},
+        ]
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "q"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAA"}},
+            ],
+        }]
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            payload = json.loads(req.data)
+            calls.append(payload)
+            if payload["model"] == "m1":
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "bad", {},
+                    io.BytesIO(b'{"error":"unsupported_image_format"}'),
+                )
+            return _Resp({"choices": [{"message": {"content": "ok"}}]})
+
+        with patch("meowbot.llm.deployments", return_value=chain), patch(
+            "meowbot.llm.urllib.request.urlopen", side_effect=fake_urlopen
+        ):
+            msg = llm.chat(self.config, messages, require_image=True, retry=False)
+        self.assertEqual(msg["content"], "ok")
+        self.assertEqual([c["model"] for c in calls], ["m1", "m2"])
+        self.assertIsInstance(calls[1]["messages"][0]["content"], list)
+
 
 if __name__ == "__main__":
     unittest.main()

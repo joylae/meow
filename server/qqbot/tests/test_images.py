@@ -5,11 +5,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from meowbot.images import ImageStore  # noqa: E402
+from meowbot.images import ImageStore, context_image_relevant  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
 
@@ -71,6 +73,46 @@ class ImageStoreTest(unittest.TestCase):
         self.store.prune()
         self.assertEqual(self.store.recent("g1"), [])
         self.assertEqual(self.store.count(), 0)
+
+
+class ContextImageRelevanceTest(unittest.TestCase):
+    def _judge(self, verdict):
+        with mock.patch("meowbot.llm.deployments", return_value=[{"model": "m"}]), \
+             mock.patch(
+                 "meowbot.media.fetch_image_data_urls",
+                 return_value=["data:image/jpeg;base64,AAA"],
+             ), \
+             mock.patch("meowbot.llm.classify_image_relevance", return_value=verdict):
+            return context_image_relevant(
+                SimpleNamespace(), "这个报错怎么修", [{"filename": "a.png"}]
+            )
+
+    def test_relevant_high_confidence_accepted(self):
+        ok, verdict = self._judge(
+            {"relevant": True, "confidence": 0.92, "reason": "报错对应", "model": "vision"}
+        )
+        self.assertTrue(ok)
+        self.assertTrue(verdict["accepted"])
+
+    def test_irrelevant_or_low_confidence_rejected(self):
+        ok, _ = self._judge({"relevant": False, "confidence": 0.99, "reason": "无关"})
+        self.assertFalse(ok)
+        ok, verdict = self._judge(
+            {"relevant": True, "confidence": 0.55, "reason": "不确定"}
+        )
+        self.assertFalse(ok)
+        self.assertFalse(verdict["accepted"])
+
+    def test_judge_failure_or_missing_model_fails_closed(self):
+        ok, verdict = self._judge(None)
+        self.assertFalse(ok)
+        self.assertEqual(verdict["reason"], "judge_unavailable")
+        with mock.patch("meowbot.llm.deployments", return_value=[]):
+            ok, verdict = context_image_relevant(
+                SimpleNamespace(), "这个报错怎么修", [{"filename": "a.png"}]
+            )
+        self.assertFalse(ok)
+        self.assertEqual(verdict["reason"], "no_model")
 
 
 if __name__ == "__main__":

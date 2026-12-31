@@ -257,6 +257,8 @@ class Candidate:
     admin: bool = False
     delay: int = 90
     attachments: list = field(default_factory=list)
+    # 来自群缓存、但属于他人发送的图片：使用前需做与当前提问的关联判定。
+    context_attachments: list = field(default_factory=list)
     created: float = field(default_factory=time.time)
     task: asyncio.Task | None = None
     followup: bool = False
@@ -311,6 +313,7 @@ class AutoDecisionStore:
                 admin INTEGER NOT NULL DEFAULT 0,
                 delay REAL NOT NULL DEFAULT 0,
                 attachments_json TEXT NOT NULL DEFAULT '[]',
+                context_attachments_json TEXT NOT NULL DEFAULT '[]',
                 created_ts REAL NOT NULL,
                 followup INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(group_openid, message_id)
@@ -326,6 +329,7 @@ class AutoDecisionStore:
             "ALTER TABLE auto_decisions ADD COLUMN delivery TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE auto_decisions ADD COLUMN card_path TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE auto_decisions ADD COLUMN interaction_id INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE auto_pending ADD COLUMN context_attachments_json TEXT NOT NULL DEFAULT '[]'",
         ):
             try:
                 self._db.execute(ddl)
@@ -400,6 +404,7 @@ class AutoDecisionStore:
         admin: bool = False,
         delay: float = 0.0,
         attachments=(),
+        context_attachments=(),
         created: float = 0.0,
         followup: bool = False,
     ) -> None:
@@ -408,17 +413,22 @@ class AutoDecisionStore:
         try:
             raw_json = json.dumps(raw or {}, ensure_ascii=False)
             attachments_json = json.dumps(list(attachments or ()), ensure_ascii=False)
+            context_attachments_json = json.dumps(
+                list(context_attachments or ()), ensure_ascii=False
+            )
         except (TypeError, ValueError):
-            raw_json, attachments_json = "{}", "[]"
+            raw_json, attachments_json, context_attachments_json = "{}", "[]", "[]"
         try:
             with self._lock:
                 self._db.execute(
                     "INSERT OR REPLACE INTO auto_pending(group_openid, message_id, user_openid,"
-                    " content, raw_json, admin, delay, attachments_json, created_ts, followup)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    " content, raw_json, admin, delay, attachments_json,"
+                    " context_attachments_json, created_ts, followup)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         group, mid, user, (content or "")[:4000], raw_json,
                         1 if admin else 0, float(delay or 0), attachments_json,
+                        context_attachments_json,
                         float(created or time.time()), 1 if followup else 0,
                     ),
                 )
@@ -446,7 +456,8 @@ class AutoDecisionStore:
             with self._lock:
                 rows = self._db.execute(
                     "SELECT group_openid, message_id, user_openid, content, raw_json,"
-                    " admin, delay, attachments_json, created_ts, followup"
+                    " admin, delay, attachments_json, created_ts, followup,"
+                    " context_attachments_json"
                     " FROM auto_pending WHERE created_ts>=? ORDER BY created_ts DESC",
                     (cutoff,),
                 ).fetchall()
@@ -459,12 +470,15 @@ class AutoDecisionStore:
             try:
                 raw = json.loads(row[4] or "{}")
                 attachments = json.loads(row[7] or "[]")
+                context_attachments = json.loads(row[10] or "[]")
             except (TypeError, ValueError):
-                raw, attachments = {}, []
+                raw, attachments, context_attachments = {}, [], []
             if not isinstance(raw, dict):
                 raw = {}
             if not isinstance(attachments, list):
                 attachments = []
+            if not isinstance(context_attachments, list):
+                context_attachments = []
             out.append({
                 "group": row[0],
                 "mid": row[1],
@@ -474,6 +488,7 @@ class AutoDecisionStore:
                 "admin": bool(row[5]),
                 "delay": float(row[6] or 0),
                 "attachments": attachments,
+                "context_attachments": context_attachments,
                 "created": float(row[8] or 0),
                 "followup": bool(row[9]),
             })
@@ -876,6 +891,7 @@ class AutoAnswerer:
                 admin=candidate.admin,
                 delay=candidate.delay,
                 attachments=candidate.attachments,
+                context_attachments=candidate.context_attachments,
                 created=candidate.created,
                 followup=candidate.followup,
             )
@@ -935,6 +951,7 @@ class AutoAnswerer:
                     admin=bool(row.get("admin")),
                     delay=int(round(remaining)),
                     attachments=list(row.get("attachments") or [])[:4],
+                    context_attachments=list(row.get("context_attachments") or [])[:4],
                     created=created,
                     followup=bool(row.get("followup")),
                 )
@@ -1063,6 +1080,8 @@ class AutoAnswerer:
         if admin_mentioned and not bool(self.settings.value("auto_admin_takeover", group)):
             return
 
+        cached_context_attachments: list = []
+        admin_used_cached = False
         if not text and not has_image:
             if not admin_mentioned:
                 return
@@ -1078,12 +1097,19 @@ class AutoAnswerer:
                     )
                 return
             cached_images: list = []
+            cached_own: list = []
             find_images = getattr(self.images_store, "context_images", None)
             if callable(find_images):
                 try:
                     cached, ambiguous = find_images(group, current_author=author)
                     if not ambiguous:
-                        cached_images = [item["attachment"] for item in cached]
+                        for item in cached:
+                            attachment = item["attachment"]
+                            if str(item.get("author") or "") == author:
+                                cached_own.append(attachment)
+                            else:
+                                cached_context_attachments.append(attachment)
+                        cached_images = cached_own + cached_context_attachments
                 except Exception:
                     log.debug("读取管理员接管缓存图失败", exc_info=True)
             if not cached_images:
@@ -1092,8 +1118,9 @@ class AutoAnswerer:
                     action="filtered", reason="admin_no_context",
                 )
                 return
-            attachments = list(cached_images)
+            attachments = list(cached_own)
             has_image = True
+            admin_used_cached = True
             text = "请看这张截图，帮我看看是什么问题，怎么处理？"
 
         # 上一轮 bot 追问后，同一群友的下一条非 @ 消息就是补充材料。
@@ -1228,7 +1255,7 @@ class AutoAnswerer:
             )
             return
 
-        if not is_followup and not attachments:
+        if not is_followup and not attachments and not admin_used_cached:
             norm = _norm(text)
             if self.decisions.has_recent(group, norm, time.time() - 86400):
                 return
@@ -1251,14 +1278,20 @@ class AutoAnswerer:
             self.settings.value("auto_admin_delay" if admin_mentioned else "auto_delay", group)
         )
         images_raw = list(attachments)
-        if not images_raw and self.images_store is not None:
+        if not images_raw and not admin_used_cached and self.images_store is not None:
             cached, ambiguous = self.images_store.context_images(
                 group, current_author=author
             )
             if ambiguous:
                 # 多张图无法判断时不猜，也不因此阻断普通文字问答。
                 cached = []
-            images_raw = [item["attachment"] for item in cached]
+            for item in cached:
+                attachment = item["attachment"]
+                if str(item.get("author") or "") == author:
+                    images_raw.append(attachment)
+                else:
+                    # 他人截图不默认当上下文，等处理阶段做关联判定后再决定是否带上。
+                    cached_context_attachments.append(attachment)
         content = text
         if is_followup and followup_question:
             content = f"{followup_question}\n用户补充：{text}".strip()[:1200]
@@ -1271,6 +1304,7 @@ class AutoAnswerer:
             admin=admin_mentioned,
             delay=max(0, delay),
             attachments=images_raw[:4],
+            context_attachments=cached_context_attachments[:4],
             followup=is_followup,
         )
         try:
@@ -1493,6 +1527,21 @@ class AutoAnswerer:
         log.info("自动答重放处理中排队的消息 group=%s age=%.1fs", group, age)
         self.consider(group, data)
 
+    def _check_context_images(self, question: str, attachments: list) -> tuple[bool, dict]:
+        """对来自他人的群缓存图做关联判定；失败/超时按不相关处理，避免塞垃圾上下文。"""
+        if not attachments:
+            return False, {}
+        try:
+            from .images import context_image_relevant
+
+            ok, verdict = context_image_relevant(
+                self.config, question, attachments, settings=self.settings
+            )
+            return bool(ok), dict(verdict or {})
+        except Exception as exc:
+            log.debug("自动答缓存图关联判定异常：%s", type(exc).__name__)
+            return False, {"reason": "error"}
+
     async def _process_candidate(self, candidate: Candidate) -> None:
         candidate.processing = True
         group = candidate.group
@@ -1504,6 +1553,13 @@ class AutoAnswerer:
         if in_quiet(str(self.settings.value("auto_quiet", group) or "")):
             self._skip(candidate, "quiet_hours")
             return
+        cached_ctx = (
+            list(candidate.context_attachments)
+            if candidate.context_attachments and not candidate.attachments
+            else []
+        )
+        context_ok = False
+        context_verdict: dict = {}
         if candidate.followup:
             gate = {
                 "answer": True,
@@ -1511,8 +1567,32 @@ class AutoAnswerer:
                 "note": "接续上一条自动答追问",
                 "model": "",
             }
+            if cached_ctx:
+                context_ok, context_verdict = await asyncio.to_thread(
+                    self._check_context_images, candidate.content, cached_ctx
+                )
+        elif cached_ctx:
+            # 与语义门卫并行，关联判定不额外拖慢自动答。
+            gate, context_result = await asyncio.gather(
+                asyncio.to_thread(self._gate_question, candidate),
+                asyncio.to_thread(
+                    self._check_context_images, candidate.content, cached_ctx
+                ),
+            )
+            context_ok, context_verdict = context_result
         else:
             gate = await asyncio.to_thread(self._gate_question, candidate)
+        if cached_ctx:
+            candidate.context_attachments = []
+            if context_ok:
+                candidate.attachments = list(cached_ctx) + list(candidate.attachments)
+            log.info(
+                "自动答缓存图关联判定 group=%s accepted=%s confidence=%.2f reason=%s model=%s",
+                group, bool(context_ok),
+                float(context_verdict.get("confidence") or 0.0),
+                str(context_verdict.get("reason") or "")[:40],
+                str(context_verdict.get("model") or ""),
+            )
         if not gate.get("answer"):
             if gate.get("clarify"):
                 await self._send_clarify(candidate, mode, gate)

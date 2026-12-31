@@ -577,7 +577,7 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
 
         class FakeImages:
             def context_images(self, group, current_author=""):
-                return ([{"attachment": {
+                return ([{"author": "u1", "ts": time.time(), "attachment": {
                     "content_type": "image/png", "url": "https://x/a.png",
                     "local_path": "", "filename": "a.png", "size": 1,
                 }}], False)
@@ -591,6 +591,72 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,AAA"])
+
+    async def test_other_user_cached_image_relevant_is_attached(self):
+        engine = FakeEngine()
+
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"author": "u2", "ts": time.time(), "attachment": {
+                    "content_type": "image/png", "url": "https://x/a.png",
+                    "local_path": "", "filename": "a.png", "size": 1,
+                }}], False)
+
+        auto = self.make(engine=engine, images_store=FakeImages())
+        auto.consider("g1", msg("m2", "这个报错怎么修", user="u1"))
+        with mock.patch(
+            "meowbot.images.context_image_relevant",
+            return_value=(True, {"relevant": True, "confidence": 0.92, "reason": "报错对应", "model": "vision"}),
+        ) as judge, mock.patch(
+            "meowbot.autoanswer.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,AAA"],
+        ):
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,AAA"])
+        judge.assert_called_once()
+
+    async def test_other_user_cached_image_irrelevant_is_ignored(self):
+        engine = FakeEngine()
+
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"author": "u2", "ts": time.time(), "attachment": {
+                    "content_type": "image/png", "url": "https://x/a.png",
+                    "local_path": "", "filename": "a.png", "size": 1,
+                }}], False)
+
+        auto = self.make(engine=engine, images_store=FakeImages())
+        auto.consider("g1", msg("m2", "片库怎么添加？", user="u1"))
+        with mock.patch(
+            "meowbot.images.context_image_relevant",
+            return_value=(False, {"relevant": False, "confidence": 0.95, "reason": "无关截图", "model": "vision"}),
+        ) as judge, mock.patch(
+            "meowbot.autoanswer.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,SHOULD_NOT"],
+        ) as fetch:
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(engine.calls[-1]["images"])
+        judge.assert_called_once()
+        fetch.assert_not_called()
+
+    async def test_pending_candidate_persists_context_attachments(self):
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"author": "u2", "ts": time.time(), "attachment": {
+                    "content_type": "image/png", "url": "https://x/a.png",
+                    "local_path": "", "filename": "a.png", "size": 1,
+                }}], False)
+
+        auto = self.make(images_store=FakeImages())
+        auto.settings.set("auto_delay", 5, "g1")
+        auto.consider("g1", msg("m1", "这个报错怎么修", user="u1"))
+        rows = self.decisions.load_pending(max_age=600)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows[0]["context_attachments"]), 1)
+        self.assertEqual(rows[0]["context_attachments"][0]["filename"], "a.png")
+        auto._cancel("g1", "test_cleanup")
 
     async def test_image_after_text_attaches_to_pending(self):
         engine = FakeEngine()
@@ -611,7 +677,7 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
     async def test_image_then_pure_admin_mention_takes_over(self):
         class FakeImages:
             def context_images(self, group, current_author=""):
-                return ([{"attachment": {
+                return ([{"author": "u1", "ts": time.time(), "attachment": {
                     "content_type": "image/png", "url": "https://x/a.png",
                     "local_path": "", "filename": "a.png", "size": 1,
                 }}], False)

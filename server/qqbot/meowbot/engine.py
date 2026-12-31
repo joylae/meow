@@ -832,6 +832,8 @@ class Engine:
                     "\n本轮用户附带了图片。你本身具备多模态视觉能力：直接看图里的界面、弹窗、"
                     "按钮、报错文字和状态来判断，不要要求用户把图里的文字复述一遍；"
                     "只有确实看不清时才追问，并把看到的报错作为检索依据。"
+                    "如果图片与当前提问明显无关（例如群聊里他人的截图或旧图），请忽略图片，"
+                    "只按问题和资料回答，不要硬套图中内容或臆测。"
                 )
         history_keep = max(4, int(self._sv(
             "context_history_keep", group_openid,
@@ -2020,6 +2022,12 @@ class Engine:
 
         with self._llm_slots:
             extra_system = self._extra_system(group_openid, member_openid, question, is_admin=is_admin, meta=meta)
+            if images:
+                extra_system = (
+                    (extra_system + "\n" if extra_system else "")
+                    + "本轮附带的图片可能只是参考；若图片与当前提问无关请忽略图片，"
+                    "只按问题和资料回答，不要硬套图中内容或臆测。"
+                )
             topic_note = self._topic_note(focus_question, history)
             if topic_note:
                 extra_system = (extra_system + "\n\n" + topic_note).strip()
