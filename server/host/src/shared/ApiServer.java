@@ -4216,40 +4216,55 @@ public class ApiServer {
     private static void seedJarInitBeforeInstance(Class<?> siteClass) {
         // 加密 Guard 壳解出来的 payload 没有壳的 Init，走 InitOrigin.init + 远程配置。
         if (core.Jars.initGuardPayload(siteClass)) return;
-        try {
-            Object ctx = platform.Bridge.context();
-            if (ctx == null) return;
-            Class<?> ctxCls = Class.forName("android.content.Context");
-            if (!ctxCls.isInstance(ctx)) return;
-            Class<?> ic = siteClass.getClassLoader().loadClass("com.github.catvod.spider.Init");
+        synchronized (GUARD_INIT_LOCK) {
             try {
-                if (ic.getMethod("context").invoke(null) != null) return;   // 已注入过
-            } catch (Throwable ignored) {
-            }
-            ic.getMethod("init", ctxCls).invoke(null, ctx);
-            /*
-             * exec 模式下第一次 getLoader 可能拿不到（Go 代理刚起来）：loader 为空时
-             * 再给一次机会。仍为空就交给 createInstance 的 jarInitReady 拦住，
-             * 绝不让 native 拿到 null 去 abort 进程。
-             */
-            try {
-                if (ic.getMethod("loader").invoke(null) == null) {
-                    Thread.sleep(800);
-                    ic.getMethod("init", ctxCls).invoke(null, ctx);
+                Object ctx = platform.Bridge.context();
+                if (ctx == null) return;
+                Class<?> ctxCls = Class.forName("android.content.Context");
+                if (!ctxCls.isInstance(ctx)) return;
+                Class<?> ic = siteClass.getClassLoader().loadClass("com.github.catvod.spider.Init");
+                java.lang.reflect.Method loaderM = null;
+                try {
+                    loaderM = ic.getMethod("loader");
+                } catch (NoSuchMethodException ignored) {
                 }
-            } catch (NoSuchMethodException ignored) {
+                try {
+                    boolean ctxSet = ic.getMethod("context").invoke(null) != null;
+                    boolean loaderSet = loaderM == null || loaderM.invoke(null) != null;
+                    if (ctxSet && loaderSet) return;   // 已注入过且 loader 就绪
+                } catch (Throwable ignored) {
+                }
+                ic.getMethod("init", ctxCls).invoke(null, ctx);
+                /*
+                 * exec 模式下第一次 getLoader 可能拿不到（Go 代理刚起来）：
+                 * 以前只等 800ms 就直接判定“Init.loader 为空”，TV 冷启动/导入后
+                 * 首轮并发搜索会有一批 Guard 源误报“需原生组件/不支持”，随后
+                 * 再点一次却又正常。这里同步等待并多次重试 init，让同一批并发
+                 * 请求都等到 loader 真正就绪（最长约 5 秒）。
+                 */
+                Object loaderAfter = null;
+                for (int i = 0; i < 20; i++) {
+                    if (loaderM == null) {
+                        loaderAfter = Boolean.TRUE;
+                        break;
+                    }
+                    loaderAfter = loaderM.invoke(null);
+                    if (loaderAfter != null) break;
+                    if (i == 2 || i == 6 || i == 10 || i == 15) {
+                        try {
+                            ic.getMethod("init", ctxCls).invoke(null, ctx);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    Thread.sleep(250);
+                }
+                platform.Bridge.log("[spider] seed jar Init <- Context ok=" + (loaderAfter != null)
+                        + " ctx=" + ctx.getClass().getName());
+            } catch (Throwable t) {
+                // 普通 jar 没有 Init；加密 jar 的 .so 也可能因架构/宿主校验失败。
+                // 真正原因会在 newInstance 处以 NoClassDefFoundError 呈现，这里只留一行。
+                platform.Bridge.log("[spider] seed jar Init skipped: " + t.getClass().getSimpleName());
             }
-            Object loaderAfter = null;
-            try {
-                loaderAfter = ic.getMethod("loader").invoke(null);
-            } catch (NoSuchMethodException ignored) {
-            }
-            platform.Bridge.log("[spider] seed jar Init <- Context ok=" + (loaderAfter != null)
-                    + " ctx=" + ctx.getClass().getName());
-        } catch (Throwable t) {
-            // 普通 jar 没有 Init；加密 jar 的 .so 也可能因架构/宿主校验失败。
-            // 真正原因会在 newInstance 处以 NoClassDefFoundError 呈现，这里只留一行。
-            platform.Bridge.log("[spider] seed jar Init skipped: " + t.getClass().getSimpleName());
         }
     }
 
@@ -4268,6 +4283,8 @@ public class ApiServer {
      * <p>★ 换 jar 后要复核：若新 jar 的 AppDrama 自身能跑，删掉这条别名。
      */
     private static final Map<String, String> SPIDER_CLASS_ALIAS = new java.util.HashMap<>();
+    /** Guard 首次初始化串行锁：多个源并发首调时避免同时等 Go 代理/重复 init。 */
+    private static final Object GUARD_INIT_LOCK = new Object();
 
     static {
         SPIDER_CLASS_ALIAS.put("AppDrama", "AppDrama2");
@@ -4326,18 +4343,25 @@ public class ApiServer {
                  * Guard 系（类名以 Guard 结尾）才需要这个 Application 注入，
                  * 否则 DexNative.<clinit> 直接失败。
                  */
-                if (cls.endsWith("Guard")) {
+                boolean guardClass = cls.endsWith("Guard");
+                if (guardClass) {
                     seedJarInitBeforeInstance(c);
                 }
                 /*
-                 * ★ loader 没就绪时**绝不能** newInstance。
+                 * ★ Guard 类 loader 没就绪时**绝不能** newInstance。
                  *
                  * 踩过（2026-11-23 .77，targetSdk 28 的 exec 模式）：Init.init 里
                  * DexNative.getLoader 没拿到代理时返回 null，紧接着 BaseSpiderGuard.<init>
                  * 调 Init.getSpider → native 里对 null 调 CallObjectMethodV →
                  * **JNI abort，整个进程 SIGABRT**（不是异常，宿主拦不住）。
+                 *
+                 * ★ 只对 Guard 类做这个硬拦截：普通 jar 也可能带 Init.loader()
+                 * （做 Go 代理/可选原生能力），但普通站点并不依赖它。以前对全部
+                 * csp_* 一律判，导致南风 XC.json 这类普通 jar 的 49 个站点
+                 * 全部被误报“Init.loader 为空”。普通类若真用坏原生库，
+                 * 会在调用点由 UnsatisfiedLinkError 兜成“原生库不支持”文案。
                  */
-                if (!jarInitReady(c)) {
+                if (guardClass && !jarInitReady(c)) {
                     throw new RuntimeException("jar 初始化未完成（Init.loader 为空）");
                 }
                 /*
@@ -4370,7 +4394,20 @@ public class ApiServer {
                     //   异常被下面的 catch 吞掉 → 所有站点静默不 init（ext 全部失效）。
                     Object ctx = platform.Bridge.context();
                     Class<?> ctxCls = Class.forName("android.content.Context");
-                    if (ctx == null) ctx = ctxCls.getDeclaredConstructor().newInstance();
+                    if (ctx == null) {
+                        /*
+                         * JVM 没有真实 Application：以前退化成裸 Context，站点里
+                         * `(Application) Init.context()` 会直接 ClassCastException
+                         * （cluntop aa 的 ProxySpider 实测）。JVM stub 里
+                         * android.app.Application 是 Context 子类，优先用它。
+                         */
+                        try {
+                            ctx = Class.forName("android.app.Application")
+                                    .getDeclaredConstructor().newInstance();
+                        } catch (Throwable ignored) {
+                            ctx = ctxCls.getDeclaredConstructor().newInstance();
+                        }
+                    }
                     /*
                      * ext 用 getOrDefault(""), 不要传 null：实测（2026-11-23 .77）
                      * 传 null 会让 Guard 的启动链跳过 Go 代理，DexNative.getLoader
@@ -4836,6 +4873,16 @@ public class ApiServer {
     /** 已知根因 → 一句人话；不认识返回 null（继续沿 cause 链找）。 */
     private static String classifySourceError(Throwable root) {
         if (root instanceof NoClassDefFoundError || root instanceof ClassNotFoundException) {
+            String m = root.getMessage();
+            /*
+             * NativeAmns/AowuShinidie 壳的 NoClassDefFoundError 实际是
+             * 「Could not initialize class ...NativeAmns」——静态块加载
+             * Android .so 失败。别归类成缺依赖类，否则用户会反复重导源包。
+             */
+            if (m != null && (m.contains("NativeAmns") || m.contains("AowuShinidie")
+                    || (m.contains("Could not initialize class") && m.contains("catvod.spider")))) {
+                return "该源依赖的原生库不被本设备支持";
+            }
             return "该源缺少依赖类，本构建不支持（需要对应源包 / jar）";
         }
         if (root instanceof UnsatisfiedLinkError) {
@@ -9463,9 +9510,11 @@ public class ApiServer {
             case "detail":
             case "category":
             case "search":
-                return "{\"list\":[]}";
+                // srcEmpty 区分「源站/脚本返回空 body」和正常的 {"list":[]}（真的无结果）：
+                // 前端据此说明「该源返回空数据（可能已失效或无结果）」，不再把异常空响应当没搜到。
+                return "{\"list\":[],\"srcEmpty\":true}";
             case "home":
-                return "{\"class\":[],\"filters\":{}}";
+                return "{\"class\":[],\"filters\":{},\"srcEmpty\":true}";
             case "play":
                 return "{\"parse\":0,\"url\":\"\",\"msg\":\"该源未提供播放地址\","
                         + "\"code\":\"PLAY_RESOLVE_NO_URL\",\"stage\":\"resolve\",\"retryable\":true}";
@@ -22621,6 +22670,9 @@ public class ApiServer {
             java.util.Map<String, String> prev = runtimeKeyApis(before);
             java.util.Map<String, String> next = runtimeKeyApis(after);
             java.util.Set<String> changed = new java.util.HashSet<>();
+            for (java.util.Map.Entry<String, String> e : prev.entrySet()) {
+                if (!next.containsKey(e.getKey())) changed.add(e.getKey());
+            }
             for (java.util.Map.Entry<String, String> e : next.entrySet()) {
                 String old = prev.get(e.getKey());
                 if (old != null && !old.equals(e.getValue())) changed.add(e.getKey());
@@ -22633,6 +22685,7 @@ public class ApiServer {
     /** 从 site-health.json 里删掉这些 key 的记录（不存在就什么都不做）。 */
     private static void pruneHealthKeys(java.util.Set<String> keys) {
         if (keys == null || keys.isEmpty()) return;
+        routes.HealthRoutes.pruneKeys(keys);
         try {
             File f = healthFile();
             if (!f.isFile() || f.length() == 0) return;
@@ -25552,8 +25605,50 @@ public class ApiServer {
             // pyrt 的 PY_DIR 是 py-scripts/py；TV 的 PythonService 只扫描顶层，两处都放。
             Files.copy(src, base.resolve(name), StandardCopyOption.REPLACE_EXISTING);
             Files.copy(src, pyDir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+            // 立即推给已启动的 pyrt（TV 上 PythonService 轮询落盘要等最多 3 秒，
+            // 导入后马上调用会 FileNotFoundError: py script not found；这里直接 /_put）。
+            pushLocalPyToRuntime(name, src);
         } catch (Exception e) {
             System.out.println("[local-pack] materialize py failed: " + e);
+        }
+    }
+
+    /** 把刚物化的本地 .py 脚本直接 POST 到 pyrt 的 /_put/<name>；未启动则交给 TV 轮询兜底。 */
+    private static void pushLocalPyToRuntime(String name, Path src) {
+        String addr = pyRuntimeAddr();
+        if (addr.isEmpty() || name == null || name.isEmpty()) return;
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(addr.replaceAll("/$", "") + "/_put/"
+                    + URLEncoder.encode(name, "UTF-8"));
+            c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(1200);
+            c.setReadTimeout(2500);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/octet-stream");
+            byte[] data = Files.readAllBytes(src);
+            c.setFixedLengthStreamingMode(data.length);
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(data);
+            }
+            int code = c.getResponseCode();
+            if (code == 200) {
+                String resp = read(c.getInputStream());
+                if (resp != null && resp.contains("\"ok\"")
+                        && !resp.contains("\"ok\": false") && !resp.contains("\"ok\":false")) {
+                    System.out.println("[local-pack] pushed py to runtime: " + name);
+                } else {
+                    System.out.println("[local-pack] push py rejected: " + resp);
+                }
+            } else {
+                System.out.println("[local-pack] push py http " + code + ": " + name);
+            }
+        } catch (Throwable e) {
+            // pyrt 可能刚启动/正在重启；TV PythonService 的 3 秒同步循环仍会补推
+            System.out.println("[local-pack] push py to runtime failed: " + e);
+        } finally {
+            if (c != null) c.disconnect();
         }
     }
 
@@ -26824,7 +26919,7 @@ public class ApiServer {
          * 前面那段二进制失败。生态里这种伪装很常见，先把 `**` 之后的尾巴
          * 当候选体试一次。
          */
-        int star = s.lastIndexOf("**");
+        int star = s.startsWith("{") ? -1 : s.lastIndexOf("**");
         if (star >= 0 && star + 2 < s.length()) {
             String tail = s.substring(star + 2).trim();
             JSONObject o = jsonOrBase64(tail);

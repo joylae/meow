@@ -43,6 +43,17 @@ public class Context {
   }
   public String getPackageName() { return "com.github.tvbox.osc"; }
 
+  public android.content.pm.ApplicationInfo getApplicationInfo() {
+    android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+    ai.packageName = getPackageName();
+    ai.processName = ai.packageName;
+    ai.dataDir = stubDir("data").getAbsolutePath();
+    ai.sourceDir = stubDir("files").getAbsolutePath();
+    ai.nativeLibraryDir = stubDir("lib").getAbsolutePath();
+    ai.metaData = new android.os.Bundle();
+    return ai;
+  }
+
   /*
    * 缓存/文件目录：jar 里的网盘类（PanSou / AiPan / PanQuark 等）init 时就调
    * getFilesDir() 建索引目录，stub 缺这个方法直接 NoSuchMethodError →

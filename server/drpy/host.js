@@ -310,13 +310,21 @@ function convertEsm(code) {
   const DQ = String.fromCharCode(34)
   const Q = '[' + DQ + SQ + ']'
   const NQ = '[^' + DQ + SQ + ']'
-  // 语句分隔符。除了行首分号换行，还要接受 `}` `)`：压缩过的脚本里
-  // 常见 `}}export default{...}`（右花括号后直接跟 export），
-  // 只认分号/换行会漏掉这一条，表现为 script eval failed: Unexpected token export。
+  const IDENT = '[A-Za-z_$][A-Za-z0-9_$]*'
   const SEP = '(^|[;' + NL + '})])'
   const ID = '([^' + WS + ',{}*]+)'
+  const exported = new Set()
+  const addExport = (local, ext) => {
+    if (!local) return
+    const name = ext || local
+    if (name === 'default') {
+      exported.add('default:' + local)
+    } else if (IDENT_RE.test(name)) {
+      exported.add(name + ':' + name)
+    }
+  }
+  const IDENT_RE = new RegExp('^' + IDENT + '$')
 
-  const f = (fn) => fn
   const rules = [
     // import {a, b as c} from "spec"
     // **必须排在 `import x from "..."` 之前**：那条的标识符正则
@@ -324,29 +332,52 @@ function convertEsm(code) {
     // `{gbkTool}` 整段当成默认导入名，导致命名导入永远匹配不上。
     // 实测 gao 的 drpy2.min.js 就有这种写法，表现为 script eval failed。
     [new RegExp(SEP + WS + '*import' + WS + '*' + '{([^}]*)}' + WS + '*from' + WS + '*' + Q + '(' + NQ + '+)' + Q, 'g'),
-      (m, sep, names, spec) => sep + 'const {' + names + '} = __req(' + JSON.stringify(spec) + ');'],
+      (m, sep, names, spec) => sep + ';const {' + names + '} = __req(' + JSON.stringify(spec) + ');'],
     // import x from "spec"  （兼容 CJS：没有 default 就用模块本身）
     [new RegExp(SEP + WS + '*import' + WS + '+' + ID + WS + '+from' + WS + '*' + Q + '(' + NQ + '+)' + Q, 'g'),
-      (m, sep, name, spec) => sep + 'const ' + name + ' = (function(m){return m && m.default ? m.default : m;})(__req(' + JSON.stringify(spec) + '));'],
+      (m, sep, name, spec) => sep + ';const ' + name + ' = (function(m){return m && m.default ? m.default : m;})(__req(' + JSON.stringify(spec) + '));'],
     // import * as ns from "spec"
     [new RegExp(SEP + WS + '*import' + WS + '*' + BS + '*' + WS + '*as' + WS + '+([^' + WS + ',{}]+)' + WS + '+from' + WS + '*' + Q + '(' + NQ + '+)' + Q, 'g'),
-      (m, sep, name, spec) => sep + 'const ' + name + ' = __req(' + JSON.stringify(spec) + ');'],
+      (m, sep, name, spec) => sep + ';const ' + name + ' = __req(' + JSON.stringify(spec) + ');'],
     // import "spec"
-    [new RegExp(SEP + WS + '*import' + WS + '*' + Q + '(' + NQ + '+)' + Q, 'g'),
-      (m, sep, spec) => sep + '__req(' + JSON.stringify(spec) + ');'],
+    [new RegExp('(^|[;' + NL + '})])' + WS + '*import' + WS + '*' + Q + '(' + NQ + '+)' + Q, 'g'),
+      (m, sep, spec) => sep + ';__req(' + JSON.stringify(spec) + ');'],
     // export default X
-    // default 后面用 * 而不是 +：压缩脚本里常见 `export default{...}`
-    // （没有空格），要求至少一个空格会漏掉，表现为 Unexpected token export。
+    // SEP 可能是 `}`（对象字面量赋值末尾）；直接接 `module` 会形成
+    // `}module.exports...` 语法错误，必须补分号。
     [new RegExp(SEP + WS + '*export' + WS + '+default' + WS + '*', 'g'),
-      (m, sep) => sep + 'module.exports.default = '],
-    // export {...} 抹掉（标识符仍在作用域，我们只关心 __JS_SPIDER__）
-    [new RegExp('export' + WS + '*{[^}]*}' + WS + '*;?', 'g'), () => ';'],
-    // export const/let/var/function/class
-    [new RegExp('export' + WS + '+(const|let|var|function|class)' + WS + '+', 'g'), (m, kw) => kw + ' '],
+      (m, sep) => sep + ';module.exports.default = '],
+    // export {...}（含 as default）：声明仍在作用域，末尾统一挂到 module.exports
+    [new RegExp('export' + WS + '*{([^}]*)}' + WS + '*;?', 'g'),
+      (m, inner) => {
+        for (const part of inner.split(',')) {
+          const bits = part.trim().split(new RegExp(WS + '+as' + WS + '+'))
+          const local = (bits[0] || '').trim()
+          const ext = (bits[1] || '').trim()
+          addExport(local, ext)
+        }
+        return ';'
+      }],
+    // export const/let/var/function/class（含 export async function）
+    [new RegExp('export' + WS + '+(async' + WS + '+function|const|let|var|function|class)' + WS + '+(' + IDENT + ')', 'g'),
+      (m, kw, name) => {
+        addExport(name)
+        return kw + ' ' + name
+      }],
   ]
 
   let out = code
   for (const [re, fn] of rules) out = out.replace(re, fn)
+  if (exported.size) {
+    out += '\n' + Array.from(exported).map((item) => {
+      const i = item.indexOf(':')
+      const ext = item.slice(0, i)
+      const local = item.slice(i + 1)
+      return ext === 'default'
+        ? ';module.exports.default = ' + local + ';'
+        : ';module.exports[' + JSON.stringify(ext) + '] = ' + local + ';'
+    }).join('')
+  }
   return out
 }
 
@@ -386,13 +417,33 @@ function decodeSpecifier(spec) {
   return out
 }
 
-function makeRequire(baseFile) {
-  return (spec) => requireModule(spec, baseFile)
+function makeRequire(baseFile, context) {
+  return (spec) => requireModule(spec, baseFile, context)
 }
 
-function requireModule(rawSpec, baseFile) {
+function requireModule(rawSpec, baseFile, context) {
   let spec = decodeSpecifier(rawSpec)
   if (spec.startsWith('./') || spec.startsWith('../')) {
+    // 远程 ES 模块（qist/gao 的 js.json 大量使用）：按脚本 URL 解析相对路径，
+    // 只允许同源相对导入（脚本本身已经是远端代码，这里不扩大信任域到别的域）。
+    if (baseFile && /^https?:\/\//i.test(baseFile)) {
+      let target
+      try {
+        target = new URL(spec, baseFile).toString()
+      } catch (e) {
+        throw new Error('module url invalid: ' + spec)
+      }
+      if (new URL(target).origin !== new URL(baseFile).origin) {
+        throw new Error('module escapes remote script origin: ' + spec)
+      }
+      const rkey = 'remote:' + target
+      if (moduleCache.has(rkey)) return moduleCache.get(rkey)
+      const res = syncRequest(target, { timeout: 15000 })
+      if (!res.ok) throw new Error('remote import HTTP ' + res.status + ': ' + target)
+      const mod = evalModule(res.text(), target, context)
+      moduleCache.set(rkey, mod)
+      return mod
+    }
     const baseDir = baseFile ? path.dirname(baseFile) : ''
     const marker = `${path.sep}local-packs${path.sep}`
     const mi = baseDir.indexOf(marker)
@@ -405,7 +456,7 @@ function requireModule(rawSpec, baseFile) {
     if (!resolved.startsWith(packRoot + path.sep)) throw new Error('module escapes local pack: ' + spec)
     const cacheKey = 'local:' + resolved
     if (moduleCache.has(cacheKey)) return moduleCache.get(cacheKey)
-    const mod = evalModule(fs.readFileSync(resolved, 'utf8'), resolved)
+    const mod = evalModule(fs.readFileSync(resolved, 'utf8'), resolved, context)
     moduleCache.set(cacheKey, mod)
     return mod
   }
@@ -416,7 +467,7 @@ function requireModule(rawSpec, baseFile) {
     const file = path.join(ASSET_ROOT, rel)
     // 自托管优先：lib/ 下放同名文件就用它（离线、可审计）
     if (fs.existsSync(file)) {
-      const mod = evalModule(fs.readFileSync(file, 'utf8'), file)
+      const mod = evalModule(fs.readFileSync(file, 'utf8'), file, context)
       moduleCache.set(spec, mod)
       return mod
     }
@@ -464,7 +515,7 @@ function requireModule(rawSpec, baseFile) {
       throw new Error('remote import blocked: ' + spec + '（设 DRPY_ALLOW_REMOTE=1 执行，或 DRPY_STRIP_REMOTE=1 跳过）')
     }
     const res = syncRequest(spec, { timeout: 15000 })
-    const mod = evalModule(res.text(), spec)
+    const mod = evalModule(res.text(), spec, context)
     moduleCache.set(spec, mod)
     return mod
   }
@@ -480,6 +531,13 @@ function requireModule(rawSpec, baseFile) {
    * 现在只放行规则真正会用到的库，其余一律抛错。新增依赖要走白名单，
    * 不能靠"反正 require 得到"。
    */
+  // FongMi / CatVod 内置模块名：规则库常用 `import * as BUILTIN from "catvod"`
+  // 再回退到自带垫片；这里给空模块即可（不能抛错，否则整个规则库加载失败）。
+  if (spec === 'catvod') {
+    const key = 'builtin:catvod'
+    if (!moduleCache.has(key)) moduleCache.set(key, {})
+    return moduleCache.get(key)
+  }
   if (!ALLOWED_BARE_MODULES.has(spec)) {
     throw new Error('module not allowed: ' + spec
       + '（drpy 只允许 ' + Array.from(ALLOWED_BARE_MODULES).join(' / ') + '）')
@@ -548,15 +606,26 @@ function withJinja2(cheerio) {
   return out
 }
 
-function evalModule(source, name) {
+function evalModule(source, name, context) {
   // 必须先过 convertEsm：`assets://js/lib/gbk.js` 这类自托管库本身就是 ES 模块
   // （`export function gbkTool(){...}`），直接 new Function 会抛
   // `Unexpected token 'export'`。lib/ 里的文件是可信的，转换后照常执行。
   const code = convertEsm(source)
   const mod = { exports: {} }
+  const req = makeRequire(name, context)
+  /*
+   * 有脚本 vm 上下文时必须在同一 context 里执行模块：qist/gao 的 rulekit
+   * 在顶层检查并调用 host 注入的 pdfh/pdfa/req；在 Node 全局用 new Function
+   * 执行会拿不到这些沙箱全局，报 "rulekit requires pdfh/pdfa"。
+   */
+  if (context) {
+    const wrapped = vm.runInContext(
+      `(function(module, exports, __req, __filename){\n${code}\n;return module.exports;\n})`,
+      context, { filename: name || '<module>', timeout: 15000 })
+    return wrapped(mod, mod.exports, req, name)
+  }
   const fn = new Function('module', 'exports', '__req', '__filename', code)
-  fn(mod, mod.exports, makeRequire(name), name)
-  return mod.exports
+  return fn(mod, mod.exports, req, name)
 }
 
 /** 简单 JSONPath 风格取值：`a.b[0].c` */
@@ -600,6 +669,9 @@ if (!__sp.rstrip) {
     while (i > 0 && set.indexOf(s.charAt(i - 1)) >= 0) i--;
     return s.slice(0, i);
   };
+}
+if (!__sp.contains) {
+  __sp.contains = function (s) { return this.indexOf(String(s)) !== -1; };
 }
 `
 
@@ -749,6 +821,10 @@ function createSandbox(opts) {
   // 可写对象。
   sandbox.myValues = {}
   sandbox.globalThis = sandbox
+  // CatVod 规则生态常用 UA 常量与 contains 全局
+  sandbox.PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36'
+  sandbox.MOBILE_UA = 'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36'
+  sandbox.contains = (a, b) => String(a).indexOf(String(b)) !== -1
   // CatVod 宿主把 crypto-js 挂成全局：不少规则脚本直接写 `CryptoJS.AES...`
   // 而不是 import。不挂就会报 "CryptoJS is not defined"（实测酷云77 的分类）。
   try {
@@ -786,7 +862,7 @@ async function loadSpider(api, ext, opts) {
   const scriptFile = api.startsWith('file://')
     ? require('url').fileURLToPath(api)
     : api
-  const localReq = makeRequire(scriptFile)
+  let localReq = makeRequire(scriptFile)
   // 规则文件（ext 是 URL/路径时）：**我们自己取，再把源码交给 init**。
   //
   // 为什么不交给 drpy2 自己取：它内部 `request()` 的返回形状与宿主实现强相关
@@ -828,6 +904,7 @@ async function loadSpider(api, ext, opts) {
   // 与 `req` 同签名。不挂它就抛 "http is not defined"，整站搜索直接失败。
   if (sandbox.http === undefined) sandbox.http = sandbox.req
   const context = vm.createContext(sandbox)
+  localReq = makeRequire(scriptFile, context)
   // CatVod 的 JS 宿主给 String 加了 Python 风格扩展，drpy2 的 init 第一行就用
   // `rule.host.rstrip("/")`。必须注入到 **vm 上下文内部**——在外面改
   // String.prototype 对 context 里的内建对象无效（两套 realm）。
@@ -925,12 +1002,18 @@ ${code}
  */
 async function httpGetText(url, timeoutMs) {
   if (typeof fetch === 'function') {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!res.ok) throw new Error('HTTP ' + res.status)
-    return await res.text()
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      return await res.text()
+    } catch (e) {
+      // Node 18+ 的 fetch(undici) 在部分代理/IPv6 环境会偶发 fetch failed；
+      // 回退到 sync-fetch（与规则请求同一条网络栈），避免整站加载直接失败。
+      console.warn('[drpy] fetch fallback:', url, e && e.message)
+    }
   }
   const res = syncRequest(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: timeoutMs })
   if (!res.ok) throw new Error('HTTP ' + res.status)
@@ -958,7 +1041,7 @@ async function fetchText(url) {
 async function fetchScript(api) {
   if (api.startsWith('js:')) return api.substring(3)
   if (/^https?:\/\//i.test(api)) {
-    return await httpGetText(api, 20000)
+    return await fetchText(api)
   }
   if (api.startsWith('file://')) {
     const p = require('url').fileURLToPath(api)

@@ -123,6 +123,8 @@ export interface HomeResult {
   /** 后端失败时的可读原因（例如缺 Node 运行时/需要登录） */
   msg?: string
   code?: number
+  /** 源站返回空 body（区别于正常无内容的 `{list:[]}`） */
+  srcEmpty?: boolean
 }
 
 export interface FilterGroup {
@@ -140,6 +142,7 @@ export interface CategoryResult {
   /** 后端给出的可读提示（如需要登录） */
   msg?: string
   code?: number
+  srcEmpty?: boolean
 }
 
 export interface DetailResult {
@@ -147,12 +150,16 @@ export interface DetailResult {
   /** 后端给的可读原因（code=-1 时），例如「加密接口，本构建不支持」 */
   msg?: string
   code?: number
+  srcEmpty?: boolean
 }
 
 export interface SearchResult {
   list?: VodItem[]
   page?: number | string
   pagecount?: number
+  msg?: string
+  code?: number
+  srcEmpty?: boolean
 }
 
 export interface PlayResult {

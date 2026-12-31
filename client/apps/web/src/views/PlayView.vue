@@ -78,6 +78,8 @@ import { explainDiagnosis } from '@/ai/llm'
 import { CAUSE_LABEL, type Diagnosis } from '@/ai/diagnose'
 import { isPlayErrorPayload, shouldTranscode, type PlayErrorKind, type PlayErrorPayload, type PlayFailure, createPlayFailure, errorDetail } from '@/components/player/playError'
 import { logEvent } from '@/api/logs'
+import { showToast } from '@/stores/toast'
+import { normalizeSourceError } from '@/utils/sourceError'
 import { appVersion } from '@/stores/appUpdate'
 import PanLoginDialog from '@/components/common/PanLoginDialog.vue'
 import type { PlayResult, SeriesInfo, VodItem } from '@/api/types'
@@ -1545,7 +1547,9 @@ async function load() {
     play.value = r
     if (r.series) seriesInfo.value = r.series
     if (r.msg && r.url) {
-      lastResolveWarning.value = r.msg
+      const warn = normalizeSourceError(r.msg, { fallback: '该线路解析存在异常' })
+      lastResolveWarning.value = warn
+      showToast(warn, { kind: 'error', duration: 3000 })
       logEvent('warn', 'play', `[PLAY_RESOLVE_WARNING] ${r.msg.slice(0, 200)}`)
     } else {
       lastResolveWarning.value = ''
@@ -3582,12 +3586,16 @@ const hopError = ref('')
  */
 const lastPlayKind = ref<PlayErrorKind | ''>('')
 
+let lastFailureToastText = ''
+let lastFailureToastAt = 0
 function finalizePlayFailure(
   f: PlayFailure,
   opts: { source?: 'fetch' | 'play'; hop?: string } = {},
 ): PlayFailure {
+  const userMessage = normalizeSourceError(f.userMessage, { fallback: '播放失败，请稍后重试' })
   const withTrace: PlayFailure = {
     ...f,
+    userMessage,
     line: f.line || flag.value,
     traceId: f.traceId || currentTraceId() || undefined,
   }
@@ -3597,6 +3605,13 @@ function finalizePlayFailure(
   lastPlayKind.value = withTrace.kind
   playError.value = withTrace.userMessage
   hopError.value = opts.hop || ''
+  // 页面错误态之外复用全局 Toast（与设置页同一套），同一失败 1.5 秒内不重复弹
+  const now = Date.now()
+  if (withTrace.userMessage !== lastFailureToastText || now - lastFailureToastAt > 1500) {
+    lastFailureToastText = withTrace.userMessage
+    lastFailureToastAt = now
+    showToast(withTrace.userMessage, { kind: 'error', duration: 3000 })
+  }
   // 最终失败只记一条本地事件 + 一条后端日志；两边文本/级别必须一致，
   // 合并视图按同文回显去重，避免同一故障显示成 error + warn 两条。
   const summary = (`[${withTrace.code}] ${withTrace.userMessage}`

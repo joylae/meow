@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const compat = require('../lib/compat.js')
-const { createSandbox, runQuery } = require('../host.js')
+const { createSandbox, runQuery, loadSpider } = require('../host.js')
 
 let pass = 0
 let fail = 0
@@ -163,6 +163,24 @@ async function main() {
     check('req buffer=1 返回 Uint8Array', u8 instanceof Uint8Array && u8.length === 6 && u8[3] === 250)
   } finally {
     child.kill()
+  }
+
+  // ---------------------------------------------------------------- ESM 规则
+  // 回归：对象字面量赋值后紧跟 `export default` 曾被换成 `}module.exports...`，
+  // 报 "Unexpected identifier 'module'"; `export async function` 也曾漏转换。
+  const esmSrc = [
+    "var rule={title:'t', host:'https://example.invalid'};",
+    'export async function helper(){ return 1 }',
+    'export const extra = 2',
+    'export default { homeContent(){ return JSON.stringify({class:[]}) } }',
+  ].join('\n')
+  try {
+    const sp = await loadSpider('js:' + esmSrc)
+    const home = await sp.homeContent()
+    check('ESM：export default 在对象字面量后 + export async function 可加载',
+      typeof home === 'string' && home.indexOf('"class"') >= 0, String(home).slice(0, 80))
+  } catch (e) {
+    check('ESM：export default 在对象字面量后 + export async function 可加载', false, e && e.message)
   }
 
   console.log('')

@@ -969,6 +969,16 @@ public final class HealthRoutes {
         return DataPaths.file("site-health.json");
     }
 
+    /** 同步删掉内存与磁盘上的站点健康记录（导入替换/站点被移除时用）。 */
+    public static synchronized void pruneKeys(java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        boolean dirty = false;
+        for (String k : keys) {
+            if (k != null && HEALTH.remove(k) != null) dirty = true;
+        }
+        if (dirty) saveQuietly();
+    }
+
     /**
      * 清空全部源健康记录（含跳过/降档/降级标记），并落盘。
      *

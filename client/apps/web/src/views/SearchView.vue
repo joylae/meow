@@ -74,6 +74,8 @@ import { logEvent } from '@/api/logs'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
 import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
+import { showToast } from '@/stores/toast'
+import { normalizeSourceError } from '@/utils/sourceError'
 import PosterCard from '@/components/common/PosterCard.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
@@ -960,8 +962,17 @@ async function run(force = false, retry = 0, silent = false, resumeTaskId = '') 
           : list.value.length
             ? 2
             : 1
-      if (!list.value.length && !silent) error.value = '该站点没有找到结果'
-      else if (list.value.length) maybeRevealResults()
+      if (!list.value.length && !silent) {
+        const text = r.msg
+          ? normalizeSourceError(r.msg, { fallback: '该站点搜索失败，请稍后重试' })
+          : r.srcEmpty
+            ? '该源返回了空数据（可能已失效或无结果）'
+            : r.code != null && r.code < 0
+              ? '该站点搜索失败，请稍后重试'
+              : '该站点没有找到相关内容'
+        error.value = text
+        showToast(text, { kind: 'error', duration: 2600 })
+      } else if (list.value.length) maybeRevealResults()
       endTrace(list.value.length > 0, list.value.length ? undefined : 'SEARCH_EMPTY')
     } else {
       /*
@@ -1101,11 +1112,12 @@ async function run(force = false, retry = 0, silent = false, resumeTaskId = '') 
        * 把"后端出错"误报成"没搜到"。
        */
       if (lastError) {
-        error.value = groups.value.length
-          ? `部分结果已返回，但搜索任务出错：${networkErrorText(lastError, '重新搜索')}`
-          : `搜索失败：${networkErrorText(lastError, '重新搜索')}`
+        const text = normalizeSourceError(lastError, { fallback: '搜索任务出错，请重新搜索' })
+        error.value = groups.value.length ? `部分结果已返回：${text}` : text
+        if (!silent) showToast(error.value, { kind: 'error', duration: 3000 })
       } else if (!groups.value.length && !silent) {
-        error.value = '所有站点都没有找到结果'
+        error.value = '所有站点都没有找到相关内容'
+        showToast(error.value, { kind: 'error', duration: 2800 })
       }
     }
   } catch (e: any) {
@@ -1129,6 +1141,7 @@ async function run(force = false, retry = 0, silent = false, resumeTaskId = '') 
       return run(force, retry + 1, silent)
     }
     error.value = networkErrorText(e, '重新搜索')
+    showToast(error.value, { kind: 'error', duration: 3000 })
   } finally {
     if (runId === runSeq) {
       loading.value = false
@@ -1219,7 +1232,10 @@ async function loadMore() {
     // 翻过的页记进会话缓存：返回搜索页时停在同一页
     saveSearchSnap()
   } catch (e: any) {
-    if (runId === runSeq) moreError.value = e?.message || String(e)
+    if (runId === runSeq) {
+      moreError.value = normalizeSourceError(e, { fallback: '加载下一页失败，请稍后重试' })
+      showToast(moreError.value, { kind: 'error', duration: 2600 })
+    }
   } finally {
     if (runId === runSeq) loadingMore.value = false
   }

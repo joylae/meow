@@ -24,6 +24,25 @@ public class Uri {
   }
   public String getHost() { return null; }
   public String getPath() { return null; }
+  public String getLastPathSegment() {
+    String p = raw;
+    int q = p.indexOf('?');
+    if (q >= 0) p = p.substring(0, q);
+    int h = p.indexOf('#');
+    if (h >= 0) p = p.substring(0, h);
+    while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+    int i = p.lastIndexOf('/');
+    String seg = i >= 0 ? p.substring(i + 1) : p;
+    return seg.isEmpty() ? null : seg;
+  }
+  public java.util.List<String> getPathSegments() {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    String p = raw;
+    int q = p.indexOf('?');
+    if (q >= 0) p = p.substring(0, q);
+    for (String s : p.split("/")) if (!s.isEmpty()) out.add(s);
+    return out;
+  }
   public String toString() { return raw; }
   public static class Builder { public Builder scheme(String s){return this;} public Builder authority(String s){return this;} public Builder path(String s){return this;} public Builder appendQueryParameter(String k,String v){return this;} public Uri build(){return new Uri();} }
 }

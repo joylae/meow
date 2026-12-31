@@ -140,8 +140,17 @@ public final class GuardServeMain {
                     JSONObject b = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
                     resp = call(spider(site, ext), action, b, site);
                 } catch (Throwable t) {
-                    System.out.println("[serve] " + site + "/" + action + " FAIL " + t);
-                    resp = "{\"list\":[],\"msg\":\"guard: " + esc(String.valueOf(t)) + "\"}";
+                    Throwable root = t;
+                    int depth = 0;
+                    while (root.getCause() != null && root.getCause() != root && depth++ < 8) root = root.getCause();
+                    String detail = root.getClass().getSimpleName()
+                            + (root.getMessage() == null ? "" : ": " + root.getMessage());
+                    System.out.println("[serve] " + site + "/" + action + " FAIL " + t + " root=" + detail);
+                    StackTraceElement[] st = root.getStackTrace();
+                    for (int i = 0; i < Math.min(st.length, 8); i++) {
+                        System.out.println("    at " + st[i]);
+                    }
+                    resp = "{\"list\":[],\"msg\":\"guard: " + esc(detail) + "\"}";
                 }
                 if (resp == null || resp.trim().isEmpty()) {
                     System.out.println("[serve] " + site + "/" + action + " EMPTY");

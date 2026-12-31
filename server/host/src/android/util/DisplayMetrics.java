@@ -4,4 +4,7 @@ public class DisplayMetrics {
   public int heightPixels = 1080;
   public float density = 1f;
   public int densityDpi = 160;
+  public float scaledDensity = 1f;
+  public float xdpi = 160f;
+  public float ydpi = 160f;
 }

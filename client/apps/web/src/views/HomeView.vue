@@ -31,6 +31,8 @@ import { cacheDrop, cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
 import { listBiliDisliked } from '@/utils/biliInteract'
 import { missingRuntimeFromMessage, runtimeSetupForShell, type MissingRuntime } from '@/utils/runtimeError'
+import { showToast } from '@/stores/toast'
+import { normalizeSourceError } from '@/utils/sourceError'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
 useReturnRestore('home')
@@ -207,6 +209,12 @@ function syncTvLargeViewport() {
 }
 /** 后端可用才渲染内容；离线时整块让位给 App 层的离线卡（避免双份错误） */
 const online = computed(() => store.online)
+// 首页各类加载失败（空数据/超时/缺运行时等）除了页面错误态，也弹全局 Toast 提醒
+watch(error, (msg) => {
+  if (!msg || !online.value) return
+  const text = normalizeSourceError(msg, { fallback: msg })
+  showToast(text, { kind: 'error', duration: 2800 })
+})
 /** 首屏启动中：显示骨架而不是空白（旧实现 site 为空时直接 return，连骨架都没有） */
 const starting = computed(() => store.phase === 'boot' || store.phase === 'starting')
 /** 后端活着但站点表拿不到：显示可重试错误，不要误报成"没源" */

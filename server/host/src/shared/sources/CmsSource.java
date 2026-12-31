@@ -80,21 +80,37 @@ public final class CmsSource {
 
     private static final Map<String, Cache> CACHE = new ConcurrentHashMap<>();
 
+    /**
+     * 上一次 HTTP 请求的失败原因（仅当前线程消费）。
+     *
+     * <p>采集站网络失败/超时/非 JSON 时，过去直接返回 `{"list":[]}`，
+     * 前端只能当成"这个词没搜到"，用户看不到超时/403/格式异常提示。
+     * 这里把友好原因带出来，invoke 在结果为空（或 home 只有兜底 tab）时
+     * 写入 `code:-1,msg`，与 jar/drpy 源走同一套错误契约。
+     */
+    private static final ThreadLocal<String> LAST_FAIL = new ThreadLocal<>();
+
     private static final class Cache {
         final long at = System.currentTimeMillis();
         final String home;
         final String filterParam;
         /** 探测失败（网络）用短 TTL：不能把"这次没连上"当成"这个站不支持分类"记 10 分钟 */
         final long ttl;
+        final String err;
 
         Cache(String home, String filterParam) {
-            this(home, filterParam, TTL_MS);
+            this(home, filterParam, TTL_MS, null);
         }
 
         Cache(String home, String filterParam, long ttl) {
+            this(home, filterParam, ttl, null);
+        }
+
+        Cache(String home, String filterParam, long ttl, String err) {
             this.home = home;
             this.filterParam = filterParam;
             this.ttl = ttl;
+            this.err = err;
         }
 
         boolean alive() {
@@ -118,11 +134,39 @@ public final class CmsSource {
     /** 重载：readMs &gt; 0 时仅本次调用使用该读超时（内置红果源用）。 */
     public static String invoke(String apiBase, String action, String body, int readMs) {
         if (readMs > 0) READ_MS_OVERRIDE.set(readMs);
+        LAST_FAIL.remove();
         try {
-            return invokeInner(apiBase, action, body);
+            String out = invokeInner(apiBase, action, body);
+            return withFailure(action, out);
         } finally {
+            LAST_FAIL.remove();
             READ_MS_OVERRIDE.remove();
         }
+    }
+
+    /** 把本次请求失败原因附加到空结果上，让前端能弹规范化提示。 */
+    private static String withFailure(String action, String out) {
+        String err = LAST_FAIL.get();
+        if (err == null || out == null) return out;
+        try {
+            JSONObject o = new JSONObject(out);
+            boolean meaningful;
+            if ("home".equals(action)) {
+                meaningful = false;
+            } else if ("play".equals(action)) {
+                meaningful = !o.optString("url", "").trim().isEmpty();
+            } else {
+                JSONArray a = o.optJSONArray("list");
+                meaningful = a != null && a.length() > 0;
+            }
+            if (!meaningful) {
+                o.put("code", -1);
+                o.put("msg", err);
+                return o.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     private static String invokeInner(String apiBase, String action, String body) {
@@ -170,6 +214,7 @@ public final class CmsSource {
             }
         } catch (Throwable t) {
             // 源站挂了是常态（57/69 存活），不能让一条错误把整轮搜索打挂
+            LAST_FAIL.set("源站请求失败，请稍后重试");
             return "{\"list\":[]}";
         }
     }
@@ -178,6 +223,8 @@ public final class CmsSource {
 
     private static String home(String base) throws Exception {
         Cache c = probe(base);
+        LAST_FAIL.remove();
+        if (c.err != null) LAST_FAIL.set(c.err);
         return c.home;
     }
 
@@ -305,11 +352,13 @@ public final class CmsSource {
          *   表现是首页只有"最新更新"一个 tab。
          */
         JSONObject first = get(base, "ac=list&pg=1");
+        String firstErr = LAST_FAIL.get();
         JSONArray classes = first == null ? null : first.optJSONArray("class");
         if (classes == null || classes.length() == 0) {
             // 连不上、或这个站不返回 class：只能给"最新更新"，至少别让首页整行空着。
             // 网络失败用短 TTL，避免一次超时把"分类不可用"记 10 分钟。
-            Cache only = new Cache(homeJson(null, false), null, first == null ? FAIL_TTL_MS : TTL_MS);
+            Cache only = new Cache(homeJson(null, false), null,
+                    first == null ? FAIL_TTL_MS : TTL_MS, firstErr);
             /*
              * 内置红果（invoke 传了 readMs）走本机 Node 门面，首启 Node 还没监听时
              * 会瞬时 ConnectException；这里若把单标签兜底缓存 60 秒，随后 category
@@ -522,6 +571,7 @@ public final class CmsSource {
 
     private static JSONObject get(String base, String query) {
         HttpURLConnection c = null;
+        LAST_FAIL.remove();
         try {
             URL u = new URL(base + "/?" + query);
             c = (HttpURLConnection) core.Outbound.open(u);
@@ -539,6 +589,13 @@ public final class CmsSource {
                  * 看上去像源没内容，实际是请求被拒）。
                  */
                 core.LogBuffer.warn("cms", base + " HTTP " + code + " q=" + query);
+                LAST_FAIL.set(code == 401 || code == 403
+                        ? "源站拒绝访问（HTTP " + code + "），该源可能已失效"
+                        : code == 404
+                        ? "源站资源不存在（HTTP 404）"
+                        : code >= 500
+                        ? "源站服务异常（HTTP " + code + "）"
+                        : "源站请求失败（HTTP " + code + "）");
                 return null;
             }
             byte[] bytes;
@@ -567,8 +624,23 @@ public final class CmsSource {
                 try {
                     return new JSONObject(new String(bytes, Charset.forName("GBK")));
                 } catch (Throwable still) {
+                    String rawText = text.trim();
                     String head = new String(bytes, 0, Math.min(bytes.length, 80), StandardCharsets.UTF_8);
                     core.LogBuffer.warn("cms", base + " 非 JSON（" + bytes.length + "B）: " + head);
+                    // 采集站常见人话响应：不是 JSON，但直接说明了原因，不能笼统说"格式异常"
+                    if (!rawText.isEmpty() && rawText.length() <= 80
+                            && rawText.indexOf('<') < 0 && hasCjk(rawText)) {
+                        if (rawText.contains("暂不支持搜索")) {
+                            LAST_FAIL.set("该源暂不支持搜索");
+                        } else if (rawText.contains("频繁") || rawText.contains("稍后再试")
+                                || rawText.contains("验证码") || rawText.contains("访问受限")) {
+                            LAST_FAIL.set("源站访问受限，请稍后重试");
+                        } else {
+                            LAST_FAIL.set("源站返回：" + rawText.replaceAll("\\s+", " "));
+                        }
+                    } else {
+                        LAST_FAIL.set("源站返回的数据格式异常");
+                    }
                     return null;
                 }
             }
@@ -596,10 +668,20 @@ public final class CmsSource {
              * host:port 记一笔，设置页的「出站体检」就能把超时端口列出来。
              */
             core.EgressStats.recordFromUrl(base, t, "CMS");
+            LAST_FAIL.set(failureReason(t));
             return null;
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    private static String failureReason(Throwable t) {
+        if (t instanceof java.net.SocketTimeoutException) return "源站响应超时，请稍后重试";
+        if (t instanceof java.net.UnknownHostException) return "网络连接失败，请检查网络或稍后重试";
+        if (t instanceof java.net.ConnectException) return "无法连接源站，请稍后重试";
+        if (t instanceof javax.net.ssl.SSLException) return "源站安全连接失败，请稍后重试";
+        if (t instanceof java.io.IOException) return "网络连接失败，请稍后重试";
+        return "源站请求失败，请稍后重试";
     }
 
     /** 是否指向本机运行时（Node 门面/Park 等），冷启动时可能还没 listen。 */
@@ -608,6 +690,14 @@ public final class CmsSource {
         return b.startsWith("http://127.0.0.1:")
                 || b.startsWith("http://localhost:")
                 || b.startsWith("http://[::1]:");
+    }
+
+    private static boolean hasCjk(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4e00 && c <= 0x9fff) return true;
+        }
+        return false;
     }
 
     private static String normalize(String api) {

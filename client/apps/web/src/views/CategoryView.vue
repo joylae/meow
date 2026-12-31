@@ -21,6 +21,8 @@ import PosterCard from '@/components/common/PosterCard.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { normalizeSourceError, showSourceErrorToast } from '@/utils/sourceError'
+import { showToast } from '@/stores/toast'
 
 // 从详情返回时恢复滚动位置（与首页/片库一致）
 useReturnRestore('category')
@@ -151,11 +153,19 @@ async function loadFirst(silent = false) {
     list.value = got
     page.value = Number(r.page || 1)
     pagecount.value = Number(r.pagecount || 0)
-    if (!got.length) error.value = '该分类暂无数据'
-    else error.value = ''
+    if (!got.length) {
+      error.value = r.srcEmpty
+        ? normalizeSourceError('该源返回空数据', { fallback: '该源没有返回内容（可能已失效或无结果）' })
+        : '该分类暂无内容'
+      if (!silent) showToast(error.value, { kind: 'error', duration: 2600 })
+    } else {
+      error.value = ''
+    }
     catSave()
   } catch (e: any) {
-    if (!silent) error.value = e?.message || String(e)
+    if (!silent) {
+      error.value = showSourceErrorToast(e, { fallback: '加载分类失败，请稍后重试' })
+    }
   } finally {
     loading.value = false
   }
@@ -175,7 +185,7 @@ async function loadMore() {
     pagecount.value = Number(r.pagecount || 0)
     catSave()
   } catch (e: any) {
-    error.value = e?.message || String(e)
+    error.value = showSourceErrorToast(e, { fallback: '加载更多失败，请稍后重试' })
   } finally {
     loadingMore.value = false
     await nextTick()

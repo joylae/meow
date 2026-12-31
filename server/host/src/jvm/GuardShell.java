@@ -256,6 +256,7 @@ public final class GuardShell {
                 cp.append(File.pathSeparator).append(helper.getAbsolutePath());
                 int proxyPort = Integer.getInteger("meow.guard.proxyPort", core.Jars.proxyPort());
                 ProcessBuilder pb = new ProcessBuilder(java, "-Dfile.encoding=UTF-8",
+                        "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote",
                         "-cp", cp.toString(), "jvm.GuardServeMain",
                         payload.getAbsolutePath(), String.valueOf(proxyPort),
                         shellJar == null ? "" : shellJar.getAbsolutePath());

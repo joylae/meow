@@ -36,7 +36,18 @@ android {
      */
     sourceSets {
         main {
-            python.srcDirs = [layout.buildDirectory.dir('generated/python')]
+            /*
+             * 第二个根 = generated/python/scripts：
+             * Chaquopy 把所有 Python 源打进 app.imy，导入器只认「源根下的包」；
+             * pyrt.py 里追加的文件系统路径 `.../scripts` 在 zip 里不可用，
+             * 导致 TV 上 `from base.spider import Spider` 报 No module named 'base'
+             *（.78 实测 HDRip/咕噜咕噜4K修复版）；把 scripts 也挂成源根后，
+             * app.imy 根部直接出现 base/ 包，脚本与桌面端/serve 目录保持一致。
+             */
+            python.srcDirs = [
+                layout.buildDirectory.dir('generated/python'),
+                layout.buildDirectory.dir('generated/python/scripts'),
+            ]
         }
     }
 

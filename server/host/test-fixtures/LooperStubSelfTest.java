@@ -1,12 +1,18 @@
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.SystemClock;
 
+import java.util.List;
+import java.util.Collections;
+import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -50,7 +56,7 @@ public final class LooperStubSelfTest {
 
                 // Unprepared thread Handler fallbacks
                 Handler hDefault = new Handler();
-                Handler hNull = new Handler(null);
+                Handler hNull = new Handler((Looper) null);
                 Handler hMyNull = new Handler(Looper.myLooper());
                 check("unprepared Handler() falls back to main looper", hDefault.getLooper() == main1);
                 check("Handler(null) falls back to main looper", hNull.getLooper() == main1);
@@ -127,6 +133,52 @@ public final class LooperStubSelfTest {
         check("sendMessage returns true", h.sendMessage(Message.obtain()));
         check("sendEmptyMessage returns true", h.sendEmptyMessage(0));
         check("all posted runnables executed", latch.await(5, TimeUnit.SECONDS));
+
+        // 6. 消息 what/args 保留、Callback/handleMessage 分发、延迟与 remove 语义
+        check("SystemClock.uptimeMillis exists", SystemClock.uptimeMillis() > 0);
+        final List<Message> delivered = Collections.synchronizedList(new ArrayList<Message>());
+        final CountDownLatch msgLatch = new CountDownLatch(2);
+        Handler cb = new Handler(main1, new Handler.Callback() {
+            @Override
+            public boolean handleMessage(Message msg) {
+                delivered.add(Message.obtain(msg));
+                msgLatch.countDown();
+                return true;
+            }
+        });
+        long t0 = SystemClock.uptimeMillis();
+        cb.sendEmptyMessageDelayed(7, 80L);
+        Message argMsg = Message.obtain(cb, 9, 1, 2, "payload");
+        cb.sendMessageDelayed(argMsg, 20L);
+        cb.sendEmptyMessageDelayed(55, 180L);
+        cb.removeMessages(55);
+        check("removeMessages cancels pending what", !cb.hasMessages(55));
+        check("delayed messages delivered", msgLatch.await(3, TimeUnit.SECONDS));
+        boolean saw7 = false, saw9 = false, saw55 = false;
+        Thread.sleep(220L);
+        synchronized (delivered) {
+            for (Message m : delivered) {
+                if (m.what == 7) saw7 = true;
+                if (m.what == 9 && m.arg1 == 1 && m.arg2 == 2 && "payload".equals(m.obj)) saw9 = true;
+                if (m.what == 55) saw55 = true;
+            }
+        }
+        check("sendEmptyMessageDelayed keeps what", saw7);
+        check("Message.obtain args/obj preserved", saw9);
+        check("removeMessages prevents delivery", !saw55);
+        check("delayed post waits requested time", SystemClock.uptimeMillis() - t0 >= 70L);
+
+        final AtomicInteger ran = new AtomicInteger();
+        cb.postDelayed(new Runnable() { public void run() { ran.incrementAndGet(); } }, 80L);
+        Thread.sleep(25L);
+        check("postDelayed does not run immediately", ran.get() == 0);
+        check("postDelayed runs later", cb.postDelayed(new Runnable() { public void run() {} }, 1L));
+        Thread.sleep(120L);
+        check("postDelayed task executed once", ran.get() == 1);
+
+        Bundle b = new Bundle();
+        b.putString("k", "v");
+        check("Bundle.getString default overload", "v".equals(b.getString("k", "d")) && "d".equals(b.getString("miss", "d")));
 
         if (failed > 0) {
             System.err.println("LooperStubSelfTest FAILED: " + failed);

@@ -58,6 +58,8 @@ import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { currentSeasonNo, hasMultipleSeasons, sortedSeasons } from '@/utils/seriesQueue'
 import { isFnosAppWebView } from '@/compat/shell'
+import { showToast } from '@/stores/toast'
+import { normalizeSourceError, showSourceErrorToast } from '@/utils/sourceError'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
 import { prefetchKey, putPlayPrefetch } from '@/utils/playPrefetch'
 import { useAmbient } from '@/composables/useAmbient'
@@ -1358,16 +1360,26 @@ async function load(silent = false) {
        * 也是 issue #18 的验收口径。只有真的空 list（豆瓣这类）才走搜索兜底。
        */
       if (r.msg) {
-        error.value = r.msg
+        error.value = showSourceErrorToast(r.msg, { fallback: '未获取到详情，请稍后重试' })
         return
       }
       const t = String(route.query.name || '').trim()
       if (t) {
+        const shortTitle = t.length > 16 ? `${t.slice(0, 16)}…` : t
         fallbackTitle.value = t
+        showToast(
+          r.srcEmpty
+            ? `该源返回空数据，已为你搜索「${shortTitle}」`
+            : `该源未返回详情，已为你搜索「${shortTitle}」`,
+          { kind: 'error', duration: 3000 },
+        )
         void router.replace({ name: 'search', query: { wd: t } })
         return
       }
-      error.value = '未获取到详情'
+      error.value = showSourceErrorToast(
+        r.srcEmpty ? '该源返回空数据' : '未获取到详情',
+        { fallback: '未获取到详情，请稍后重试' },
+      )
       return
     }
     // 上游 vod_name 可能是 `id$$$片名$$$海报$$$备注` 的打包串（实测「荐片」）。
@@ -1380,7 +1392,8 @@ async function load(silent = false) {
     // 记住这次详情：返回详情页先渲染，再静默刷新（见 restoreDetail）
     cacheSet(detailKey(site, id), { v, lines: lines.value })
     if (!lines.value.length) {
-      error.value = '该片暂无播放源'
+      error.value = normalizeSourceError('该片暂无播放源', { fallback: '该源未提供播放线路' })
+      showToast('该源未提供播放线路，正在查找其他源', { kind: 'error', duration: 2800 })
       // 没有播放源 → 主动找「其他源」，空态直接给能播的清单（2026-11-30）
       void loadOtherSources()
     }
@@ -1410,7 +1423,9 @@ async function load(silent = false) {
     void loadCredits()
     maybePrefetchFirstDanmaku(v.vod_name || '')
   } catch (e: any) {
-    if (!silent) error.value = e?.message || String(e)
+    if (!silent) {
+      error.value = showSourceErrorToast(e, { fallback: '加载详情失败，请稍后重试' })
+    }
   } finally {
     if (!silent) loading.value = false
   }
