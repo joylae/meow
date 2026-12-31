@@ -910,6 +910,24 @@ export interface SpeakerVoiceCommandInfo {
   device?: { name?: string; provider?: string }
 }
 
+export interface SpeakerVoiceHistoryEntry {
+  kind?: 'command' | 'reply' | string
+  at?: number
+  conversationTime?: number
+  eventId?: number
+  device?: string
+  raw?: string
+  type?: string
+  query?: string
+  status?: 'pending' | 'ok' | 'fail' | 'ignored' | 'expired' | string
+  result?: string
+  xiaomiReply?: string
+  text?: string
+  ok?: boolean
+  error?: string
+  updatedAt?: number
+}
+
 export interface SpeakerVoiceStatus {
   ok?: boolean
   enabled: boolean
@@ -922,6 +940,7 @@ export interface SpeakerVoiceStatus {
   deviceCount?: number
   pollIntervalMs?: number
   lastCommand?: SpeakerVoiceCommandInfo | null
+  history?: SpeakerVoiceHistoryEntry[]
 }
 
 export interface SpeakerVoiceEvent {
@@ -979,5 +998,12 @@ export function speakOnXiaomi(device: SpeakerDevice, text: string) {
   return req<{ ok: boolean; msg?: string; waitedMs?: number }>('/api/speaker/voice/speak', {
     method: 'POST',
     body: JSON.stringify({ device, text }),
+  })
+}
+
+export function clearSpeakerVoiceHistory() {
+  return req<SpeakerVoiceStatus>('/api/speaker/voice/history/clear', {
+    method: 'POST',
+    body: JSON.stringify({}),
   })
 }

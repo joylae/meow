@@ -12,6 +12,7 @@ import {
   type SpeakerDevice,
   type SpeakerVoiceCommandInfo,
   type SpeakerVoiceEvent,
+  type SpeakerVoiceHistoryEntry,
   type SpeakerVoiceStatus,
 } from '@/api/music'
 import {
@@ -41,6 +42,7 @@ export const speakerVoiceUi = reactive({
   pendingEvents: 0,
   lastError: '',
   lastCommand: null as SpeakerVoiceCommandInfo | null,
+  history: [] as SpeakerVoiceHistoryEntry[],
   deviceCount: 0,
 })
 
@@ -61,6 +63,7 @@ function applyStatus(st: SpeakerVoiceStatus) {
   speakerVoiceUi.pendingEvents = Number(st.pendingEvents || 0)
   speakerVoiceUi.lastError = st.lastError || ''
   speakerVoiceUi.lastCommand = st.lastCommand || null
+  speakerVoiceUi.history = Array.isArray(st.history) ? st.history : []
   speakerVoiceUi.deviceCount = Number(st.deviceCount || 0)
   active = !!(st.enabled && st.loggedIn)
 }

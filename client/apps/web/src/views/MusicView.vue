@@ -32,6 +32,7 @@ import {
   fetchMusicResolvers,
   fetchLyrics,
   fetchMuseStatus,
+  clearSpeakerVoiceHistory,
   fetchOnlineMeta,
   fetchSpeakerConfig,
   fetchXiaomiDevices,
@@ -75,6 +76,7 @@ import {
   type OnlineChartRef,
   type SpeakerConfigState,
   type SpeakerDevice,
+  type SpeakerVoiceHistoryEntry,
   type UserPlaylistItem,
   type XiaomiLoginState,
   type XiaomiSpeakerStatus,
@@ -927,8 +929,9 @@ const diagPlatforms = computed(() => {
 })
 const diagRecentLogs = computed(() => {
   const r = (diag.value?.recentLogs || {}) as Record<string, { at: number; level: string; text: string }[]>
-  const rows = [...(r.music || []), ...(r.lx || []), ...(r.ktv || [])]
-  return rows.slice(-8).reverse()
+  const rows = [...(r.music || []), ...(r.lx || []), ...(r.ktv || []), ...(r.speaker || [])]
+  rows.sort((a, b) => (a.at || 0) - (b.at || 0))
+  return rows.slice(-10).reverse()
 })
 const diagMetrics = computed(() => (diag.value?.metrics || {}) as Record<string, number>)
 async function copyDiagnostics() {
@@ -1361,12 +1364,13 @@ async function loadCharts(type = chartType.value, force = false) {
   }
 }
 
-function playChartAt(index: number) {
+function playChartAt(index: number, deferOpen = false) {
   const t = chartItems.value[index]
   if (!t) return
   if (!canPlayOnline(t)) return
   const list = chartItems.value.map((x) => ({ ...x, online: true }) as PlayableTrack)
-  nowOpen.value = true
+  if (deferOpen) openNowDeferred()
+  else openNow()
   void playTrack({ ...list[index] }, list, index)
 }
 
@@ -1523,9 +1527,10 @@ function canPlayOnline(track: MusicTrack): boolean {  if (track.lxCapable && !tr
   return true
 }
 
-function playOnline(track: MusicTrack) {
+function playOnline(track: MusicTrack, deferOpen = false) {
   if (!canPlayOnline(track)) return
-  nowOpen.value = true
+  if (deferOpen) openNowDeferred()
+  else openNow()
   void playTrack({ ...track, online: true })
 }
 
@@ -2000,10 +2005,28 @@ const viaText = computed(() => {
   return c.online ? c.sourceLabel || '在线源' : c.sourceName || '本地曲库'
 })
 
+let nowOpenTimer: ReturnType<typeof setTimeout> | null = null
+/** 鼠标行单击立即起播，但延迟约 240ms 再打开播放台：给双击留出判定窗口，避免第一次点击后遮罩挡住第二次点击。 */
+let lastSongRowPlayAt = 0
+function clearNowOpenTimer() {
+  if (nowOpenTimer) {
+    clearTimeout(nowOpenTimer)
+    nowOpenTimer = null
+  }
+}
 function openNow() {
+  clearNowOpenTimer()
   nowOpen.value = true
 }
+function openNowDeferred() {
+  clearNowOpenTimer()
+  nowOpenTimer = setTimeout(() => {
+    nowOpenTimer = null
+    nowOpen.value = true
+  }, 240)
+}
 function closeNow() {
+  clearNowOpenTimer()
   outputOpen.value = false
   nowOpen.value = false
   if (route.query.now === '1') {
@@ -2011,6 +2034,11 @@ function closeNow() {
     delete q.now
     void router.replace({ path: '/music', query: q })
   }
+}
+function onNowMaskClick() {
+  // 双击歌曲行的第二次点击可能落在刚弹出的遮罩上：短暂忽略遮罩关闭，播放台保持打开。
+  if (Date.now() - lastSongRowPlayAt < 500) return
+  closeNow()
 }
 
 // ------------------------------------------------------------ 音响输出（DLNA / 小爱）
@@ -2223,6 +2251,60 @@ function toggleOutputPanel() {
   if (outputOpen.value && !speakerDevices.value.length) void loadSpeakerDevices(true)
 }
 
+const speakerVoiceHistory = computed<SpeakerVoiceHistoryEntry[]>(() => speakerVoiceUi.history || [])
+const speakerVoiceRecent = computed(() => speakerVoiceHistory.value.slice(-30).reverse())
+
+function formatVoiceLogTime(ts?: number) {
+  if (!ts) return '--:--:--'
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+function speakerHistoryLine(h: SpeakerVoiceHistoryEntry): string {
+  const device = h.device ? `「${h.device}」` : ''
+  if (h.kind === 'reply') {
+    const text = h.text || ''
+    if (h.ok === false) return `${device}回复“${text}”失败${h.error ? '：' + h.error : ''}`
+    return `${device}回复“${text}”`
+  }
+  const raw = h.raw || h.query || ''
+  const st = h.status || (h.ok ? 'ok' : 'pending')
+  const xiaomi = h.xiaomiReply ? `（小爱原回复：${h.xiaomiReply.slice(0, 160)}）` : ''
+  if (st === 'pending') return `${device}口令“${raw}” → 等待 App 执行${xiaomi}`
+  if (st === 'ignored') return `${device}口令“${raw}” → 已忽略：${h.result || '未命中猫窝口令'}${xiaomi}`
+  if (st === 'expired') return `${device}口令“${raw}” → ${h.result || '已过期未执行'}${xiaomi}`
+  if (st === 'ok') return `${device}口令“${raw}” → ${h.result || '已执行'}${xiaomi}`
+  if (st === 'fail') return `${device}口令“${raw}” → 失败：${h.result || '未知错误'}${xiaomi}`
+  return `${device}口令“${raw}”${xiaomi}`
+}
+
+async function clearVoiceHistory() {
+  if (!speakerVoiceHistory.value.length) return
+  try {
+    const st = await clearSpeakerVoiceHistory()
+    if (st && Array.isArray(st.history)) speakerVoiceUi.history = st.history
+    else await refreshSpeakerVoiceBridgeStatus()
+    toast('语音记录已清空')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '清空语音记录失败')
+  }
+}
+
+async function copySpeakerVoiceHistory() {
+  if (!speakerVoiceHistory.value.length) {
+    toast('暂无可复制的语音记录')
+    return
+  }
+  const text = JSON.stringify(
+    { copiedAt: new Date().toISOString(), entries: speakerVoiceHistory.value },
+    null,
+    2,
+  )
+  const ok = await copyText(text)
+  toast(ok ? '语音记录已复制' : '复制失败')
+}
+
 async function toggleVoiceBridge() {
   if (voiceBusy.value) return
   voiceBusy.value = true
@@ -2318,11 +2400,60 @@ async function downloadCurrent() {
   }
 }
 
-function playFromLibrary(track: MusicTrack, list: MusicTrack[] = tracks.value) {
+function playFromLibrary(track: MusicTrack, list: MusicTrack[] = tracks.value, deferOpen = false) {
   const idx = list.findIndex((t) => t.id === track.id)
   const queue: PlayableTrack[] = list.map((t) => ({ ...t }))
-  nowOpen.value = true
+  if (deferOpen) openNowDeferred()
+  else openNow()
   void playTrack({ ...track }, queue, idx >= 0 ? idx : 0)
+}
+
+function isRowControlTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('button, a, input, label, select, textarea')
+}
+function activateSongRowDblclick(e: MouseEvent, play: () => void) {
+  if (isRowControlTarget(e.target)) return
+  openNow()
+  if (Date.now() - lastSongRowPlayAt > 600) {
+    lastSongRowPlayAt = Date.now()
+    play()
+  }
+}
+function onLibraryRowClick(e: MouseEvent, t: MusicTrack) {
+  if (e.detail > 1) return
+  lastSongRowPlayAt = Date.now()
+  playFromLibrary(t, tracks.value, true)
+}
+function onLibraryRowDblclick(e: MouseEvent, t: MusicTrack) {
+  activateSongRowDblclick(e, () => playFromLibrary(t, tracks.value))
+}
+function onOnlineRowClick(e: MouseEvent, t: MusicTrack) {
+  if (e.detail > 1) return
+  lastSongRowPlayAt = Date.now()
+  playOnline(t, true)
+}
+function onOnlineRowDblclick(e: MouseEvent, t: MusicTrack) {
+  activateSongRowDblclick(e, () => playOnline(t))
+}
+function onChartRowClick(e: MouseEvent, i: number) {
+  if (e.detail > 1) return
+  lastSongRowPlayAt = Date.now()
+  playChartAt(i, true)
+}
+function onChartRowDblclick(e: MouseEvent, i: number) {
+  activateSongRowDblclick(e, () => playChartAt(i))
+}
+function onTrackListRowClick(e: MouseEvent, t: MusicTrack, list: MusicTrack[]) {
+  if (e.detail > 1) return
+  lastSongRowPlayAt = Date.now()
+  playFromLibrary(t, list, true)
+}
+function onTrackListRowDblclick(e: MouseEvent, t: MusicTrack, list: MusicTrack[]) {
+  activateSongRowDblclick(e, () => playFromLibrary(t, list))
+}
+function onQueueRowDblclick(e: MouseEvent, qi: number) {
+  if (isRowControlTarget(e.target)) return
+  playQueueItem(qi)
 }
 
 function playFavorites() {
@@ -2531,7 +2662,7 @@ onBeforeUnmount(() => {
               </button>
               <span class="music-note">点击行首方框选择，可批量操作</span>
             </div>
-            <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id, selected: selectedIds.includes(t.id) }" @click="playFromLibrary(t)">
+            <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id, selected: selectedIds.includes(t.id) }" @click="onLibraryRowClick($event, t)" @dblclick="onLibraryRowDblclick($event, t)">
               <label class="music-row-check" title="选择" @click.stop>
                 <input type="checkbox" :checked="selectedIds.includes(t.id)" @change="toggleSelectTrack(t.id)" />
               </label>
@@ -2668,7 +2799,7 @@ onBeforeUnmount(() => {
           <p class="music-empty-hint">换一个关键词、切换平台筛选，或检查当前网络与 Node 运行时 / 洛雪源状态。</p>
         </div>
         <div v-else class="music-list card-panel">
-          <div v-for="t in filteredOnlineItems" :key="t.id" class="music-row" @click="playOnline(t)">
+          <div v-for="t in filteredOnlineItems" :key="t.id" class="music-row" @click="onOnlineRowClick($event, t)" @dblclick="onOnlineRowDblclick($event, t)">
             <button type="button" class="music-row-play" title="播放" @click.stop="playOnline(t)">▶</button>
             <img v-if="t.coverUrl" :src="t.coverUrl" class="music-cover-sm" alt="" loading="lazy" />
             <div v-else class="music-cover-sm music-cover-ph" aria-hidden="true">♪</div>
@@ -2730,7 +2861,8 @@ onBeforeUnmount(() => {
           :key="t.id + '-' + i"
           class="music-row music-chart-row"
           :class="{ playing: musicPlayer.current?.id === t.id }"
-          @click="playChartAt(i)"
+          @click="onChartRowClick($event, i)"
+          @dblclick="onChartRowDblclick($event, i)"
         >
           <span class="music-chart-rank" :class="{ top: i < 3 }">{{ i + 1 }}</span>
           <button type="button" class="music-row-play" title="播放" @click.stop="playChartAt(i)">▶</button>
@@ -2863,7 +2995,7 @@ onBeforeUnmount(() => {
                 <button type="button" class="music-btn accent" @click="setTab('library')">去曲库挑歌</button>
               </div>
               <div v-else class="music-lib-tracks">
-                <div v-for="(t, ti) in playlistTracks" :key="t.id" class="music-row" @click="playFromLibrary(t, playlistTracks)">
+                <div v-for="(t, ti) in playlistTracks" :key="t.id" class="music-row" @click="onTrackListRowClick($event, t, playlistTracks)" @dblclick="onTrackListRowDblclick($event, t, playlistTracks)">
                   <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t, playlistTracks)">▶</button>
                   <div class="music-row-main">
                     <div class="music-row-title">{{ t.title }}</div>
@@ -2908,7 +3040,7 @@ onBeforeUnmount(() => {
               <button type="button" class="music-btn accent" @click="setTab('library')">去曲库看看</button>
             </div>
             <div v-else class="music-lib-tracks">
-              <div v-for="t in favoriteTracks" :key="t.id" class="music-row" @click="playFromLibrary(t, favoriteTracks)">
+              <div v-for="t in favoriteTracks" :key="t.id" class="music-row" @click="onTrackListRowClick($event, t, favoriteTracks)" @dblclick="onTrackListRowDblclick($event, t, favoriteTracks)">
                 <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t, favoriteTracks)">▶</button>
                 <div class="music-row-main">
                   <div class="music-row-title">{{ t.title }}</div>
@@ -2938,7 +3070,7 @@ onBeforeUnmount(() => {
               <button type="button" class="music-btn accent" @click="setTab('library')">去曲库听歌</button>
             </div>
             <div v-else class="music-lib-tracks">
-              <div v-for="t in historyTracks" :key="t.id" class="music-row" @click="playFromLibrary(t, historyTracks)">
+              <div v-for="t in historyTracks" :key="t.id" class="music-row" @click="onTrackListRowClick($event, t, historyTracks)" @dblclick="onTrackListRowDblclick($event, t, historyTracks)">
                 <button type="button" class="music-row-play" title="播放" @click.stop="playFromLibrary(t, historyTracks)">▶</button>
                 <div class="music-row-main">
                   <div class="music-row-title">{{ t.title }}</div>
@@ -3310,11 +3442,12 @@ onBeforeUnmount(() => {
               <b>{{ diagPlatforms.join(' / ') || '无' }}</b>
             </div>
           </div>
-          <div v-if="diagMetrics['music.search.total'] || diagMetrics['music.resolve.total'] || diagMetrics['ktv.enqueue.total'] || diagMetrics['ktv.danmaku.total']" class="music-diag-metrics">
+          <div v-if="diagMetrics['music.search.total'] || diagMetrics['music.resolve.total'] || diagMetrics['ktv.enqueue.total'] || diagMetrics['ktv.danmaku.total'] || diagMetrics['speaker.voice.total']" class="music-diag-metrics">
             <span>搜索 <b>{{ diagMetrics['music.search.ok'] || 0 }}/{{ diagMetrics['music.search.total'] || 0 }}</b></span>
             <span>解析 <b>{{ diagMetrics['music.resolve.ok'] || 0 }}/{{ diagMetrics['music.resolve.total'] || 0 }}</b></span>
             <span>KTV 点歌 <b>{{ diagMetrics['ktv.enqueue.ok'] || 0 }}/{{ diagMetrics['ktv.enqueue.total'] || 0 }}</b></span>
             <span v-if="diagMetrics['ktv.danmaku.total']">弹幕 <b>{{ diagMetrics['ktv.danmaku.ok'] || 0 }}/{{ diagMetrics['ktv.danmaku.total'] || 0 }}</b></span>
+            <span v-if="diagMetrics['speaker.voice.total']">语音指令 <b>{{ diagMetrics['speaker.voice.ok'] || 0 }}/{{ diagMetrics['speaker.voice.total'] || 0 }}</b></span>
           </div>
           <div class="music-library-health">
             <div class="music-title-row">
@@ -3475,6 +3608,44 @@ onBeforeUnmount(() => {
                 <template v-else>暂无</template>
                 <template v-if="!speakerVoiceUi.frontendActive">（等待 App 前端心跳）</template>
               </p>
+              <div class="speaker-voice-log">
+                <div class="speaker-voice-log-head">
+                  <span class="music-note">语音记录（最近 {{ speakerVoiceUi.history.length }} 条，仅保存在本机；包含收到的口令、执行结果和猫窝的语音回复）</span>
+                  <div class="speaker-voice-log-actions">
+                    <button
+                      type="button"
+                      class="music-btn small"
+                      :disabled="!speakerVoiceUi.history.length"
+                      @click="copySpeakerVoiceHistory()"
+                    >复制记录</button>
+                    <button
+                      type="button"
+                      class="music-btn small"
+                      :disabled="!speakerVoiceUi.history.length"
+                      @click="clearVoiceHistory()"
+                    >清空</button>
+                  </div>
+                </div>
+                <div v-if="!speakerVoiceRecent.length" class="speaker-voice-log-empty music-note">
+                  暂无记录：开启语音接管后，对小爱说的口令和猫窝的回复会显示在这里，方便排查。
+                </div>
+                <div v-else class="speaker-voice-log-list">
+                  <div
+                    v-for="(h, i) in speakerVoiceRecent"
+                    :key="i"
+                    class="speaker-voice-log-row"
+                    :class="{
+                      'is-reply': h.kind === 'reply',
+                      'is-fail': h.kind === 'reply' ? h.ok === false : (h.status === 'fail' || h.status === 'expired'),
+                      'is-muted': h.status === 'ignored',
+                    }"
+                  >
+                    <span class="speaker-voice-log-time">{{ formatVoiceLogTime(h.at) }}</span>
+                    <span class="speaker-voice-log-tag">{{ h.kind === 'reply' ? '回复' : '口令' }}</span>
+                    <span class="speaker-voice-log-text">{{ speakerHistoryLine(h) }}</span>
+                  </div>
+                </div>
+              </div>
               <div v-if="speakerVoiceUi.lastError" class="music-err">{{ speakerVoiceUi.lastError }}</div>
             </div>
           </template>
@@ -3654,7 +3825,7 @@ onBeforeUnmount(() => {
 
     <!-- Now Playing 全屏浮层 -->
     <Teleport to="body">
-      <div v-if="nowOpen && musicPlayer.current" class="now-mask" role="dialog" aria-modal="true" aria-label="正在播放" data-tv-scope data-tv-keep-open @click.self="closeNow">
+      <div v-if="nowOpen && musicPlayer.current" class="now-mask" role="dialog" aria-modal="true" aria-label="正在播放" data-tv-scope data-tv-keep-open @click.self="onNowMaskClick">
         <div class="now-panel">
           <div v-if="musicPlayer.current.coverUrl" class="now-backdrop" :style="{ backgroundImage: `url(${musicPlayer.current.coverUrl})` }" aria-hidden="true"></div>
           <div class="now-head">
@@ -3747,7 +3918,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="!musicPlayer.queue.length" class="music-empty-inline">队列为空</div>
                 <div v-else class="now-queue-list">
-                  <div v-for="(q, qi) in musicPlayer.queue" :key="q.id + '-' + qi" class="music-row now-queue-row" :class="{ playing: qi === musicPlayer.index }" draggable="true" @dragstart="queueDragFrom = qi" @dragover.prevent @drop="onQueueDrop(qi)">
+                  <div v-for="(q, qi) in musicPlayer.queue" :key="q.id + '-' + qi" class="music-row now-queue-row" :class="{ playing: qi === musicPlayer.index }" draggable="true" @dragstart="queueDragFrom = qi" @dragover.prevent @drop="onQueueDrop(qi)" @dblclick="onQueueRowDblclick($event, qi)">
                     <button type="button" class="music-row-play" @click="playQueueItem(qi)">▶</button>
                     <div class="music-row-main">
                       <div class="music-row-title">{{ q.title }}</div>
@@ -5683,6 +5854,77 @@ onBeforeUnmount(() => {
   margin-top: 0.9rem;
   padding-top: 0.85rem;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+}
+
+.speaker-voice-log {
+  margin-top: 0.7rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.65rem;
+  background: rgba(0, 0, 0, 0.16);
+}
+.speaker-voice-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+.speaker-voice-log-head .music-btn {
+  flex: 0 0 auto;
+}
+.speaker-voice-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+}
+.speaker-voice-log-empty {
+  margin: 0;
+}
+.speaker-voice-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 13rem;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+.speaker-voice-log-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  font-size: var(--fs-mini);
+  line-height: 1.45;
+  color: var(--color-ink-2);
+}
+.speaker-voice-log-time {
+  flex: 0 0 auto;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.speaker-voice-log-tag {
+  flex: 0 0 auto;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  border: 1px solid var(--color-line);
+  color: var(--color-ink-3);
+  font-size: 0.65rem;
+  line-height: 1.45;
+}
+.speaker-voice-log-row.is-reply .speaker-voice-log-tag {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.speaker-voice-log-row.is-fail .speaker-voice-log-text {
+  color: var(--color-error, #f87171);
+}
+.speaker-voice-log-row.is-muted .speaker-voice-log-text {
+  color: var(--color-ink-3);
+}
+.speaker-voice-log-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .speaker-config-box .music-section-actions {

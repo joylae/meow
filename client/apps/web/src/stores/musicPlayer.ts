@@ -51,12 +51,30 @@ let audio: HTMLAudioElement | null = null
 let loadingToken = 0
 let lastHistoryAt = 0
 let lastPersist = 0
-/** 后台/原生页盖上来时正在播：回前台要续上（对齐 VideoPlayer 的暂停-恢复意图） */
-let bgResumeWanted = false
-let bgResumePos = 0
+/**
+ * 后台播放状态（对齐 VideoPlayer 的后台保播）：
+ * - Android TV/WebView：脱离 DOM 的 Audio 在 Activity 退后台后能继续解码播放，
+ *   所以壳的 onPause 广播不能主动 pause 它（否则切后台就断音）。
+ * - iOS：WKWebView 切后台时可能先 pause 再发 hidden；此时只要还有保播意图，
+ *   就在后台补一次 play，并通知原生 AudioSession.setPlaying(true) 激活会话。
+ * - 切回前台：若内核重置过进度，用恢复窗口拉回切后台前的位置再续播。
+ */
+let bgKeepPlaying = false
+let playingBeforeHide = false
+let hiddenAt = 0
+let posBeforeHide = 0
+let restorePos = 0
+let restoreUntil = 0
+let restoreShouldPlay = false
+let lastGoodPos = 0
+let lastTickAt = 0
+let lastTickPos = 0
 let lastAudioPlayingAt = 0
 let userPausedAt = 0
+/** 用户主动暂停（区别于切后台时系统暂停）：主动暂停进后台不应自动续播 */
+let pausedByUser = false
 let bgHooksInstalled = false
+const bgTimers: number[] = []
 let remotePollTimer: ReturnType<typeof setInterval> | null = null
 let remotePollBusy = false
 let remoteTickAt = 0
@@ -136,81 +154,212 @@ export function setVoiceHold(on: boolean) {
   voiceHold = !!on
 }
 
+function cancelBgTimers() {
+  for (const id of bgTimers.splice(0)) window.clearTimeout(id)
+}
+
+/** 告诉 iOS 壳"页面现在是否在播"：只有 true 时进后台才激活 AVAudioSession */
+function notifyIosPlaying(on: boolean) {
+  const ios = (window as unknown as { meowIos?: { setPlaying?: (v: boolean) => void } }).meowIos
+  if (!ios || typeof ios.setPlaying !== 'function') return
+  try {
+    ios.setPlaying(on)
+  } catch {
+    /* 老壳没有这个桥：忽略 */
+  }
+}
+
+/** 音频元素是否"看起来在播"（iOS 后台恢复时 paused 可能滞后于 timeupdate） */
+function audioLooksPlaying(): boolean {
+  if (!audio) return false
+  if (!audio.paused) return true
+  return Date.now() - lastTickAt < 800 && audio.currentTime > lastTickPos + 0.03
+}
+
+function applyRestoreSeek(el: HTMLAudioElement) {
+  if (!restoreUntil) return
+  if (Date.now() > restoreUntil) {
+    restoreUntil = 0
+    restoreShouldPlay = false
+    return
+  }
+  if (restorePos <= 2) return
+  // 只在明显被内核重置（差 3 秒以上）时拉回；后台一直播则 currentTime 更大，不倒退
+  if (el.currentTime < restorePos - 3) {
+    try {
+      el.currentTime = restorePos
+      musicPlayer.positionMs = Math.round(restorePos * 1000)
+    } catch {
+      /* metadata 未就绪，下一次重试再补 */
+    }
+  }
+}
+
+/** 回前台恢复窗口内：若内核后置把进度重置并暂停，补一次 seek + play */
+function maybeResumeRestore() {
+  if (!restoreShouldPlay || !audio || musicPlayer.output) return
+  if (!restoreUntil || Date.now() > restoreUntil) {
+    restoreUntil = 0
+    restoreShouldPlay = false
+    return
+  }
+  if (document.visibilityState === 'hidden') return
+  if (userPausedAt && Date.now() - userPausedAt < 2500) return
+  applyRestoreSeek(audio)
+  if (audio.paused && !audio.ended) {
+    if (pauseFadeTimer) {
+      clearTimeout(pauseFadeTimer)
+      pauseFadeTimer = null
+    }
+    audio.volume = musicPlayer.volume
+    void audio.play().catch(() => {})
+  }
+}
+
+/** 切后台时记下播放意图与位置（不主动 pause：TV WebView 的后台解码靠这一点） */
+function rememberForBackground() {
+  if (!audio || musicPlayer.output || !musicPlayer.current) return
+  if (audio.ended || pausedByUser) {
+    playingBeforeHide = false
+    bgKeepPlaying = false
+    return
+  }
+  const recentlyPlaying = audioLooksPlaying() || Date.now() - lastAudioPlayingAt < 3000
+  if (!recentlyPlaying) {
+    playingBeforeHide = false
+    bgKeepPlaying = false
+    return
+  }
+  if (userPausedAt && Date.now() - userPausedAt < 800) {
+    playingBeforeHide = false
+    bgKeepPlaying = false
+    return
+  }
+  playingBeforeHide = true
+  bgKeepPlaying = true
+  if (!hiddenAt) {
+    hiddenAt = Date.now()
+    restorePos = 0
+    restoreUntil = 0
+    restoreShouldPlay = false
+  }
+  posBeforeHide = Math.max(audio.currentTime || 0, lastGoodPos)
+  lastGoodPos = posBeforeHide
+  notifyIosPlaying(true)
+  // iOS 可能已经先把媒体 pause 了：立刻按后台保播补播
+  if (audio.paused) maybeKeepPlayingInBackground()
+}
+
+/**
+ * iOS/WKWebView 切后台时会把媒体暂停：只要保播意图还在，
+ * 就在后台补一次 play，并在内核重置进度时拉回原位置。
+ * （Android TV/浏览器后台仍照常播放，这里的 paused 检查会直接跳过）
+ */
+function maybeKeepPlayingInBackground() {
+  if (!bgKeepPlaying) return
+  if (!hiddenAt || Date.now() - hiddenAt > 3000) return
+  if (userPausedAt && Date.now() - userPausedAt < 2500) return
+  const replay = (delay: number) => {
+    const id = window.setTimeout(() => {
+      if (!audio || !bgKeepPlaying || audio.ended) return
+      if (document.visibilityState !== 'hidden') return
+      if (!audio.paused) return
+      if (posBeforeHide > 2 && audio.currentTime < posBeforeHide - 3 && audio.readyState >= 1) {
+        try {
+          audio.currentTime = posBeforeHide
+          musicPlayer.positionMs = Math.round(posBeforeHide * 1000)
+        } catch {
+          /* 等下一次重试 */
+        }
+      }
+      if (pauseFadeTimer) {
+        clearTimeout(pauseFadeTimer)
+        pauseFadeTimer = null
+      }
+      audio.volume = musicPlayer.volume
+      void audio.play().catch(() => {})
+    }, delay)
+    bgTimers.push(id)
+  }
+  replay(0)
+  replay(600)
+  replay(1400)
+}
+
+/** 后台期间的 pause：3 秒内视为系统切后台那一停，补播；更晚视为用户主动暂停 */
+function handleBackgroundPause() {
+  if (document.visibilityState !== 'hidden') return
+  if (bgKeepPlaying && hiddenAt && Date.now() - hiddenAt < 3000) {
+    if (audio?.paused) maybeKeepPlayingInBackground()
+    return
+  }
+  bgKeepPlaying = false
+  playingBeforeHide = false
+  notifyIosPlaying(false)
+}
+
+/** 回前台：把隐藏前正在播的续上，并在内核重置进度时拉回切后台位置 */
+function resumeAfterVisibility() {
+  if (!audio || musicPlayer.output || !musicPlayer.current) return
+  const a = audio
+  if (!a.src || a.ended) return
+  const keepRestore = restoreShouldPlay && restoreUntil > Date.now()
+  restorePos = Math.max(restorePos, posBeforeHide, lastGoodPos, a.currentTime || 0)
+  restoreUntil = Date.now() + 15000
+  if (!playingBeforeHide) {
+    // 可能先后收到 visibilitychange 与 iOS 原生 active 两个信号：
+    // 第二次不要清掉第一次已经开启的恢复窗口
+    if (!keepRestore) restoreShouldPlay = false
+    return
+  }
+  playingBeforeHide = false
+  if (userPausedAt && Date.now() - userPausedAt < 2500) {
+    restoreShouldPlay = false
+    return
+  }
+  restoreShouldPlay = true
+  const retry = (delay: number) => {
+    const id = window.setTimeout(() => {
+      maybeResumeRestore()
+    }, delay)
+    bgTimers.push(id)
+  }
+  retry(250)
+  retry(1200)
+  retry(2800)
+}
+
 function installBgHooks() {
   if (bgHooksInstalled || typeof document === 'undefined') return
   bgHooksInstalled = true
-  const remember = () => {
-    if (!audio || musicPlayer.output || !musicPlayer.current) return
-    const recentlyPlaying = Date.now() - lastAudioPlayingAt < 3500 || (!audio.paused && !audio.ended)
-    if (!recentlyPlaying) return
-    if (userPausedAt && Date.now() - userPausedAt < 800) return
-    bgResumeWanted = true
-    bgResumePos = Math.max(audio.currentTime || 0, musicPlayer.positionMs / 1000)
-  }
-  const resume = () => {
-    if (!bgResumeWanted || !audio || musicPlayer.output) return
-    if (!audio.src || !musicPlayer.current) {
-      bgResumeWanted = false
-      return
-    }
-    if (userPausedAt && Date.now() - userPausedAt < 1500) {
-      bgResumeWanted = false
-      return
-    }
-    const target = bgResumePos
-    const retry = (delay: number) => {
-      window.setTimeout(() => {
-        if (!bgResumeWanted || !audio || musicPlayer.output) return
-        if (!audio.paused) {
-          bgResumeWanted = false
-          return
-        }
-        // 切后台被内核重置进度时拉回原位置；后台一直播的话不倒退
-        if (target > 1 && audio.currentTime < target - 3) {
-          try {
-            audio.currentTime = target
-          } catch {
-            /* 元数据未就绪，下一次重试再说 */
-          }
-        }
-        if (pauseFadeTimer) {
-          clearTimeout(pauseFadeTimer)
-          pauseFadeTimer = null
-        }
-        audio.volume = musicPlayer.volume
-        void audio
-          .play()
-          .then(() => {
-            bgResumeWanted = false
-          })
-          .catch(() => {})
-      }, delay)
-    }
-    retry(80)
-    retry(650)
-  }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') remember()
-    else resume()
-  })
-  // TV 壳 onPause/onResume（mediaExclusive.__meowWebviewPause/Resume 广播）
-  window.addEventListener('meow:webview-hidden', () => {
-    remember()
-    // 原生播放器盖上来 / 切后台：WebView 里的媒体要停，否则和 ExoPlayer 双出声
-    if (bgResumeWanted && audio && !audio.paused) {
-      try {
-        audio.pause()
-      } catch {
-        /* 忽略 */
-      }
+    if (document.visibilityState === 'hidden') {
+      if (!hiddenAt) rememberForBackground()
+    } else {
+      bgKeepPlaying = false
+      hiddenAt = 0
+      resumeAfterVisibility()
     }
   })
-  window.addEventListener('meow:webview-shown', resume)
+  // TV 壳 onPause/onResume（mediaExclusive.__meowWebviewPause/Resume 广播）。
+  // ★ 这里不能 pause 本机 audio：Android WebView 允许脱离 DOM 的 Audio 在后台
+  //   继续播放，主动 pause 会把"切后台继续播"直接掐掉（实测 .78 可行）。
+  window.addEventListener('meow:webview-hidden', () => {
+    if (!hiddenAt) rememberForBackground()
+  })
+  window.addEventListener('meow:webview-shown', () => {
+    bgKeepPlaying = false
+    hiddenAt = 0
+    resumeAfterVisibility()
+  })
+  // iOS 壳 scenePhase == .active 补发的信号（比 visibilitychange 可靠）
+  window.addEventListener('meow:ios-active', () => {
+    if (document.visibilityState === 'hidden') return
+    bgKeepPlaying = false
+    hiddenAt = 0
+    resumeAfterVisibility()
+  })
 }
-/**
- * 后台/原生播放器盖上来时的暂停-续播意图：
- * 只有本机音频在播才记；音响输出由后端/设备自己维持。
- */
 
 function ensureAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null
@@ -220,18 +369,74 @@ function ensureAudio(): HTMLAudioElement | null {
   audio.volume = musicPlayer.volume
   audio.addEventListener('play', () => {
     if (musicPlayer.output) return
-    bgResumeWanted = false
+    // 用户刚按暂停的 2.5s 内被系统/异步拉起的 play 一律压回去
+    if (userPausedAt && Date.now() - userPausedAt < 2500) {
+      try {
+        audio?.pause()
+      } catch {
+        /* 忽略 */
+      }
+      return
+    }
     lastAudioPlayingAt = Date.now()
+    lastTickAt = Date.now()
+    lastTickPos = audio?.currentTime || 0
+    pausedByUser = false
     musicPlayer.playing = true
     musicPlayer.error = ''
+    notifyIosPlaying(true)
+    if (document.visibilityState !== 'hidden') {
+      bgKeepPlaying = false
+      playingBeforeHide = false
+    }
   })
   audio.addEventListener('pause', () => {
     if (musicPlayer.output) return
     musicPlayer.playing = false
+    if (audio && audio.currentTime > 0) lastGoodPos = audio.currentTime
+    if (audio?.ended) {
+      restoreShouldPlay = false
+      notifyIosPlaying(false)
+      return
+    }
+    const userInitiated = pausedByUser || !!(userPausedAt && Date.now() - userPausedAt < 2500)
+    if (userInitiated) {
+      bgKeepPlaying = false
+      playingBeforeHide = false
+      notifyIosPlaying(false)
+      return
+    }
+    if (document.visibilityState === 'hidden') {
+      // 系统可能先派 pause 再派 visibilitychange（或反过来）：先补记后台保播意图再判断
+      if (!hiddenAt) rememberForBackground()
+      handleBackgroundPause()
+      return
+    }
+    /*
+     * iOS 切后台可能先派 pause 再派 visibilitychange：稍等一拍看是否已 hidden。
+     * 若仍在前台（换源/内核重载/手动停止），再通知原生停播；
+     * 否则会误清 iOS 后台音频会话的播放心愿。
+     */
+    const id = window.setTimeout(() => {
+      if (document.visibilityState === 'hidden') {
+        if (!hiddenAt) rememberForBackground()
+        handleBackgroundPause()
+        return
+      }
+      if (audio?.paused) notifyIosPlaying(false)
+    }, 120)
+    bgTimers.push(id)
   })
   audio.addEventListener('timeupdate', () => {
     if (musicPlayer.output) return
-    if (audio && !audio.paused) lastAudioPlayingAt = Date.now()
+    if (audio && !audio.paused) {
+      lastAudioPlayingAt = Date.now()
+      lastTickAt = Date.now()
+      lastTickPos = audio.currentTime
+      if (audio.currentTime > 0) lastGoodPos = audio.currentTime
+      applyRestoreSeek(audio)
+    }
+    if (restoreShouldPlay && document.visibilityState !== 'hidden') maybeResumeRestore()
     musicPlayer.positionMs = Math.round((audio?.currentTime || 0) * 1000)
     maybePersist()
     const cur = musicPlayer.current
@@ -245,8 +450,18 @@ function ensureAudio(): HTMLAudioElement | null {
     const d = audio?.duration
     musicPlayer.durationMs = Number.isFinite(d) && d && d > 0 ? Math.round(d * 1000) : 0
   })
+  // 内核异步重建元数据后可能把进度重置：恢复窗口内补 seek + play
+  audio.addEventListener('loadedmetadata', () => {
+    if (musicPlayer.output) return
+    if (restoreShouldPlay) maybeResumeRestore()
+  })
+  audio.addEventListener('canplay', () => {
+    if (musicPlayer.output) return
+    if (restoreShouldPlay) maybeResumeRestore()
+  })
   audio.addEventListener('ended', () => {
     if (musicPlayer.output) return
+    restoreShouldPlay = false
     if (musicPlayer.repeat === 'one') {
       if (audio) {
         audio.currentTime = 0
@@ -260,6 +475,8 @@ function ensureAudio(): HTMLAudioElement | null {
     if (musicPlayer.output) return
     musicPlayer.playing = false
     musicPlayer.loading = false
+    restoreShouldPlay = false
+    notifyIosPlaying(false)
     musicPlayer.error = '音频播放失败：格式不支持、文件丢失或链接已过期'
   })
   installBgHooks()
@@ -425,7 +642,14 @@ function speakerTrackPayload(track: PlayableTrack): MusicTrack {
 function stopLocalAudio() {
   const a = audio
   if (!a) return
-  bgResumeWanted = false
+  bgKeepPlaying = false
+  playingBeforeHide = false
+  hiddenAt = 0
+  restoreUntil = 0
+  restoreShouldPlay = false
+  pausedByUser = true
+  cancelBgTimers()
+  notifyIosPlaying(false)
   try {
     a.pause()
     a.removeAttribute('src')
@@ -470,28 +694,42 @@ async function pollRemote() {
       const v = Math.max(0, Math.min(1, r.volume / 100))
       if (Math.abs(v - musicPlayer.volume) > 0.01) musicPlayer.volume = v
     }
+    const prevPositionMs = musicPlayer.positionMs
     const hasDevicePos =
-      out.provider === 'dlna' && typeof r.position === 'number' && r.position >= 0 && typeof r.duration === 'number' && r.duration > 0
+      typeof r.position === 'number' && r.position >= 0 && typeof r.duration === 'number' && r.duration > 0
     if (hasDevicePos) {
       musicPlayer.positionMs = Math.round((r.position as number) * 1000)
       musicPlayer.durationMs = Math.round((r.duration as number) * 1000)
-    } else if (musicPlayer.playing) {
+    } else if (musicPlayer.playing && r.state !== 'paused' && r.state !== 'stopped') {
       musicPlayer.positionMs += Math.max(0, now - prev)
     }
     remoteTickAt = now
 
     const startedFor = now - remotePlayStartedAt
+    const trackDur = Math.max(musicPlayer.durationMs || 0, typeof r.duration === 'number' ? Math.round(r.duration * 1000) : 0)
+    const nearEnd = trackDur > 0 && Math.max(prevPositionMs, musicPlayer.positionMs) >= trackDur - 2000
+    // 语音/音响端提前停止（如说「关闭播放」）不是播完：同步为暂停，不自动续播也不继续滚进度。
+    const syncExternalStop = () => {
+      if (musicPlayer.positionMs <= 0 && prevPositionMs > 0) musicPlayer.positionMs = prevPositionMs
+      musicPlayer.playing = false
+      musicPlayer.outputState = 'paused'
+    }
     if (out.provider === 'dlna') {
       if (r.state === 'playing') {
         remoteObservedPlaying = true
         musicPlayer.outputState = 'playing'
       } else if (r.state === 'paused') {
-        musicPlayer.outputState = 'paused'
+        if (remoteObservedPlaying || musicPlayer.playing) syncExternalStop()
+        else musicPlayer.outputState = 'paused'
       } else if (r.state === 'buffering') {
         musicPlayer.outputState = 'connecting'
       } else if (r.state === 'stopped' && musicPlayer.playing) {
-        if (remoteObservedPlaying && startedFor > 2500) {
+        if (remoteObservedPlaying && startedFor > 2500 && nearEnd) {
           void handleRemoteEnded()
+          return
+        }
+        if (remoteObservedPlaying && startedFor > 2500) {
+          syncExternalStop()
           return
         }
         if (!remoteObservedPlaying && startedFor > 10000) {
@@ -517,10 +755,23 @@ async function pollRemote() {
         }
         musicPlayer.outputState = 'playing'
       } else if (r.state === 'paused') {
-        // 小爱只有 0/1 两态：在确实起播过之后变为 0，可能是暂停或播完；暂停时同步 UI。
-        if (remoteObservedPlaying && musicPlayer.playing && musicPlayer.positionMs < Math.max(0, musicPlayer.durationMs - 1000)) {
-          musicPlayer.playing = false
-          musicPlayer.outputState = 'paused'
+        // 小爱经 DLNA 桥接时状态可能来自 DLNA；云接口只有 0/1 两态，播完也会报 paused。
+        if (remoteObservedPlaying && musicPlayer.playing) {
+          if (nearEnd) {
+            void handleRemoteEnded()
+            return
+          }
+          syncExternalStop()
+        } else if (!musicPlayer.playing) musicPlayer.outputState = 'paused'
+      } else if (r.state === 'stopped') {
+        // 语音说「关闭播放」或小爱原生停止后设备会报 stopped：同步暂停，不能当成播完自动下一首。
+        if (remoteObservedPlaying && musicPlayer.playing) {
+          if (nearEnd && trackDur > 0) {
+            void handleRemoteEnded()
+            return
+          }
+          syncExternalStop()
+          return
         }
       }
       if (!remoteObservedPlaying && startedFor > 12000) {
@@ -685,8 +936,17 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
   const a = ensureAudio()
   if (!a) return
   const token = ++loadingToken
-  bgResumeWanted = false
+  bgKeepPlaying = false
+  playingBeforeHide = false
+  hiddenAt = 0
+  restoreUntil = 0
+  restorePos = 0
+  restoreShouldPlay = false
+  posBeforeHide = 0
+  lastGoodPos = 0
+  cancelBgTimers()
   userPausedAt = 0
+  pausedByUser = false
   musicPlayer.error = ''
   musicPlayer.loading = true
   try {
@@ -798,7 +1058,12 @@ export async function togglePlay() {
   }
   if (a.paused) {
     userPausedAt = 0
-    bgResumeWanted = false
+    pausedByUser = false
+    bgKeepPlaying = false
+    playingBeforeHide = false
+    restoreUntil = 0
+    restoreShouldPlay = false
+    cancelBgTimers()
     a.playbackRate = musicPlayer.playbackRate
     a.volume = 0
     await a.play().catch((e) => {
@@ -808,7 +1073,12 @@ export async function togglePlay() {
   } else {
     // 用户主动暂停：清掉后台续播意图，切后台再回来不要替用户续上
     userPausedAt = Date.now()
-    bgResumeWanted = false
+    pausedByUser = true
+    bgKeepPlaying = false
+    playingBeforeHide = false
+    restoreUntil = 0
+    restoreShouldPlay = false
+    cancelBgTimers()
     stopAudioFade()
     fadeAudioTo(0, 120)
     if (pauseFadeTimer) clearTimeout(pauseFadeTimer)
@@ -875,6 +1145,9 @@ export function seekToMs(ms: number) {
   }
   const a = ensureAudio()
   if (!a || !musicPlayer.current) return
+  // 用户主动拖动：取消回前台恢复窗口，别把进度又拉回去
+  restoreUntil = 0
+  restoreShouldPlay = false
   const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : musicPlayer.durationMs / 1000
   const sec = Math.max(0, Math.min(dur || 0, ms / 1000))
   try {
@@ -975,6 +1248,14 @@ export function stopPlayer() {
   }
   const a = ensureAudio()
   if (a) {
+    pausedByUser = true
+    bgKeepPlaying = false
+    playingBeforeHide = false
+    hiddenAt = 0
+    restoreUntil = 0
+    restoreShouldPlay = false
+    cancelBgTimers()
+    notifyIosPlaying(false)
     a.pause()
     a.removeAttribute('src')
     a.load()

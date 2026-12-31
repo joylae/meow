@@ -41,9 +41,12 @@ struct MeowApp: App {
                         ShellOrientation.reapplyOnActivate()
                         // 给页面补一个"真正回到前台"的信号：播放器用它续播/恢复横屏，
                         // 不依赖 visibilitychange 的时序（2026-11-25 用户实测会漏）。
+                        // 音乐页没有挂 VideoPlayer 时不会有人定义 __meowIosActive，
+                        // 这里直接派发事件兜底（musicPlayer 监听同一事件续播）。
                         DispatchQueue.main.async {
                             WebViewRegistry.view?.evaluateJavaScript(
-                                "window.__meowIosActive&&window.__meowIosActive()",
+                                "(function(){try{if(window.__meowIosActive){window.__meowIosActive()}"
+                                + "else{window.dispatchEvent(new Event('meow:ios-active'))}}catch(e){}})()",
                                 completionHandler: nil)
                         }
                     } else if phase == .background {

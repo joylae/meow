@@ -235,6 +235,11 @@ public final class SpeakerRoutes {
                 send(ex, SpeakerVoice.speak(b.optJSONObject("device"), b.optString("text", "")));
                 return;
             }
+            if ("/api/speaker/voice/history/clear".equals(path)) {
+                requirePost(method);
+                send(ex, SpeakerVoice.clearHistory());
+                return;
+            }
             send(ex, 404, MusicLibrary.err("not_found", "api not found"));
         } catch (Exception e) {
             MusicLog.warn("speaker", "api error path=" + path + " " + e.getMessage());

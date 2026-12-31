@@ -84,6 +84,7 @@ public final class MusicLog {
         recent.put("music", recent("music", perTag));
         recent.put("lx", recent("lx", perTag));
         recent.put("ktv", recent("ktv", perTag));
+        recent.put("speaker", recent("speaker", perTag));
         o.put("recentLogs", recent);
         return o;
     }
