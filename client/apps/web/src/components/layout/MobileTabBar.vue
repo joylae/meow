@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { currentShell } from '@/compat/shell'
 import { haptic } from '@/utils/haptic'
 
 /**
@@ -136,6 +137,21 @@ onBeforeUnmount(() => {
         </svg>
       </span>
       <span class="mtb-ai-label">AI</span>
+    </RouterLink>
+
+    <RouterLink
+      v-if="currentShell() === 'web'"
+      to="/remote"
+      class="mtb-item"
+      :class="{ 'is-on': route.name === 'remote' }"
+      aria-label="遥控器"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <rect x="6" y="2" width="12" height="20" rx="4" />
+        <circle cx="12" cy="9" r="3" />
+        <path d="M10 16h.1m3.9 0h.1" />
+      </svg>
+      <span>遥控器</span>
     </RouterLink>
 
     <RouterLink

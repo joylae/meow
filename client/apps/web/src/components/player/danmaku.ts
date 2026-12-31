@@ -246,13 +246,13 @@ interface Active {
 }
 
 export interface DanmakuOptions {
-  /** 透明度 0.2 ~ 1 */
+  /** 透明度 0.1 ~ 1 */
   opacity: number
   /** 字号缩放，1 = 原始 */
   scale: number
   /** 滚动全程秒数（视频时间），越大越慢 */
   duration: number
-  /** 弹幕占视频高度的比例，0.3 ~ 1 */
+  /** 弹幕占视频高度的比例，0.1 ~ 1 */
   area: number
   /**
    * 小屏/矮屏自动补偿（2026-12-18）：
@@ -500,13 +500,14 @@ export class DanmakuRenderer {
 
   /** 实际显示区域：预设档位下按矮屏补偿；custom 不补偿 */
   private get effectiveArea(): number {
-    const base = Math.min(1, Math.max(0.3, this.opts.area))
+    const base = Math.min(1, Math.max(0.1, this.opts.area))
     return Math.min(1, Math.round((base + this.fitBoost) * 100) / 100)
   }
 
   /** 实际透明度：矮屏略微提高可读性，上限 1；大屏保持用户原值 */
   private get effectiveOpacity(): number {
-    const base = Math.min(1, Math.max(0.2, this.opts.opacity))
+    const base = Math.min(1, Math.max(0.1, this.opts.opacity))
+    if (base < 0.2) return base
     const boost = this.opts.autoFit ? Math.min(0.12, this.fitBoost * 0.8) : 0
     return Math.min(1, Math.round((base + boost) * 100) / 100)
   }
@@ -647,7 +648,7 @@ export class DanmakuRenderer {
     // 若跟着一起被 return 掉，滑块就完全失效了（实测踩过）。
     let changed = false
     const area = this.effectiveArea
-    const lanes = Math.max(3, Math.floor((h * area) / this.laneHeight))
+    const lanes = Math.max(1, Math.floor((h * area) / this.laneHeight))
     const effOpacity = String(this.effectiveOpacity)
     if (this.container.style.opacity !== effOpacity) this.container.style.opacity = effOpacity
     // 轨道"高度"变了也必须重排：每条的 top 是按 laneHeight 算出来的，

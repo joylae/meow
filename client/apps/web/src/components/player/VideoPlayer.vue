@@ -13841,7 +13841,7 @@ defineExpose({
         </span>
         <input
           type="range"
-          min="20"
+          min="10"
           max="100"
           step="5"
           class="w-full"
@@ -13889,7 +13889,7 @@ defineExpose({
         </span>
         <input
           type="range"
-          min="30"
+          min="10"
           max="100"
           step="5"
           class="w-full"

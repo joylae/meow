@@ -306,10 +306,9 @@ describe('DanmakuRenderer', () => {
     Object.defineProperty(box, 'clientHeight', { value: 450, configurable: true })
     r.resize()
 
-    // 轨道数 = max(3, floor(高度 × area / 轨道高度))，按实际值算避免写死数字
     const expectLanes = (area: number) => {
       const st = r.debugState()
-      return Math.max(3, Math.floor((450 * area) / st.laneHeight))
+      return Math.max(1, Math.floor((450 * area) / st.laneHeight))
     }
 
     r.setOptions({ area: 0.7 })
@@ -322,6 +321,10 @@ describe('DanmakuRenderer', () => {
 
     // 关键：区域缩小，轨道一定变少
     expect(narrow).toBeLessThan(wide)
+    r.setOptions({ area: 0.1, opacity: 0.1, autoFit: false })
+    expect(r.debugState()).toMatchObject({ area: 0.1, opacity: '0.1', laneCount: 1 })
+    r.setOptions({ area: 0.01, opacity: 0.01 })
+    expect(r.debugState()).toMatchObject({ area: 0.1, opacity: '0.1', laneCount: 1 })
     r.destroy()
   })
 
@@ -344,7 +347,7 @@ describe('DanmakuRenderer', () => {
     // 显示区域（轨道高度随字号变，期望值按实际公式算）
     r.setOptions({ area: 1 })
     const st = r.debugState()
-    expect(st.laneCount).toBe(Math.max(3, Math.floor(540 / st.laneHeight)))
+    expect(st.laneCount).toBe(Math.max(1, Math.floor(540 / st.laneHeight)))
 
     // 滚动时长：影响位置推进速度。
     //

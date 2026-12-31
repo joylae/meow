@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { relay, type RemoteState } from '@/api/remote'
+import { relay, tvLabel, type RemoteScreen, type RemoteState } from '@/api/remote'
 
+const props = defineProps<{ embedded?: boolean }>()
 const storageKey = 'meow.remote.phone'
 const saved = () => {
   try { return localStorage.getItem(storageKey) || '' } catch { return '' }
 }
-let pair = location.hash.slice(1)
+let pair = props.embedded ? '' : location.hash.slice(1)
 let token = pair ? '' : saved()
+const screens = ref<RemoteScreen[]>([])
+const target = ref('')
 let timer = 0
 const stopped = ref(false)
 let refreshing = false
@@ -28,11 +31,15 @@ function time(sec = 0) {
   return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
 }
 
+function forgetPhone() {
+  try { if (token && saved() === token) localStorage.removeItem(storageKey) } catch {}
+  token = ''
+}
+
 function stop(text: string) {
   stopped.value = true
   clearTimeout(timer)
-  try { if (token && saved() === token) localStorage.removeItem(storageKey) } catch {}
-  token = ''
+  forgetPhone()
   online.value = false
   status.value = text
   state.value = { title: '' }
@@ -51,31 +58,55 @@ async function refresh() {
       history.replaceState(null, '', location.pathname)
       try { localStorage.setItem(storageKey, token) } catch { /* 本页仍可遥控 */ }
     }
-    if (!token) return stop('请先扫描大屏上的二维码')
-    const r = await relay('status', token)
-    if (stopped.value) return
-    if (!r.ok) return stop('配对已结束，请重新扫码')
-    online.value = !!r.online
-    status.value = online.value ? '已连接' : '等待大屏恢复…'
-    if (r.state) state.value = r.state
+    if (token) {
+      const r = await relay('status', token)
+      if (stopped.value) return
+      if (r.ok) {
+        online.value = !!r.online
+        status.value = online.value ? '已连接' : '等待大屏恢复…'
+        if (r.state) state.value = r.state
+        return
+      }
+      forgetPhone()
+    }
+    const requested = target.value
+    const result = await relay('screens', requested)
+    if (stopped.value || requested !== target.value) return
+    if (!result.ok) return stop('请先扫描大屏上的二维码')
+    screens.value = result.screens || []
+    target.value = result.target || ''
+    online.value = !!target.value
+    state.value = result.state || { title: '' }
+    status.value = online.value ? '已连接' : screens.value.length ? '选择 TV' : '等待 TV 上线'
   } catch {
     if (stopped.value) return
     online.value = false
     status.value = '网络中断，正在重连…'
   } finally {
     refreshing = false
+    if (!stopped.value && !document.hidden) timer = window.setTimeout(refresh, 1000)
   }
-  if (!stopped.value && !document.hidden) timer = window.setTimeout(refresh, 1000)
+}
+
+function selectScreen(event: Event) {
+  target.value = (event.target as HTMLSelectElement).value
+  online.value = false
+  status.value = '正在连接…'
+  warning.value = ''
+  state.value = { title: '' }
+  void refresh()
 }
 
 function press(key: string, value = '') {
   if (!online.value) return
+  const receiver = token || target.value
   const at = Date.now()
   warning.value = ''
   sending = sending.then(async () => {
-    if (!online.value || Date.now() - at > 1800) return
-    const r = await relay('send', token, { key, value })
-    if (r.code === 'expired') stop('配对已结束，请重新扫码')
+    if (!online.value || receiver !== (token || target.value) || Date.now() - at > 1800) return
+    const r = await relay('send', receiver, { key, value })
+    if (receiver !== (token || target.value)) return
+    if (r.code === 'expired' || r.code === 'offline') void refresh()
     else if (!r.ok) warning.value = '大屏暂未接收，请重试'
   }).catch(() => { warning.value = '发送失败，请重试' })
 }
@@ -116,19 +147,27 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main>
+  <div class="remote" :class="{ embedded }">
     <header>
       <strong>猫窝遥控</strong>
       <span role="status" :class="{ online }">{{ status }}</span>
     </header>
     <p v-if="stopped" class="hint">在电脑或电视浏览器打开猫窝，点击顶栏设置旁的遥控器图标，用手机相机扫码。</p>
-    <fieldset v-else :disabled="!online">
+    <select v-else-if="screens.length > 1" :value="target" aria-label="选择 TV" @change="selectScreen">
+      <option disabled value="">选择要控制的 TV</option>
+      <option v-for="screen in screens" :key="screen.id" :value="screen.id">
+        {{ tvLabel(screen.id) }} · {{ screen.title || '猫窝' }}
+      </option>
+    </select>
+    <fieldset v-if="!stopped" :disabled="!online">
       <div class="now">
         <div class="caption">
           <span>{{ state.kind === 'music' ? '音乐' : state.kind === 'live' ? '直播' : state.kind === 'video' ? '点播' : '当前大屏' }}</span>
+          <span v-if="target">{{ tvLabel(target) }}</span>
           <span v-if="state.volume != null">音量 {{ state.volume }}%</span>
         </div>
-        <h2>{{ state.title || '猫窝' }}</h2>
+        <h2 v-if="online">{{ state.title || '猫窝' }}</h2>
+        <p v-else>{{ screens.length ? status : '在电视或电脑浏览器打开猫窝，手机会自动连接。' }}</p>
         <div v-if="state.duration" class="progress">
           {{ time(state.position) }}
           <progress :value="state.position" :max="state.duration"></progress>
@@ -174,13 +213,16 @@ onBeforeUnmount(() => {
       </section>
     </fieldset>
     <button v-if="!stopped && token" class="leave" @click="disconnect">解除配对</button>
-  </main>
+  </div>
 </template>
 
-<style>
+<style scoped>
 * { box-sizing: border-box }
-body { margin: 0; background: #10141c; color: #f7f9ff; font: 15px/1.4 system-ui, sans-serif; color-scheme: dark }
-main { max-width: 460px; margin: auto; padding: max(18px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)) }
+.remote { max-width: 460px; margin: auto; padding: max(18px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); color: #f7f9ff; font: 15px/1.4 system-ui, sans-serif; color-scheme: dark }
+.embedded { color: var(--color-ink); padding-top: 12px }
+.embedded fieldset, .hint { color: #f7f9ff }
+select { width: 100%; padding: 10px; background: #1b2332; color: #f7f9ff; border: 1px solid #33435c; border-radius: 14px; font-size: 16px; margin-bottom: 10px }
+.now p { margin: 6px 0 0; color: #c1cadd; font-size: 14px }
 header, .caption, .progress, .item, form { display: flex; align-items: center; justify-content: space-between }
 header { margin: 6px 2px 20px; font-size: 21px }
 header span, .caption, .progress { color: #a6b4cc; font-size: 13px }

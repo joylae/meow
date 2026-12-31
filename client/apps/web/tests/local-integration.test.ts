@@ -32,12 +32,16 @@ it('列表、详情、续播、搜索共用评分匹配，聚合搜索保留评�
   expect(server('sources/DoubanSource.java')).toContain('double sc = score(d)')
 })
 
-it('设置页和播放器接收偏好变化，字幕避让不能扩大 30% 的弹幕区域', () => {
+it('设置页和播放器支持 10% 弹幕区域与透明度，字幕避让不能扩大区域', () => {
   const settings = read('src/views/SettingsView.vue')
   expect(read('src/main.ts')).toContain('await startPrefsSync(syncedAtKey)')
   expect(settings).toContain('if (dmBlockInput.value === prefs.value.danmakuBlock)')
-  expect(settings).toContain('const areaOptions = [0.3,')
+  expect(settings).toContain('const areaOptions = [0.1,')
+  expect(settings).toMatch(/const opacityOptions = \[[^\]]*, 0\.1\]/)
   const player = read('src/components/player/VideoPlayer.vue')
+  for (const key of ['opacity', 'area']) {
+    expect(player).toMatch(new RegExp('min="10"[^>]*:value="dmOpts\\.' + key + ' \\* 100"'))
+  }
   expect(player).toContain('prefs.value.danmakuBlock ?? props.dmBlockWords')
   expect(player).toContain('Math.min(base, Math.max(0.35, base * 0.72))')
 })

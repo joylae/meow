@@ -17,6 +17,15 @@ export interface Command {
   value: string
 }
 
+export interface RemoteScreen {
+  id: string
+  title: string
+}
+
+export function tvLabel(id: string) {
+  return 'TV · ' + id.slice(0, 4).toUpperCase()
+}
+
 interface Reply {
   ok: boolean
   code?: string
@@ -25,9 +34,12 @@ interface Reply {
   online?: boolean
   commands?: Command[]
   state?: RemoteState
+  id?: string
+  screens?: RemoteScreen[]
+  target?: string
 }
 
-export async function relay(op: 'pair' | 'poll' | 'status' | 'send' | 'close', token: string, data = {}): Promise<Reply> {
+export async function relay(op: 'register' | 'screens' | 'pair' | 'poll' | 'status' | 'send' | 'close', token: string, data = {}): Promise<Reply> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 4500)
   try {

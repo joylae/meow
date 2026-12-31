@@ -6,12 +6,13 @@ import platform.HttpExchange;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
 public final class RemoteRoutes {
-    private static final Map<String, Room> ROOMS = new HashMap<>();
+    private static final Map<String, Room> ROOMS = new LinkedHashMap<>();
+    private static final String DIRECT_ORIGIN = System.getenv("MEOW_REMOTE_ORIGIN");
     private static final long PAIR_MS = 120_000;
     private static final long IDLE_MS = 12 * 60 * 60_000L;
     private static final long ONLINE_MS = 8_000;
@@ -21,15 +22,18 @@ public final class RemoteRoutes {
 
     private static final class Room {
         final String screen = UUID.randomUUID().toString();
-        final String pair = UUID.randomUUID().toString();
+        final String pair;
+        final String id;
         String phone;
         long seen;
-        long phoneSeen;
+        long phoneSeen = -ONLINE_MS;
         long seq;
         JSONObject state = new JSONObject();
         final ArrayDeque<JSONObject> commands = new ArrayDeque<>();
 
-        Room(long now) {
+        Room(long now, boolean direct) {
+            pair = direct ? null : UUID.randomUUID().toString();
+            id = direct ? UUID.randomUUID().toString() : null;
             seen = now;
         }
     }
@@ -50,24 +54,43 @@ public final class RemoteRoutes {
             Api.sendError(ex, 400, "遥控请求格式错误");
             return;
         }
-        JSONObject result = dispatch(path.substring("/api/remote/".length()), body, System.currentTimeMillis());
+        // 仅受信内网部署显式开启。Origin 用于隔离浏览器页面，网络访问边界仍由部署端保证。
+        boolean direct = DIRECT_ORIGIN != null && !DIRECT_ORIGIN.isEmpty()
+                && DIRECT_ORIGIN.equals(ex.getRequestHeaders().getFirst("Origin"));
+        JSONObject result = dispatch(path.substring("/api/remote/".length()), body, System.currentTimeMillis(), direct);
         Api.sendJson(ex, 200, result.toString());
     }
 
-    static synchronized JSONObject dispatch(String op, JSONObject body, long now) throws Exception {
-        ROOMS.values().removeIf(r -> now - r.seen > (r.phone == null ? PAIR_MS : IDLE_MS));
+    static synchronized JSONObject dispatch(String op, JSONObject body, long now, boolean direct) throws Exception {
+        ROOMS.values().removeIf(r -> now - r.seen > (r.id != null ? 2 * ONLINE_MS : r.phone == null ? PAIR_MS : IDLE_MS));
         JSONObject ok = new JSONObject().put("ok", true);
-        if ("open".equals(op)) {
+        boolean register = "register".equals(op);
+        if ((register || "screens".equals(op)) && !direct) return error("disabled");
+        if ("open".equals(op) || register) {
             if (ROOMS.size() >= 64) return error("busy");
-            Room room = new Room(now);
+            Room room = new Room(now, register);
             ROOMS.put(room.screen, room);
-            return ok.put("token", room.screen).put("pair", room.pair);
+            return ok.put("token", room.screen).put("pair", room.pair).put("id", room.id);
         }
         String token = body.optString("token", "");
+        if ("screens".equals(op)) {
+            JSONArray screens = new JSONArray();
+            Room selected = null;
+            for (Room r : ROOMS.values()) {
+                if (r.id == null || now - r.seen >= ONLINE_MS) continue;
+                screens.put(new JSONObject().put("id", r.id).put("title", r.state.optString("title", "")));
+                if (token.isEmpty() || token.equals(r.id)) selected = r;
+            }
+            if (selected != null && (!token.isEmpty() || screens.length() == 1)) {
+                selected.phoneSeen = now;
+                ok.put("target", selected.id).put("state", selected.state);
+            }
+            return ok.put("screens", screens);
+        }
         if (token.isEmpty()) return error("expired");
         for (Room r : ROOMS.values()) {
             boolean screen = token.equals(r.screen);
-            boolean phone = token.equals(r.phone);
+            boolean phone = token.equals(r.phone) || (direct && "send".equals(op) && token.equals(r.id));
             if ("pair".equals(op) && r.phone == null && token.equals(r.pair)) {
                 r.phone = UUID.randomUUID().toString();
                 r.phoneSeen = r.seen = now;
@@ -79,7 +102,7 @@ public final class RemoteRoutes {
                 return ok;
             }
             if (screen && "poll".equals(op)) {
-                if (r.phone == null) return ok.put("paired", false);
+                if (r.phone == null && r.id == null) return ok.put("paired", false);
                 r.seen = now;
                 JSONObject state = body.optJSONObject("state");
                 if (state != null && state.toString().length() <= 16000) r.state = state;
@@ -90,7 +113,7 @@ public final class RemoteRoutes {
                     if (cmd.getLong("id") > ack && now - cmd.getLong("at") < COMMAND_MS) break;
                     r.commands.remove();
                 }
-                return ok.put("paired", true).put("online", now - r.phoneSeen < ONLINE_MS)
+                return ok.put("paired", r.phone != null).put("online", now - r.phoneSeen < ONLINE_MS)
                         .put("commands", new JSONArray(r.commands));
             }
             if (phone && ("send".equals(op) || "status".equals(op))) {

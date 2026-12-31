@@ -117,7 +117,7 @@ export interface Prefs {
    * 避免"档位写着标准、实际是别的值"的错位。
    */
   danmakuDensity: 'sparse' | 'standard' | 'dense' | 'custom'
-  /** 弹幕透明度 0.2 ~ 1 */
+  /** 弹幕透明度 0.1 ~ 1 */
   danmakuOpacity: number
   /** 弹幕字号缩放 0.7 ~ 1.6 */
   danmakuScale: number

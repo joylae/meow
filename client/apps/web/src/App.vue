@@ -833,7 +833,7 @@ const inFullscreen = ref(false)
 const showTabBar = computed(
   () => !isPlay.value && !isShortPlay.value && !isMusic.value && !(isWebLive.value && inFullscreen.value),
 )
-const showHeader = computed(() => showTabBar.value && (!isLive.value || isWebLive.value))
+const showHeader = computed(() => showTabBar.value && (!isLive.value || isWebLive.value) && route.name !== 'remote')
 
 function syncFullscreen() {
   inFullscreen.value = !!document.fullscreenElement || pseudoFsActive.value
@@ -1184,7 +1184,7 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
     <!-- 播放/直播/沉浸刷剧/音乐模式没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
     <DesktopTopChrome v-if="desktop && (isPlay || isLive || isShortPlay || isMusic)" />
 
-    <WebRemote v-if="currentShell() === 'web'" :back="onTvBack" />
+    <WebRemote v-if="currentShell() === 'web' && route.name !== 'remote'" :back="onTvBack" />
     <AppHeader v-if="showHeader" class="relative z-20" />
 
     <!--

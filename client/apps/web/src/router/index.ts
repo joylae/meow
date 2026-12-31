@@ -91,6 +91,7 @@ const router = createRouter({
     // AI 助手独立页：浮层在 TV 上只有 ~400px 对话区，方向键滚动太慢。
     // 同一份组件（AiPanel 的 inline 模式），独立路由便于顶栏直达与分享。
     { path: '/ai', name: 'ai', component: () => import('@/views/AiView.vue') },
+    { path: '/remote', name: 'remote', component: () => import('@/views/RemoteView.vue'), props: { embedded: true } },
     // 运行日志：排查"点了没反应"专用。不占顶栏主区域（它属于诊断工具），
     // 入口在设置页「数据与维护」；独立路由便于直接分享链接。
     { path: '/logs', name: 'logs', component: () => import('@/views/LogsView.vue') },

@@ -137,7 +137,9 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   const header = read('components/layout/AppHeader.vue')
   const tokens = readFileSync(TOKENS, 'utf8')
 
-  it('底栏保留首页、直播、AI、我的，设置收进我的', () => {
+  it('底栏依次显示首页、直播、AI、遥控器、我的，设置收进我的', () => {
+    expect([...tab.matchAll(/\bto="([^"]+)"/g)].map(m => m[1])).toEqual(['/', '/live', '/ai', '/remote', '/me'])
+    expect(tab).toContain('遥控器')
     expect(tab).toContain('to="/"')
     expect(tab).toContain('to="/live"')
     expect(tab).toContain('to="/ai"')

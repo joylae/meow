@@ -18,6 +18,70 @@ afterEach(() => {
 })
 
 describe('网页手机遥控', () => {
+  it('底栏打开时等待在线 TV，自动连接唯一大屏，服务重启后可重新发现', async () => {
+    vi.useFakeTimers()
+    const responses = [
+      { screens: [] },
+      { screens: [{ id: 'tv1', title: '电影' }], target: 'tv1', state: { title: '电影' } },
+      { screens: [] },
+      { screens: [{ id: 'tv2' }], target: 'tv2', state: { title: '重连' } },
+    ]
+    const send = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/send')) send(JSON.parse(String(init.body)))
+      else expect(url).toBe('/api/remote/screens')
+      return { ok: true, json: async () => ({ ok: true, ...(url.endsWith('/screens') ? responses.shift() : {}) }) }
+    }))
+    const initial = location.href
+    history.replaceState(null, '', '/#/remote')
+    const view = mount(RemoteView, { props: { embedded: true } })
+    try {
+      await flushPromises()
+      expect(view.text()).toContain('等待 TV')
+      expect(view.text()).not.toContain('扫码')
+      expect(view.get('fieldset').attributes('disabled')).toBeDefined()
+      await vi.advanceTimersToNextTimerAsync()
+      expect(view.text()).toContain('电影')
+      await view.get('.ok').trigger('click')
+      await flushPromises()
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ token: 'tv1', key: 'enter' }))
+      expect(view.find('.leave').exists()).toBe(false)
+      await vi.advanceTimersToNextTimerAsync()
+      expect(view.get('fieldset').attributes('disabled')).toBeDefined()
+      await vi.advanceTimersToNextTimerAsync()
+      expect(view.text()).toContain('重连')
+      expect(location.hash).toBe('#/remote')
+    } finally {
+      view.unmount()
+      history.replaceState(null, '', initial)
+      vi.useRealTimers()
+    }
+  })
+
+  it('多台 TV 时先选择，切换大屏后按键只发给当前选择', async () => {
+    const screens = [{ id: 'tv-a', title: '客厅' }, { id: 'tv-b', title: '书房' }]
+    const sent: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const { token } = JSON.parse(String(init.body))
+      if (url.endsWith('/send')) sent.push(token)
+      return { ok: true, json: async () => ({ ok: true, screens, target: token, state: screens.find(s => s.id === token) }) }
+    }))
+    const view = mount(RemoteView)
+    try {
+      await flushPromises()
+      expect(view.get('fieldset').attributes('disabled')).toBeDefined()
+      for (const id of ['tv-b', 'tv-a']) {
+        await view.get('select').setValue(id)
+        await flushPromises()
+        await view.get('.ok').trigger('click')
+        await flushPromises()
+      }
+      expect(sent).toEqual(['tv-b', 'tv-a'])
+    } finally {
+      view.unmount()
+    }
+  })
+
   it('手机只发送配对凭据，地址和请求头都不携带写操作令牌', async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) })
     vi.stubGlobal('fetch', fetch)

@@ -243,6 +243,13 @@ describe('danmakuDensity 档位', () => {
     expect(dense.danmakuArea).toBe(0.85)
   })
 
+  it('重新读取偏好时保留 10% 的弹幕区域和透明度', () => {
+    setDanmakuTuning({ area: 0.1 })
+    savePrefs({ danmakuOpacity: 0.1 })
+    __resetPrefsCache()
+    expect(getPrefs()).toMatchObject({ danmakuArea: 0.1, danmakuOpacity: 0.1, danmakuDensity: 'custom' })
+  })
+
   it('手调时长后档位降级为 custom', () => {
     setDanmakuDensity('standard')
     const p = setDanmakuTuning({ duration: 8 })

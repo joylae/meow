@@ -739,7 +739,7 @@ function pickSite(key: string) {
         type="button"
         class="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-card-hover md:flex"
         :class="remotePaired ? 'bg-accent/15 text-accent' : 'text-ink-2'"
-        :title="remotePaired ? '手机遥控 · 已配对' : '手机遥控'"
+        :title="remotePaired ? '手机遥控 · 已连接' : '手机遥控'"
         aria-label="手机遥控"
         @click="remoteDialog = true"
       >

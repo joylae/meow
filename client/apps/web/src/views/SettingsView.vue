@@ -1481,12 +1481,12 @@ const scaleOptions = [0.8, 1, 1.2, 1.4].map((v) => ({
   value: v,
   label: v === 1 ? '标准' : `${Math.round(v * 100)}%`,
 }))
-const opacityOptions = [1, 0.9, 0.75, 0.5].map((v) => ({
+const opacityOptions = [1, 0.9, 0.75, 0.5, 0.3, 0.2, 0.1].map((v) => ({
   value: v,
   label: v === 1 ? '不透明' : `${Math.round(v * 100)}%`,
 }))
 const durationOptions = [8, 10, 12, 15, 20].map((v) => ({ value: v, label: `${v} 秒` }))
-const areaOptions = [0.3, 0.4, 0.55, 0.7, 0.85, 1].map((v) => ({
+const areaOptions = [0.1, 0.2, 0.3, 0.4, 0.55, 0.7, 0.85, 1].map((v) => ({
   value: v,
   label: v === 1 ? '全屏' : `${Math.round(v * 100)}%`,
 }))
