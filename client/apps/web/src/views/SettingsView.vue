@@ -31,6 +31,7 @@ import { fetchServerLogs, logEvent } from '@/api/logs'
 import { fetchPanStatus, type PanSiteStatus } from '@/api/pan'
 import { detectFpkShell } from '@/api/fpkUpgrade'
 import type { TileAction } from '@/components/common/tile'
+import MeTabs from '@/components/common/MeTabs.vue'
 import {
   apiBase,
   bootInfo,
@@ -9030,6 +9031,9 @@ onBeforeUnmount(() => {
     <div
       class="mx-auto max-w-[1500px] px-4 py-4 max-sm:px-3 max-sm:py-3 wide:flex wide:h-[calc(100vh-var(--header-h))] wide:h-[calc(100dvh-var(--header-h))] wide:flex-col wide:overflow-hidden wide:px-6"
   >
+    <!-- 竖屏统一胶囊栏：设置 / 历史 / 收藏 / 片库 / 私密空间；横屏与横屏 TV 由组件内 landscape:hidden 收起 -->
+    <MeTabs active="settings" />
+
     <!--
       窄屏：横向分区胶囊（2026-11-05 用户要求「滚动到上方时固定到顶部」）。
 

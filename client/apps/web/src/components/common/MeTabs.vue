@@ -4,25 +4,33 @@ import { useRouter } from 'vue-router'
 import { haptic } from '@/utils/haptic'
 
 /**
- * 「我的」三页签：观看历史 / 我的收藏 / 片库。
+ * 手机竖屏「我的」体系统一胶囊栏：设置 / 历史 / 收藏 / 片库 / 私密空间。
  *
- * <p>★ 2026-12-31：底栏第 4 项换成「音乐」后，设置入口收进「我的」页头；
- * 本组件仍只负责历史 / 收藏 / 片库三段，不把设置混进内容页签。
+ * <p>★ 2026-12-31（用户口径）：把原「设置」「私密空间」两个独立胶囊并入
+ * 原三页签胶囊，顺序固定为 设置 → 历史 → 收藏 → 片库 → 私密空间；
+ * 五个页面（/settings、/me、/library、/private）都渲染同一条，胶囊常显。
  *
- * <p><b>为什么是共用组件</b>：/me（MeView）和 /library（LibraryView）都要
- * 显示同一条 —— 三个分区在哪都可见，点击/横滑切换后的状态跟着 URL 走。
+ * <p>★ 只在竖屏生效：根节点 `landscape:hidden`，横屏 / 横屏 TV 继续用
+ * 各自既有的顶栏或页面内导航，不新增也不干扰。左右滑手势仍只覆盖
+ * 内容三段（历史 → 收藏 → 片库），设置与私密空间不参与横滑。
  *
  * <p><b>导航语义</b>：历史 ↔ 收藏是同路由 query 切换，用 `router.replace`（不压栈）；
- * 片库是**独立路由**（目录层级要写进 URL，内嵌会把 `?tab=` 抹掉），进片库用
- * `router.push` 压一条历史 —— 否则手机竖屏的系统手势返回会跳过「我的」直接
- * 退到进入前的页面（2026-12-02 反馈）。片库内部的目录层同样 push（见 LibraryView
- * 的 open()），手势返回因此逐级回退。
- *
- * <p>组件不持有状态：active 由调用方给（MeView 传自己的分区，
- * LibraryView 恒传 'library'）。
+ * 片库 / 设置 / 私密空间是独立路由，用 `router.push` 压一条历史，系统手势返回能回到上一页。
+ * 组件不持有状态：active 由调用方给（MeView 传自己的分区，
+ * LibraryView 恒传 'library'，SettingsView 传 'settings'，PrivateView 传 'privateSpace'）。
  */
-const props = defineProps<{ active: 'history' | 'favorites' | 'library' }>()
+type MeTabId = 'settings' | 'history' | 'favorites' | 'library' | 'privateSpace'
+
+const props = defineProps<{ active: MeTabId }>()
 const router = useRouter()
+
+const TABS: { id: MeTabId; label: string; go: () => void }[] = [
+  { id: 'settings', label: '设置', go: () => router.push({ name: 'settings' }) },
+  { id: 'history', label: '历史', go: () => router.replace({ name: 'me' }) },
+  { id: 'favorites', label: '收藏', go: () => router.replace({ name: 'me', query: { tab: 'favorites' } }) },
+  { id: 'library', label: '片库', go: () => router.push({ name: 'library' }) },
+  { id: 'privateSpace', label: '私密空间', go: () => router.push({ name: 'privateSpace' }) },
+]
 
 /*
  * iOS segmented 的滑动选中块（2026-12-02）：accent 底不再跟着按钮「跳」，
@@ -39,7 +47,7 @@ const thumbReady = ref(false)
 function syncThumb() {
   const track = trackEl.value
   if (!track) return
-  const order = ['history', 'favorites', 'library'] as const
+  const order: MeTabId[] = ['settings', 'history', 'favorites', 'library', 'privateSpace']
   const btn = track.querySelectorAll('button')[order.indexOf(props.active)] as HTMLElement | undefined
   if (!btn) return
   thumb.value = { x: btn.offsetLeft, w: btn.offsetWidth }
@@ -71,14 +79,13 @@ onBeforeUnmount(() => ro?.disconnect())
 
 <template>
   <!--
-    竖屏专用（2026-12-01 用户口径）：横屏时片库/历史/收藏从顶栏进入，
-    顶部不再出现这条 历史/收藏/片库 页签；`landscape:hidden` 在 CSS 层收口，
-    MeView / LibraryView 的左右滑手势也同步按方向禁用（见 useSwipeTabs enabled）。
+    竖屏专用：横屏 / TV 横屏时 `landscape:hidden` 收起，页面沿用各自既有的横屏导航。
   -->
   <div
     ref="trackEl"
     class="relative mb-4 flex gap-1 rounded-full border border-line bg-card p-1 landscape:hidden"
     role="tablist"
+    aria-label="我的与设置"
   >
     <!-- 滑动选中块：画在按钮层下面，按钮文字 z-10 浮在上面 -->
     <span
@@ -88,46 +95,20 @@ onBeforeUnmount(() => ro?.disconnect())
       :style="{ width: thumb.w + 'px', transform: `translateX(${thumb.x}px)` }"
     />
     <button
+      v-for="t in TABS"
+      :key="t.id"
       type="button"
       role="tab"
-      :aria-selected="props.active === 'history'"
-      class="relative z-10 flex-1 rounded-full py-1.5 text-sm transition"
+      :aria-selected="props.active === t.id"
+      class="relative z-10 flex-1 whitespace-nowrap rounded-full px-1 py-1.5 text-sm transition"
       :class="
-        props.active === 'history'
+        props.active === t.id
           ? 'font-medium text-on-accent'
           : 'text-ink-2 hover:text-ink'
       "
-      @click="haptic(8); router.replace({ name: 'me' })"
+      @click="haptic(8); t.go()"
     >
-      观看历史
-    </button>
-    <button
-      type="button"
-      role="tab"
-      :aria-selected="props.active === 'favorites'"
-      class="relative z-10 flex-1 rounded-full py-1.5 text-sm transition"
-      :class="
-        props.active === 'favorites'
-          ? 'font-medium text-on-accent'
-          : 'text-ink-2 hover:text-ink'
-      "
-      @click="haptic(8); router.replace({ name: 'me', query: { tab: 'favorites' } })"
-    >
-      我的收藏
-    </button>
-    <button
-      type="button"
-      role="tab"
-      :aria-selected="props.active === 'library'"
-      class="relative z-10 flex-1 rounded-full py-1.5 text-sm transition"
-      :class="
-        props.active === 'library'
-          ? 'font-medium text-on-accent'
-          : 'text-ink-2 hover:text-ink'
-      "
-      @click="haptic(8); router.push({ name: 'library' })"
-    >
-      片库
+      {{ t.label }}
     </button>
   </div>
 </template>

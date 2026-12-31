@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PosterImage from '@/components/common/PosterImage.vue'
+import MeTabs from '@/components/common/MeTabs.vue'
 import { confirmDialog } from '@/composables/useConfirm'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { libraryStream, prewarmLibrary } from '@/api/library'
@@ -329,6 +330,8 @@ function removePrivate(site: string, vodId: string) {
 
 <template>
   <div class="mx-auto max-w-[1600px] px-6 py-8 max-sm:px-3 max-sm:py-5">
+    <!-- 竖屏统一胶囊栏：设置 / 历史 / 收藏 / 片库 / 私密空间；横屏与横屏 TV 由 landscape:hidden 收起 -->
+    <MeTabs active="privateSpace" />
     <div class="mb-4 flex items-center gap-2">
       <button
         type="button"

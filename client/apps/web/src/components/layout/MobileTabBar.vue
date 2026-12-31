@@ -77,7 +77,7 @@ const homeActive = computed(() => route.name === 'home')
 const liveActive = computed(() => route.name === 'live')
 const aiActive = computed(() => route.name === 'ai')
 /** 「我的」含历史 / 收藏 / 片库，以及收进「我的」的「设置」 */
-const meActive = computed(() => ['me', 'history', 'favorites', 'library', 'settings'].includes(String(route.name)))
+const meActive = computed(() => ['me', 'history', 'favorites', 'library', 'settings', 'privateSpace'].includes(String(route.name)))
 const musicActive = computed(() => String(route.name) === 'music')
 
 /**

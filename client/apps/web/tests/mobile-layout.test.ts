@@ -213,24 +213,41 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-12-31 调整）', () => {
     // 菜单只给 640–767（那段没有底部标签栏）；<640 撤掉，不留重复入口
     expect(header).toContain('relative md:hidden max-sm:hidden" data-more-menu')
-    // 音乐升为底栏一级入口；设置收进「我的」页头，片库仍是我的页签（历史/收藏/片库）
+    // 音乐升为底栏一级入口；设置 / 历史 / 收藏 / 片库 / 私密空间合并进竖屏统一胶囊栏并在各自页面常显
     const me = read('views/MeView.vue')
-    expect(me).toContain('<MeTabs')
-    expect(me).toContain("router.push({ name: 'settings' })")
+    expect(me).toContain('<MeTabs :active="tab" />')
+    // 竖屏用统一胶囊；横屏保留原「设置 / 私密空间」入口，不干扰横屏 TV
+    expect(me).toContain('landscape:flex')
     expect(me).not.toContain("router.push({ name: 'music' })")
     const meTabs = read('components/common/MeTabs.vue')
+    // 统一胶囊顺序固定：设置 → 历史 → 收藏 → 片库 → 私密空间，且横屏隐藏
+    const order = ['设置', '历史', '收藏', '片库', '私密空间']
+    let last = -1
+    expect(meTabs).toContain('landscape:hidden')
+    const idsOrder = ['settings', 'history', 'favorites', 'library', 'privateSpace']
+    idsOrder.forEach((id, i) => {
+      const pos = meTabs.indexOf(`id: '${id}'`)
+      expect(pos, `${id} 在 TABS 顺序中缺失`).toBeGreaterThan(last)
+      last = pos
+      expect(meTabs).toContain(`label: '${order[i]}'`)
+    })
+    // 五个页面都渲染同一条胶囊栏（设置/片库/私密空间各自 active）
+    expect(me).toContain('<MeTabs')
+    const settings = read('views/SettingsView.vue')
+    expect(settings).toContain('<MeTabs active="settings" />')
+    const priv = read('views/PrivateView.vue')
+    expect(priv).toContain('<MeTabs active="privateSpace" />')
     // 片库是独立路由，必须 push（压一条历史）：手机系统手势返回才能回到「我的」
     // 而不是跳过它直接退到进入前的页面（2026-12-02 反馈）；历史/收藏仍 replace
     expect(meTabs).toContain("router.push({ name: 'library' })")
     expect(meTabs).toContain('片库')
-    expect(meTabs).not.toContain("name: 'settings'")
     // 片库页挂同一条页签（active=library），横滑/点击都能回历史/收藏
     const library = read('views/LibraryView.vue')
     expect(library).toContain('<MeTabs active="library" />')
     expect(tab).not.toContain('setActive')
     expect(tab).toContain("const musicActive = computed(() => String(route.name) === 'music')")
-    // 我的高亮包含片库与设置（它们都收在「我的」下，底栏仍亮「我的」）
-    expect(tab).toContain("['me', 'history', 'favorites', 'library', 'settings']")
+    // 我的高亮包含片库、设置与私密空间（它们都收在「我的」下，底栏仍亮「我的」）
+    expect(tab).toContain("['me', 'history', 'favorites', 'library', 'settings', 'privateSpace']")
     })
 })
 

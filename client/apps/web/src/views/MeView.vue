@@ -15,9 +15,9 @@ import { isLandscapeViewport } from '@/compat/deviceForm'
  * 做成卡片再点一次等于「…菜单 → 历史」换个地方，白加一格。
  * 所以历史/收藏用分段控件直接内嵌两个视图（`embedded`），点一下就到。
  *
- * <p><b>设置入口</b>（2026-12-31）：竖屏底栏把「设置」换成「音乐」后，设置收进
- * 本页头部的「⚙ 设置」胶囊（与「🔒 私密空间」并列）；从底栏点「我的」即可一键
- * 进设置，设置页仍高亮底栏「我的」。
+ * <p><b>统一胶囊栏</b>（2026-12-31）：竖屏底栏把「设置」换成「音乐」后，
+ * 设置 / 历史 / 收藏 / 片库 / 私密空间合并进同一条 MeTabs 胶囊（顺序固定），
+ * 并在设置页、片库页、私密空间页同步常显；横屏与横屏 TV 隐藏，保持原导航。
  *
  * <p><b>为什么片库是路由不是内嵌</b>：LibraryView 的目录层级写在 URL query
  * 里并会整体覆盖 `router.replace({query})`，内嵌会把「我的」的 `?tab=` 抹掉
@@ -87,11 +87,10 @@ useSwipeTabs(rootEl, {
 
 <template>
   <div ref="rootEl" class="mx-auto max-w-[1600px] px-6 py-6 max-sm:px-3 max-sm:py-4">
-    <div class="mb-1 flex items-center gap-2">
-      <div class="min-w-0 flex-1">
-        <!-- 分段控件：44px 高，拇指区；片库页签的导航语义见 MeTabs 组件注释 -->
-        <MeTabs :active="tab" />
-      </div>
+    <!-- 统一胶囊栏：设置 / 历史 / 收藏 / 片库 / 私密空间（竖屏专属，横屏隐藏） -->
+    <MeTabs :active="tab" />
+    <!-- 横屏/TV 沿用的原入口：统一胶囊横屏隐藏时仍保留设置与私密空间，不改横屏布局 -->
+    <div class="mb-1 hidden items-center justify-end gap-2 landscape:flex">
       <button
         type="button"
         class="shrink-0 rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition hover:border-accent/40 hover:text-accent"
