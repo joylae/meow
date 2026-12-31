@@ -701,28 +701,8 @@ const server = http.createServer(async (req, res) => {
       }
       return
     }
-    /*
-     * bili: 前缀 = B 站内置引擎（`bili:bili`）。
-     * 与 park/hgx/hpp 一样不进规则 worker：Web 接口多步请求 + WBI + Cookie 状态，
-     * 引擎内部自己兜成 {code:-1,msg}，避免落到下面通用 catch 被打成 drpy overloaded。
-     */
     // 洛雪（LX）音乐源引擎：脚本隔离在独立 Worker/vm 上下文；宿主 /api/music/online/*
     // 通过 POST /lx/run 转发过来，body 带脚本与 {source, action, info}。
-    if (api.startsWith('lx:')) {
-      try {
-        const out = await lxEngine.handle(api.slice(3), action, body)
-        text = JSON.stringify(out)
-        stat.ok++
-        if (process.env.DRPY_DEBUG === '1') {
-          console.log(`[drpy] lx ${api.slice(3)}/${action} -> ${String(text).length}B`)
-        }
-        send(res, 200, text)
-      } catch (e) {
-        stat.failed++
-        sendJson(res, 200, { ok: false, code: 'lx_source_failed', msg: String((e && e.message) || e) })
-      }
-      return
-    }
     if (api.startsWith('lx:')) {
       try {
         text = await runEngine('lx', api.slice(3), action, body)
@@ -737,6 +717,11 @@ const server = http.createServer(async (req, res) => {
       }
       return
     }
+    /*
+     * bili: 前缀 = B 站内置引擎（`bili:bili`）。
+     * 与 park/hgx/hpp 一样不进规则 worker：Web 接口多步请求 + WBI + Cookie 状态，
+     * 引擎内部自己兜成 {code:-1,msg}，避免落到下面通用 catch 被打成 drpy overloaded。
+     */
     if (api.startsWith('bili:')) {
       try {
         text = await runEngine('bili', api.slice(5), action, body)
