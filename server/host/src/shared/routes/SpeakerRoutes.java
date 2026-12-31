@@ -669,6 +669,13 @@ public final class SpeakerRoutes {
             throw new Exception("当前在线曲目解析结果是视频/HLS 流，音响插件只支持音频直链；可先下载到本地曲库再投送");
         }
         si.mime = mimeFor(ext, format.isEmpty() ? extOf(urlPath(resolved)) : format);
+        if ("mp3".equals(SpeakerAudio.audioMode()) && !"audio/mpeg".equalsIgnoreCase(si.mime)) {
+            String key = SpeakerAudio.ensureMp3Url(track, resolved);
+            si.mime = "audio/mpeg";
+            si.url = CastLan.lanUrl(peerHost, "/api/speaker/audio?id=" + URLEncoder.encode(key, "UTF-8"));
+            if (si.url.isEmpty()) throw new Exception("无法生成本机局域网地址（LAN 旁路未启动）");
+            return si;
+        }
         StringBuilder path = new StringBuilder("/api/proxy/stream?url=")
                 .append(URLEncoder.encode(resolved, "UTF-8"));
         String referer = refererFor(track.optString("platform", ""));

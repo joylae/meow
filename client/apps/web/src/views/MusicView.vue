@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   addFavorite,
   addLxSource,
-  addMusicSource,
+  addMusicLibrarySource,
   addToPlaylist,
+  cleanupMusicLibrary,
   createPlaylist,
   deleteDownload,
   deleteLxSource,
   deleteMusicSource,
   deletePlaylist,
   discoverSpeakers,
+  downloadAction,
   downloadFileUrl,
+  exportPlaylist,
   fetchDownloads,
   fetchFavorites,
   fetchHistory,
@@ -20,16 +23,28 @@ import {
   fetchLxSources,
   fetchAccountPlaylists,
   fetchMusicAccounts,
+  fetchMusicComments,
   fetchMusicDiagnostics,
+  fetchMusicGroups,
+  fetchMusicLibraryHealth,
+  fetchMusicLibraryLibs,
+  fetchMusicRecommend,
   fetchMusicResolvers,
+  fetchLyrics,
   fetchMuseStatus,
+  fetchOnlineMeta,
   fetchSpeakerConfig,
   fetchXiaomiDevices,
   fetchXiaomiStatus,
+  importTextPlaylist,
   logoutXiaomi,
+  movePlaylistTrack,
+  renamePlaylist,
   saveLyrics,
+  setDownloadQuota,
   setMuseEnabled,
   setSpeakerConfig,
+  startBatchDownloads,
   startXiaomiQr,
   testLxSource,
   updateMusicResolvers,
@@ -49,7 +64,9 @@ import {
   syncAccountPlaylist,
   type LxSource,
   type MusicAccountInfo,
+  type MusicComment,
   type MusicDownload,
+  type MusicLibraryLib,
   type MusicPlaylist,
   type MusicResolverStatus,
   type MusicRuntimeInfo,
@@ -62,6 +79,7 @@ import {
   type XiaomiLoginState,
   type XiaomiSpeakerStatus,
 } from '@/api/music'
+import { fetchLibraryDir, type LibraryList } from '@/api/library'
 import {
   musicPlayer,
   moveQueueItem,
@@ -73,7 +91,9 @@ import {
   restoreMusicSession,
   seekToMs,
   setOutput,
+  setPlaybackRate,
   setRepeat,
+  setSleepTimer,
   setVolume,
   togglePlay,
   toggleShuffle,
@@ -84,10 +104,14 @@ import {
   setMusicVoiceEnabled,
   speakerVoiceUi,
 } from '@/stores/musicVoice'
-import { findActiveLineIndex, formatTime, parseLyrics } from '@/utils/lyrics'
+import { openLiveWebPage } from '@/api/nativeBridge'
+import { copyText } from '@/utils/biliInteract'
+import { findActiveLineIndex, findActiveWordIndex, formatTime, parseLyrics } from '@/utils/lyrics'
 import { qrSvg as makeQrSvg } from '@/utils/qr'
 import KtvStage from '@/components/music/KtvStage.vue'
 import PillSelect from '@/components/common/PillSelect.vue'
+import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
+import PanLibraryDialog from '@/components/library/PanLibraryDialog.vue'
 
 type Tab = 'library' | 'online' | 'charts' | 'playlists' | 'ktv' | 'settings'
 const TABS: { id: Tab; label: string }[] = [
@@ -155,6 +179,27 @@ function toast(msg: string) {
   }, 2600)
 }
 
+// 文档站说明：复用 nativeBridge 的端分流（TV 端内网页 / 桌面系统浏览器 / Web 新标签）
+const MUSIC_GUIDE_URL = 'https://upchr.github.io/meow/guide/music'
+const KTV_GUIDE_URL = 'https://upchr.github.io/meow/guide/ktv'
+async function openGuidePage(url: string, what: string) {
+  const mode = await openLiveWebPage(url, what, '音乐')
+  if (mode === 'tv' || mode === 'ios' || mode === 'desktop') return
+  const shell = document.documentElement.dataset.shell || 'web'
+  if (shell === 'tv' || shell === 'tauri') {
+    const ok = await copyText(url)
+    toast(ok ? `已复制${what}，可在手机或电脑浏览器打开` : `${what}：${url}`)
+    return
+  }
+  window.open(url, '_blank', 'noopener')
+}
+function openMusicGuide(anchor = '', what = '《音乐与音响》说明') {
+  void openGuidePage(anchor ? `${MUSIC_GUIDE_URL}#${anchor}` : MUSIC_GUIDE_URL, what)
+}
+function openKtvGuide(anchor = '', what = '《KTV》说明') {
+  void openGuidePage(anchor ? `${KTV_GUIDE_URL}#${anchor}` : KTV_GUIDE_URL, what)
+}
+
 // ------------------------------------------------------------ 曲库
 
 const sources = ref<MusicSource[]>([])
@@ -166,6 +211,26 @@ const pageSize = 80
 const libQuery = ref('')
 const sourceFilter = ref('')
 const kindFilter = ref<'all' | 'audio' | 'mv'>('all')
+const sortFilter = ref('default')
+const libraryView = ref<'list' | 'artists' | 'albums'>('list')
+const libraryGroups = ref<{ name: string; count: number; coverUrl?: string }[]>([])
+const loadingGroups = ref(false)
+const filterArtist = ref('')
+const filterAlbum = ref('')
+const selectedIds = ref<string[]>([])
+const sortOptions = [
+  { value: 'default', label: '默认排序' },
+  { value: 'recent', label: '最近添加' },
+  { value: 'title', label: '按歌名' },
+  { value: 'artist', label: '按歌手' },
+  { value: 'album', label: '按专辑' },
+  { value: 'duration', label: '按时长' },
+]
+const libraryViewOptions = [
+  { value: 'list', label: '列表' },
+  { value: 'artists', label: '歌手' },
+  { value: 'albums', label: '专辑' },
+]
 const sourceFilterOptions = computed(() => [
   { value: '', label: '全部来源' },
   ...sources.value.map((s) => ({ value: s.id, label: s.name || s.id })),
@@ -185,6 +250,63 @@ function onKindFilterChange(v: string | number) {
   page.value = 1
   void loadLibrary()
 }
+function onSortChange(v: string | number) {
+  sortFilter.value = String(v)
+  page.value = 1
+  void loadLibrary()
+}
+function onLibraryViewChange(v: string | number) {
+  libraryView.value = v as 'list' | 'artists' | 'albums'
+  selectedIds.value = []
+  if (v === 'artists') void loadGroups('artist')
+  else if (v === 'albums') void loadGroups('album')
+  else void loadLibrary()
+}
+async function loadGroups(by: 'artist' | 'album') {
+  loadingGroups.value = true
+  try {
+    const r = await fetchMusicGroups(by)
+    libraryGroups.value = r.groups || []
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '读取分组失败')
+    libraryGroups.value = []
+  } finally {
+    loadingGroups.value = false
+  }
+}
+function openArtistGroup(name: string) {
+  filterArtist.value = name
+  filterAlbum.value = ''
+  libraryView.value = 'list'
+  page.value = 1
+  void loadLibrary()
+}
+function openAlbumGroup(name: string) {
+  filterAlbum.value = name
+  filterArtist.value = ''
+  libraryView.value = 'list'
+  page.value = 1
+  void loadLibrary()
+}
+function clearGroupFilter() {
+  filterArtist.value = ''
+  filterAlbum.value = ''
+  page.value = 1
+  void loadLibrary()
+}
+function toggleSelectTrack(id: string) {
+  const i = selectedIds.value.indexOf(id)
+  if (i >= 0) selectedIds.value.splice(i, 1)
+  else selectedIds.value.push(id)
+}
+function selectAllVisible() {
+  if (tracks.value.length && selectedIds.value.length === tracks.value.length) {
+    selectedIds.value = []
+    return
+  }
+  selectedIds.value = tracks.value.map((t) => t.id)
+}
+const selectedTracks = computed(() => tracks.value.filter((t) => selectedIds.value.includes(t.id)))
 const loadingTracks = ref(false)
 const scanning = ref(false)
 const libError = ref('')
@@ -199,12 +321,16 @@ async function loadLibrary() {
       q: libQuery.value.trim(),
       source: sourceFilter.value,
       kind: kindFilter.value === 'all' ? '' : kindFilter.value,
+      artist: filterArtist.value,
+      album: filterAlbum.value,
+      sort: sortFilter.value,
       page: page.value,
       pageSize,
     })
     tracks.value = r.items || []
     total.value = r.total || 0
     for (const t of tracks.value) trackCache.set(t.id, t)
+    selectedIds.value = selectedIds.value.filter((id) => tracks.value.some((t) => t.id === id))
   } catch (e) {
     libError.value = e instanceof Error ? e.message : String(e)
     tracks.value = []
@@ -242,25 +368,101 @@ async function loadSources() {
   }
 }
 
-const newSourcePath = ref('')
-const newSourceName = ref('')
-const addingSource = ref(false)
-async function onAddSource() {
-  const p = newSourcePath.value.trim()
-  if (!p || addingSource.value) return
-  addingSource.value = true
+// 音乐来源复用「影视片库」体系：本地 / WebDAV / SMB / Alist / 网盘统一从 Library 选择目录
+const sourceModalOpen = ref(false)
+const sourceAdding = ref(false)
+const libraryLibs = ref<MusicLibraryLib[]>([])
+const sourceLibId = ref('')
+const sourceLibPath = ref('')
+const sourceBrowse = ref<LibraryList | null>(null)
+const sourceBrowseLoading = ref(false)
+const sourceNewName = ref('')
+const libAddDialogOpen = ref(false)
+const panLibDialogOpen = ref(false)
+const sourceLibCurrent = computed(() => libraryLibs.value.find((x) => x.id === sourceLibId.value) || null)
+
+function libTypeLabel(type?: string) {
+  if (type === 'local') return '本地目录'
+  if (type === 'webdav') return 'WebDAV'
+  if (type === 'smb') return 'SMB'
+  if (type === 'alist') return 'Alist'
+  if (type === 'pan') return '网盘'
+  return type || '片库'
+}
+
+async function loadLibraryLibs() {
   try {
-    const r = await addMusicSource(p, newSourceName.value.trim())
+    const r = await fetchMusicLibraryLibs()
+    libraryLibs.value = r.libs || []
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '读取片库失败')
+  }
+}
+
+async function openSourceModal() {
+  sourceModalOpen.value = true
+  sourceLibId.value = ''
+  sourceLibPath.value = ''
+  sourceBrowse.value = null
+  sourceNewName.value = ''
+  await loadLibraryLibs()
+}
+
+function closeSourceModal() {
+  sourceModalOpen.value = false
+  libAddDialogOpen.value = false
+  panLibDialogOpen.value = false
+}
+
+async function pickLibraryForSource(libId: string, path = '') {
+  sourceLibId.value = libId
+  sourceLibPath.value = path
+  sourceBrowseLoading.value = true
+  try {
+    sourceBrowse.value = await fetchLibraryDir(libId, path)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '读取目录失败')
+    sourceBrowse.value = null
+  } finally {
+    sourceBrowseLoading.value = false
+  }
+}
+
+function sourceCrumbParts() {
+  return sourceLibPath.value ? sourceLibPath.value.split('/').filter(Boolean) : []
+}
+async function sourceCrumbTo(idx: number) {
+  if (!sourceLibId.value) return
+  const parts = sourceCrumbParts().slice(0, idx)
+  await pickLibraryForSource(sourceLibId.value, parts.join('/'))
+}
+async function sourceEnterDir(path: string) {
+  await pickLibraryForSource(sourceLibId.value, path)
+}
+async function onLibDialogSaved() {
+  libAddDialogOpen.value = false
+  panLibDialogOpen.value = false
+  const before = new Set(libraryLibs.value.map((x) => x.id))
+  await loadLibraryLibs()
+  const fresh = libraryLibs.value.find((x) => !before.has(x.id))
+  toast('片库已创建，请选择其中的音乐目录')
+  if (fresh) await pickLibraryForSource(fresh.id, '')
+}
+
+async function onAddLibrarySource() {
+  if (!sourceLibId.value || sourceAdding.value) return
+  sourceAdding.value = true
+  try {
+    const r = await addMusicLibrarySource(sourceLibId.value, sourceLibPath.value, sourceNewName.value.trim())
     if (!r.ok) throw new Error(r.msg || '添加失败')
-    newSourcePath.value = ''
-    newSourceName.value = ''
-    toast('已添加音乐目录，开始扫描…')
+    sourceModalOpen.value = false
+    toast(`已添加音乐目录「${r.source?.name || ''}」，开始扫描…`)
     await loadSources()
     await onScan()
   } catch (e) {
     toast(e instanceof Error ? e.message : '添加失败')
   } finally {
-    addingSource.value = false
+    sourceAdding.value = false
   }
 }
 
@@ -306,6 +508,74 @@ async function toggleFav(track: MusicTrack) {
     }
   } catch (e) {
     toast(e instanceof Error ? e.message : '收藏失败')
+  }
+}
+
+async function batchFavoriteSelected() {
+  const list = selectedTracks.value
+  if (!list.length) return
+  try {
+    const allFav = list.every((t) => isFav(t.id))
+    let last: string[] = favorites.value
+    for (const t of list) {
+      const r = allFav ? await removeFavorite(t.id) : await addFavorite(t.id)
+      last = r.favorites || last
+    }
+    favorites.value = last
+    toast(allFav ? `已取消收藏 ${list.length} 首` : `已收藏 ${list.length} 首`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '批量收藏失败')
+  }
+}
+function batchPlaySelected() {
+  const list = selectedTracks.value
+  if (!list.length) return
+  playFromLibrary(list[0], list)
+}
+function batchDownloadSelected() {
+  void onBatchDownloadTracks(selectedTracks.value)
+}
+function batchAddPlaylistSelected() {
+  openBatchAddPlaylist(selectedTracks.value)
+}
+const libraryHealth = ref<{
+  missing: MusicTrack[]
+  duplicates: { key: string; items: MusicTrack[] }[]
+  trackCount: number
+} | null>(null)
+const healthBusy = ref(false)
+async function onCheckLibrary() {
+  if (healthBusy.value) return
+  healthBusy.value = true
+  try {
+    const r = await fetchMusicLibraryHealth()
+    libraryHealth.value = { missing: r.missing || [], duplicates: r.duplicates || [], trackCount: r.trackCount || 0 }
+    toast(`曲库检查完成：${libraryHealth.value.missing.length} 首缺失，${libraryHealth.value.duplicates.length} 组重复`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '曲库检查失败')
+  } finally {
+    healthBusy.value = false
+  }
+}
+async function onCleanupLibrary(action: 'remove_missing' | 'remove_duplicates') {
+  const count = action === 'remove_missing'
+    ? libraryHealth.value?.missing.length || 0
+    : libraryHealth.value?.duplicates.reduce((n, g) => n + Math.max(0, g.items.length - 1), 0) || 0
+  if (!count) {
+    toast(action === 'remove_missing' ? '没有缺失曲目' : '没有重复曲目')
+    return
+  }
+  if (!window.confirm(`${action === 'remove_missing' ? '清理缺失曲目' : '清理重复曲目'} ${count} 首？歌单里的引用会保留。`)) return
+  healthBusy.value = true
+  try {
+    const r = await cleanupMusicLibrary(action)
+    toast(`已清理 ${r.removed ?? 0} 首，剩余 ${r.remaining ?? ''} 首`)
+    await onCheckLibrary()
+    await loadLibrary()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '清理失败')
+  } finally {
+    healthBusy.value = false
   }
 }
 
@@ -451,6 +721,88 @@ async function onDeletePlaylist(id: string) {
   }
 }
 
+async function onRenamePlaylist() {
+  const p = activePlaylist.value
+  if (!p) return
+  const name = window.prompt('修改歌单名称', p.name)
+  if (!name || !name.trim() || name.trim() === p.name) return
+  try {
+    const r = await renamePlaylist(p.id, name.trim())
+    if (!r.ok) throw new Error(r.msg || '重命名失败')
+    playlists.value = playlists.value.map((x) => (x.id === p.id && r.playlist ? r.playlist : x))
+    toast('歌单已重命名')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '重命名失败')
+  }
+}
+
+async function onMovePlaylistTrack(track: MusicTrack, delta: number) {
+  const p = activePlaylist.value
+  if (!p) return
+  try {
+    const r = await movePlaylistTrack(p.id, track.id, delta)
+    if (!r.ok) throw new Error(r.msg || '调整顺序失败')
+    if (r.playlist) {
+      playlists.value = playlists.value.map((x) => (x.id === p.id ? (r.playlist as MusicPlaylist) : x))
+    }
+    await loadActivePlaylist()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '调整顺序失败')
+  }
+}
+
+const textImportOpen = ref(false)
+const textImportName = ref('')
+const textImportContent = ref('')
+const textImportBusy = ref(false)
+function openTextImport() {
+  textImportName.value = ''
+  textImportContent.value = ''
+  textImportOpen.value = true
+}
+async function onImportTextPlaylist() {
+  const text = textImportContent.value.trim()
+  if (!text || textImportBusy.value) return
+  textImportBusy.value = true
+  try {
+    const r = await importTextPlaylist(textImportName.value.trim() || '导入的歌单', text)
+    if (!r.ok) throw new Error(r.msg || '导入失败')
+    playlists.value = r.playlists || playlists.value
+    textImportOpen.value = false
+    if (r.playlist?.id) {
+      activePlaylistId.value = r.playlist.id
+      collectionView.value = 'playlist'
+      await loadActivePlaylist()
+    }
+    toast(`导入完成：共 ${r.imported || 0} 首（本地 ${r.matchedLocal || 0}，在线 ${r.matchedOnline || 0}${r.unmatched ? `，未匹配 ${r.unmatched}` : ''}）`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '导入失败')
+  } finally {
+    textImportBusy.value = false
+  }
+}
+
+async function onExportPlaylist(format: 'm3u' | 'txt') {
+  const p = activePlaylist.value
+  if (!p) return
+  try {
+    const r = await exportPlaylist(p.id, format)
+    if (!r.ok || !r.text) throw new Error(r.msg || '导出失败')
+    const blob = new Blob([r.text], { type: format === 'm3u' ? 'audio/x-mpegurl;charset=utf-8' : 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = r.filename || `${p.name}.${format}`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+    toast(`已导出 ${format.toUpperCase()} 歌单`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '导出失败')
+  }
+}
+
 async function loadHistory() {
   try {
     const r = await fetchHistory()
@@ -464,12 +816,77 @@ async function loadHistory() {
   }
 }
 
+const downloadUsed = ref(0)
+const downloadQuotaMb = ref(1024)
+const downloadBusyId = ref('')
+
 async function loadDownloads() {
   try {
     const r = await fetchDownloads()
     downloads.value = r.items || []
+    downloadUsed.value = r.bytesUsed || 0
+    downloadQuotaMb.value = r.quotaMb || 1024
   } catch {
     /* ignore */
+  }
+}
+
+function downloadPercent(d: MusicDownload) {
+  if (!d.total || d.total <= 0) return d.status === 'done' ? 100 : 0
+  return Math.min(100, Math.round(((d.received || 0) / d.total) * 100))
+}
+
+function downloadStatusLabel(status: string) {
+  const map: Record<string, string> = {
+    running: '下载中',
+    queued: '排队中',
+    paused: '已暂停',
+    done: '已完成',
+    failed: '失败',
+    canceled: '已取消',
+  }
+  return map[status] || status
+}
+
+async function onDownloadAction(d: MusicDownload, action: 'pause' | 'resume' | 'retry' | 'cancel') {
+  if (downloadBusyId.value) return
+  downloadBusyId.value = d.id
+  try {
+    const r = await downloadAction(d.id, action)
+    if (!r.ok) throw new Error(r.msg || '操作失败')
+    await loadDownloads()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '下载操作失败')
+  } finally {
+    downloadBusyId.value = ''
+  }
+}
+
+async function onSetDownloadQuota() {
+  try {
+    const r = await setDownloadQuota(Math.max(64, Math.round(Number(downloadQuotaMb.value) || 1024)))
+    downloads.value = r.items || []
+    downloadUsed.value = r.bytesUsed || 0
+    downloadQuotaMb.value = r.quotaMb || 1024
+    toast(`下载缓存上限已设为 ${downloadQuotaMb.value} MB`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '设置失败')
+  }
+}
+
+async function onBatchDownloadTracks(list: MusicTrack[]) {
+  const online = list.filter((t) => t.platform && t.remoteId && t.online !== false && !t.streamUrl)
+  if (!online.length) {
+    toast('所选曲目都在本地，无需下载')
+    return
+  }
+  try {
+    const r = await startBatchDownloads(online)
+    if (!r.ok) throw new Error(r.msg || '批量下载失败')
+    toast(`已加入 ${r.queued || online.length} 首批量下载，可在「来源与设置 → 下载与离线」查看`)
+    await loadDownloads()
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '批量下载失败')
   }
 }
 
@@ -523,25 +940,37 @@ async function onDeleteDownload(d: MusicDownload) {
   }
 }
 
-// 加入歌单弹框
+// 加入歌单弹框（支持批量加入）
 const playlistTarget = ref<MusicTrack | null>(null)
+const playlistTargets = ref<MusicTrack[]>([])
 const addToPlaylistBusy = ref(false)
 async function addTargetToPlaylist(id: string) {
-  const t = playlistTarget.value
-  if (!t || addToPlaylistBusy.value) return
+  const batch = playlistTargets.value.length ? playlistTargets.value : playlistTarget.value ? [playlistTarget.value] : []
+  if (!batch.length || addToPlaylistBusy.value) return
   addToPlaylistBusy.value = true
   try {
-    const r = await addToPlaylist(id, t)
-    if (!r.ok) throw new Error(r.msg || '加入失败')
-    playlists.value = playlists.value.map((p) => (p.id === id && r.playlist ? r.playlist : p))
+    let last: MusicPlaylist | null = null
+    for (const t of batch) {
+      const r = await addToPlaylist(id, t)
+      if (!r.ok) throw new Error(r.msg || '加入失败')
+      if (r.playlist) last = r.playlist
+    }
+    if (last) playlists.value = playlists.value.map((p) => (p.id === id ? (last as MusicPlaylist) : p))
     await loadActivePlaylist()
-    toast(`已加入歌单「${playlists.value.find((p) => p.id === id)?.name || ''}」`)
+    toast(`已把 ${batch.length} 首加入歌单「${playlists.value.find((p) => p.id === id)?.name || ''}」`)
     playlistTarget.value = null
+    playlistTargets.value = []
   } catch (e) {
     toast(e instanceof Error ? e.message : '加入失败')
   } finally {
     addToPlaylistBusy.value = false
   }
+}
+
+function openBatchAddPlaylist(list: MusicTrack[]) {
+  if (!list.length) return
+  playlistTargets.value = list
+  playlistTarget.value = null
 }
 
 async function removeTrackFromActive(track: MusicTrack) {
@@ -945,7 +1374,57 @@ const onlineLoading = ref(false)
 const onlineSearched = ref(false)
 const onlineInfo = ref('')
 const onlineStats = ref<{ kind: string; label: string; count: number }[]>([])
-
+const onlineFilter = ref('')
+const onlineHistory = ref<string[]>([])
+const onlineRecommend = ref<MusicTrack[]>([])
+const onlineRecommendBasis = ref<string[]>([])
+const HOT_SEARCHES = ['周杰伦', '林俊杰', '陈奕迅', '告五人', '薛之谦', '邓紫棋', 'Beyond', '经典老歌']
+const onlinePlatformOptions = computed(() => [
+  { value: '', label: '全部平台' },
+  ...onlineStats.value.map((s) => ({ value: s.kind, label: `${s.label} ${s.count}` })),
+  ...(onlineItems.value.some((t) => !['wy', 'tx', 'kg', 'kw'].includes(t.platform || ''))
+    ? [{ value: 'other', label: '其他/试听' }]
+    : []),
+])
+const filteredOnlineItems = computed(() =>
+  onlineFilter.value
+    ? onlineItems.value.filter((t) =>
+        onlineFilter.value === 'other'
+          ? !['wy', 'tx', 'kg', 'kw'].includes(t.platform || '')
+          : t.platform === onlineFilter.value,
+      )
+    : onlineItems.value,
+)
+function loadOnlineHistory() {
+  try {
+    const raw = localStorage.getItem('meow.music.searchHistory')
+    onlineHistory.value = raw ? (JSON.parse(raw) as string[]).filter((x) => typeof x === 'string') : []
+  } catch {
+    onlineHistory.value = []
+  }
+}
+function rememberOnlineSearch(kw: string) {
+  const next = [kw, ...onlineHistory.value.filter((x) => x !== kw)].slice(0, 10)
+  onlineHistory.value = next
+  try {
+    localStorage.setItem('meow.music.searchHistory', JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+}
+async function loadRecommend() {
+  try {
+    const r = await fetchMusicRecommend()
+    onlineRecommend.value = r.items || []
+    onlineRecommendBasis.value = r.basis || []
+  } catch {
+    onlineRecommend.value = []
+  }
+}
+function runOnlineKeyword(kw: string) {
+  onlineKeyword.value = kw
+  void doOnlineSearch()
+}
 async function doOnlineSearch() {
   const kw = onlineKeyword.value.trim()
   if (!kw || onlineLoading.value) return
@@ -954,6 +1433,8 @@ async function doOnlineSearch() {
   onlineErrors.value = []
   onlineInfo.value = ''
   onlineStats.value = []
+  onlineFilter.value = ''
+  rememberOnlineSearch(kw)
   try {
     const r = await onlineSearch(kw)
     onlineItems.value = r.items || []
@@ -1037,6 +1518,17 @@ function playOnline(track: MusicTrack) {
   if (!canPlayOnline(track)) return
   nowOpen.value = true
   void playTrack({ ...track, online: true })
+}
+
+function playAllOnline() {
+  const list = filteredOnlineItems.value
+  if (!list.length) return
+  if (!canPlayOnline(list[0])) return
+  nowOpen.value = true
+  void playTrack({ ...list[0], online: true }, list.map((t) => ({ ...t, online: true })), 0)
+}
+function downloadAllOnline() {
+  void onBatchDownloadTracks(filteredOnlineItems.value)
 }
 
 // ------------------------------------------------------------ 洛雪源导入
@@ -1218,11 +1710,150 @@ async function onDeleteLx(id: string, name: string) {
 // ------------------------------------------------------------ 正在播放
 
 const nowOpen = ref(route.query.now === '1')
-// 播放台右侧用「歌词 / 播放队列」两个页签，避免歌词和长队列上下堆叠把面板撑爆。
-const nowTab = ref<'lyrics' | 'queue'>('lyrics')
+// 播放台右侧用「歌词 / 播放队列 / 评论」三个页签，避免歌词和长队列上下堆叠把面板撑爆。
+const nowTab = ref<'lyrics' | 'queue' | 'comments'>('lyrics')
 const nowLyricOffsetMs = ref(0)
 const nowLyric = computed(() => parseLyrics(musicPlayer.current?.lyricText || ''))
 const nowActiveLine = computed(() => findActiveLineIndex(nowLyric.value.lines, musicPlayer.positionMs + nowLyricOffsetMs.value))
+const nowActiveWordIndex = computed(() =>
+  findActiveWordIndex(nowLyric.value.lines[nowActiveLine.value]?.words, musicPlayer.positionMs + nowLyricOffsetMs.value),
+)
+const nowLyricFull = ref(false)
+const lyricRetrying = ref(false)
+const nowComments = ref<MusicComment[]>([])
+const nowCommentsLoading = ref(false)
+const nowCommentsError = ref('')
+
+function seekToLyric(timeMs: number) {
+  const target = Math.max(0, timeMs - nowLyricOffsetMs.value)
+  seekToMs(target)
+  toast(`已跳到 ${formatTime(target)}`)
+}
+async function reloadNowLyrics() {
+  const cur = musicPlayer.current
+  if (!cur || lyricRetrying.value) return
+  lyricRetrying.value = true
+  try {
+    if (cur.online && cur.platform && cur.remoteId) {
+      const m = await fetchOnlineMeta(cur)
+      if (m.lyric) {
+        cur.lyricText = m.lyric
+        cur.lyricSource = 'online'
+        if (m.coverUrl && !cur.coverUrl) cur.coverUrl = m.coverUrl
+        toast('歌词已更新')
+      } else {
+        toast('暂未获取到歌词')
+      }
+    } else {
+      const r = await fetchLyrics(cur.id)
+      if (r.text) {
+        cur.lyricText = r.text
+        cur.lyricSource = r.source
+        toast('歌词已更新')
+      } else {
+        toast('没有找到歌词文件，可手动编辑导入')
+      }
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '重新获取歌词失败')
+  } finally {
+    lyricRetrying.value = false
+  }
+}
+async function loadNowComments(force = false) {
+  const cur = musicPlayer.current
+  if (!cur || !cur.platform || !cur.remoteId) {
+    nowComments.value = []
+    nowCommentsError.value = ''
+    return
+  }
+  if (!force && nowComments.value.length) return
+  nowCommentsLoading.value = true
+  nowCommentsError.value = ''
+  try {
+    const r = await fetchMusicComments(cur.platform, cur.remoteId)
+    if (musicPlayer.current?.id !== cur.id) return
+    nowComments.value = r.items || []
+    if (!nowComments.value.length) nowCommentsError.value = r.msg || '暂无热评'
+  } catch (e) {
+    nowCommentsError.value = e instanceof Error ? e.message : '热评加载失败'
+    nowComments.value = []
+  } finally {
+    nowCommentsLoading.value = false
+  }
+}
+function selectNowTab(t: 'lyrics' | 'queue' | 'comments') {
+  nowTab.value = t
+  if (t === 'comments') void loadNowComments()
+}
+watch(
+  () => musicPlayer.current?.id,
+  () => {
+    nowLyricFull.value = false
+    nowLyricOffsetMs.value = 0
+    nowComments.value = []
+    nowCommentsError.value = ''
+    if (nowTab.value === 'comments') void loadNowComments(true)
+  },
+)
+watch(
+  () => [nowLyricFull.value, nowActiveLine.value] as const,
+  async () => {
+    if (!nowLyricFull.value) return
+    await nextTick()
+    const el = document.querySelector('.lyric-full-line.active') as HTMLElement | null
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  },
+)
+
+// 睡眠定时 / 播放速度 / 在线音质偏好
+const sleepLabel = computed(() => {
+  if (!musicPlayer.sleepEndsAt) return '定时'
+  const m = Math.ceil(musicPlayer.sleepRemainingMs / 60000)
+  return `${m} 分后暂停`
+})
+function cycleSleepTimer() {
+  const remain = musicPlayer.sleepEndsAt ? Math.ceil(musicPlayer.sleepRemainingMs / 60000) : 0
+  let next = 0
+  if (!remain) next = 15
+  else if (remain <= 15) next = 30
+  else if (remain <= 30) next = 60
+  else next = 0
+  setSleepTimer(next)
+  if (!next) toast('已关闭睡眠定时')
+  else toast(`已开启：${next} 分钟后暂停`)
+}
+const RATE_CHOICES = [0.75, 1, 1.25, 1.5, 2]
+function cyclePlaybackRate() {
+  const i = RATE_CHOICES.indexOf(musicPlayer.playbackRate)
+  setPlaybackRate(RATE_CHOICES[(i + 1) % RATE_CHOICES.length] || 1)
+}
+const qualityOptions = [
+  { value: '', label: '自动音质' },
+  { value: '128k', label: '标准 128k' },
+  { value: '320k', label: '高品 320k' },
+  { value: 'flac', label: '无损 FLAC' },
+]
+function currentQuality(): string {
+  try {
+    return localStorage.getItem('meow.music.quality') || ''
+  } catch {
+    return ''
+  }
+}
+function setQuality(q: string) {
+  nowQuality.value = q
+  try {
+    if (q) localStorage.setItem('meow.music.quality', q)
+    else localStorage.removeItem('meow.music.quality')
+  } catch {
+    /* ignore */
+  }
+  toast(q ? `在线音质偏好已设为 ${q}` : '已恢复自动音质')
+}
+const nowQuality = ref(currentQuality())
 const lyricEditing = ref(false)
 const lyricDraft = ref('')
 const lyricSaving = ref(false)
@@ -1314,6 +1945,14 @@ function moveResolver(key: string, delta: number) {
 }
 function builtinPlatforms(): string[] {
   return resolverStatus.value.builtinPlatforms || ['wy', 'kg', 'kw', 'tx']
+}
+function resolverHealthLabel(key: string): string {
+  if (key === 'builtin') return '内置源'
+  if (key.startsWith('lx:')) {
+    const id = key.slice(3)
+    return `洛雪源·${lxSources.value.find((s) => s.id === id)?.name || id}`
+  }
+  return key
 }
 const museStatus = ref<{ enabled?: boolean; loaded?: boolean; count?: number; error?: string } | null>(null)
 const museBusy = ref(false)
@@ -1656,6 +2295,11 @@ async function downloadCurrent() {
       title: c.title,
       artist: (c.artists || []).join(' / '),
       ext: c.resolvedExt || 'mp3',
+      trackId: c.id,
+      album: c.album || '',
+      coverUrl: c.coverUrl || '',
+      platform: c.platform || '',
+      remoteId: c.remoteId || '',
     })
     if (!r.ok) throw new Error(r.msg || '下载失败')
     toast('已加入下载队列，可在 来源与设置 查看')
@@ -1703,6 +2347,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onNowKey)
   window.addEventListener('meow:music-now', onNowEvent)
   restoreMusicSession()
+  loadOnlineHistory()
   await loadSources()
   await Promise.all([
     loadLibrary(),
@@ -1719,6 +2364,7 @@ onMounted(async () => {
     loadLx(),
     loadDiagnostics(),
     refreshMusicAccounts(true),
+    loadRecommend(),
   ])
   if (tab.value === 'charts') void loadCharts()
   refreshTimer = window.setInterval(() => {
@@ -1793,6 +2439,18 @@ onBeforeUnmount(() => {
           aria-label="按类型筛选"
           @update:model-value="onKindFilterChange"
         />
+        <PillSelect
+          :model-value="sortFilter"
+          :options="sortOptions"
+          aria-label="排序"
+          @update:model-value="onSortChange"
+        />
+        <PillSelect
+          :model-value="libraryView"
+          :options="libraryViewOptions"
+          aria-label="曲库视图"
+          @update:model-value="onLibraryViewChange"
+        />
         <button type="button" class="music-btn accent" :disabled="scanning" @click="onScan()">
           {{ scanning ? '扫描中…' : '重新扫描' }}
         </button>
@@ -1803,56 +2461,103 @@ onBeforeUnmount(() => {
         <p class="music-empty-hint">
           添加一个本机/设备上可访问的音乐文件夹，扫描后即可在这里听歌、看歌词，KTV 也会复用同一份曲库。
         </p>
-        <button type="button" class="music-btn accent" @click="setTab('settings')">去添加音乐目录</button>
+        <button type="button" class="music-btn accent" @click="setTab('settings'); openSourceModal()">去添加音乐目录</button>
       </div>
 
       <template v-else>
         <div class="music-meta-row">
           <span>共 {{ total }} 首</span>
           <span v-if="page > 1 || totalPages > 1">第 {{ page }} / {{ totalPages }} 页</span>
+          <span v-if="filterArtist">歌手：{{ filterArtist }}</span>
+          <span v-if="filterAlbum">专辑：{{ filterAlbum }}</span>
+          <button v-if="filterArtist || filterAlbum" type="button" class="music-link" @click="clearGroupFilter()">清除分组筛选</button>
           <span v-if="libError" class="music-err">{{ libError }}</span>
           <span class="grow" />
           <button type="button" class="music-btn small" @click="loadLibrary()">刷新</button>
         </div>
 
-        <div v-if="loadingTracks" class="music-loading">正在读取曲库…</div>
-        <div v-else-if="!tracks.length" class="music-empty card-panel">
-          <div class="music-empty-title">曲库为空</div>
-          <p class="music-empty-hint">检查音乐目录里是否有 mp3 / flac / m4a / wav 等文件，然后点「重新扫描」。</p>
-        </div>
-        <div v-else class="music-list card-panel">
-          <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id }">
-            <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t)">▶</button>
-            <div class="music-row-cover" :class="{ ph: !t.coverUrl }" aria-hidden="true">
-              <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
-              <span v-else>{{ (t.title || '♪').trim().slice(0, 1) || '♪' }}</span>
-            </div>
-            <div class="music-row-main">
-              <div class="music-row-title">
-                {{ t.title }}
-                <span v-if="t.mediaKind === 'mv'" class="music-badge">MV</span>
-                <span v-if="t.ktv?.vocalMode === 'separate'" class="music-badge">分轨</span>
-                <span v-if="t.hasLyrics" class="music-badge">歌词</span>
-              </div>
-              <div class="music-row-sub">
-                {{ (t.artists || []).join(' / ') || '未知歌手' }}
-                <span v-if="t.sourceName"> · {{ t.sourceName }}</span>
-                <span v-if="t.ext"> · {{ t.ext.toUpperCase() }}</span>
-              </div>
-            </div>
-            <button type="button" class="music-icon-btn" :class="{ on: isFav(t.id) }" :title="isFav(t.id) ? '取消收藏' : '收藏'" @click="toggleFav(t)">
-              {{ isFav(t.id) ? '★' : '☆' }}
+        <!-- 艺术家 / 专辑聚合视图 -->
+        <div v-if="libraryView !== 'list'" class="music-group-view">
+          <div v-if="loadingGroups" class="music-loading">正在整理{{ libraryView === 'artists' ? '歌手' : '专辑' }}…</div>
+          <div v-else-if="!libraryGroups.length" class="music-empty-inline">暂无可聚合的{{ libraryView === 'artists' ? '歌手' : '专辑' }}信息</div>
+          <div v-else class="music-group-grid">
+            <button
+              v-for="g in libraryGroups"
+              :key="g.name"
+              type="button"
+              class="music-group-card"
+              @click="libraryView === 'artists' ? openArtistGroup(g.name) : openAlbumGroup(g.name)"
+            >
+              <span class="music-group-cover">
+                <img v-if="g.coverUrl" :src="g.coverUrl" alt="" loading="lazy" />
+                <b v-else>{{ (g.name || '♪').slice(0, 1) }}</b>
+              </span>
+              <span class="music-group-name">{{ g.name }}</span>
+              <span class="music-note">{{ g.count }} 首</span>
+              <span class="music-group-go">查看 →</span>
             </button>
-            <button type="button" class="music-icon-btn" title="加入歌单" @click="playlistTarget = t">＋</button>
-            <span class="music-row-index">{{ (page - 1) * pageSize + i + 1 }}</span>
           </div>
         </div>
 
-        <div v-if="totalPages > 1" class="music-pager">
-          <button type="button" class="music-btn small" :disabled="page <= 1" @click="changePage(-1)">上一页</button>
-          <span>{{ page }} / {{ totalPages }}</span>
-          <button type="button" class="music-btn small" :disabled="page >= totalPages" @click="changePage(1)">下一页</button>
-        </div>
+        <template v-else>
+          <div v-if="selectedIds.length" class="music-batch-bar card-panel">
+            <span>已选 <b>{{ selectedIds.length }}</b> 首</span>
+            <button type="button" class="music-btn small" @click="batchPlaySelected()">播放所选</button>
+            <button type="button" class="music-btn small" @click="batchFavoriteSelected()">批量收藏/取消</button>
+            <button type="button" class="music-btn small" @click="batchAddPlaylistSelected()">加入歌单</button>
+            <button type="button" class="music-btn small" @click="batchDownloadSelected()">批量下载</button>
+            <button type="button" class="music-btn small" @click="selectedIds = []">取消选择</button>
+          </div>
+
+          <div v-if="loadingTracks" class="music-loading">正在读取曲库…</div>
+          <div v-else-if="!tracks.length" class="music-empty card-panel">
+            <div class="music-empty-title">曲库为空</div>
+            <p class="music-empty-hint">检查音乐目录里是否有 mp3 / flac / m4a / wav 等文件，然后点「重新扫描」。</p>
+          </div>
+          <div v-else class="music-list card-panel">
+            <div class="music-batch-head">
+              <button type="button" class="music-btn small" @click="selectAllVisible()">
+                {{ tracks.length && selectedIds.length === tracks.length ? '取消全选' : '全选本页' }}
+              </button>
+              <span class="music-note">点击行首方框选择，可批量操作</span>
+            </div>
+            <div v-for="(t, i) in tracks" :key="t.id" class="music-row" :class="{ playing: musicPlayer.current?.id === t.id, selected: selectedIds.includes(t.id) }">
+              <label class="music-row-check" title="选择">
+                <input type="checkbox" :checked="selectedIds.includes(t.id)" @change="toggleSelectTrack(t.id)" />
+              </label>
+              <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t)">▶</button>
+              <div class="music-row-cover" :class="{ ph: !t.coverUrl }" aria-hidden="true">
+                <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
+                <span v-else>{{ (t.title || '♪').trim().slice(0, 1) || '♪' }}</span>
+              </div>
+              <div class="music-row-main">
+                <div class="music-row-title">
+                  {{ t.title }}
+                  <span v-if="t.mediaKind === 'mv'" class="music-badge">MV</span>
+                  <span v-if="t.ktv?.vocalMode === 'separate'" class="music-badge">分轨</span>
+                  <span v-if="t.hasLyrics" class="music-badge">歌词</span>
+                </div>
+                <div class="music-row-sub">
+                  {{ (t.artists || []).join(' / ') || '未知歌手' }}
+                  <span v-if="t.album"> · {{ t.album }}</span>
+                  <span v-if="t.sourceName"> · {{ t.sourceName }}</span>
+                  <span v-if="t.ext"> · {{ t.ext.toUpperCase() }}</span>
+                </div>
+              </div>
+              <button type="button" class="music-icon-btn" :class="{ on: isFav(t.id) }" :title="isFav(t.id) ? '取消收藏' : '收藏'" @click="toggleFav(t)">
+                {{ isFav(t.id) ? '★' : '☆' }}
+              </button>
+              <button type="button" class="music-icon-btn" title="加入歌单" @click="playlistTarget = t">＋</button>
+              <span class="music-row-index">{{ (page - 1) * pageSize + i + 1 }}</span>
+            </div>
+          </div>
+
+          <div v-if="totalPages > 1" class="music-pager">
+            <button type="button" class="music-btn small" :disabled="page <= 1" @click="changePage(-1)">上一页</button>
+            <span>{{ page }} / {{ totalPages }}</span>
+            <button type="button" class="music-btn small" :disabled="page >= totalPages" @click="changePage(1)">下一页</button>
+          </div>
+        </template>
       </template>
     </section>
 
@@ -1891,43 +2596,84 @@ onBeforeUnmount(() => {
         <div class="music-online-providers">
           <span>网易云</span><span>QQ 音乐</span><span>酷狗</span><span>酷我</span><span>公开试听</span><span>洛雪源</span>
         </div>
+        <div class="music-online-quick-label">热门搜索</div>
         <div class="music-online-quick">
           <button
-            v-for="kw in ['周杰伦', '晴天', '林俊杰', '陈奕迅']"
+            v-for="kw in HOT_SEARCHES"
             :key="kw"
             type="button"
             class="music-quick-chip"
-            @click="onlineKeyword = kw; doOnlineSearch()"
+            @click="runOnlineKeyword(kw)"
           >
             {{ kw }}
           </button>
         </div>
+        <template v-if="onlineHistory.length">
+          <div class="music-online-quick-label">最近搜索</div>
+          <div class="music-online-quick">
+            <button v-for="kw in onlineHistory" :key="kw" type="button" class="music-quick-chip ghost" @click="runOnlineKeyword(kw)">
+              {{ kw }}
+            </button>
+          </div>
+        </template>
         <div class="music-online-hero-actions">
-          <button type="button" class="music-btn accent" @click="onlineKeyword = '周杰伦'; doOnlineSearch()">立即搜索体验</button>
+          <button type="button" class="music-btn accent" @click="runOnlineKeyword('周杰伦')">立即搜索体验</button>
           <button v-if="!lxSources.length" type="button" class="music-btn" @click="setTab('settings')">导入洛雪源</button>
+        </div>
+        <div v-if="onlineRecommend.length" class="music-recommend">
+          <div class="music-recommend-head">
+            <b>根据你的收藏与最近播放推荐</b>
+            <span class="music-note">{{ onlineRecommendBasis.join(' / ') }}</span>
+          </div>
+          <div class="music-recommend-list">
+            <button v-for="t in onlineRecommend" :key="'rec-' + t.id" type="button" class="music-recommend-item" @click="playOnline(t)">
+              <span class="music-recommend-cover">
+                <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
+                <b v-else>♪</b>
+              </span>
+              <span class="music-recommend-text">
+                <b>{{ t.title }}</b>
+                <small>{{ (t.artists || []).join(' / ') }}</small>
+              </span>
+            </button>
+          </div>
         </div>
       </div>
       <div v-if="onlineLoading" class="music-loading">正在搜索在线源…</div>
-      <div v-else-if="onlineSearched && !onlineItems.length" class="music-empty card-panel">
-        <div class="music-empty-title">没有结果</div>
-        <p class="music-empty-hint">换一个关键词，或检查当前网络与 Node 运行时 / 洛雪源状态。</p>
-      </div>
-      <div v-else-if="onlineItems.length" class="music-list card-panel">
-        <div v-for="t in onlineItems" :key="t.id" class="music-row">
-          <button type="button" class="music-row-play" title="播放" @click="playOnline(t)">▶</button>
-          <img v-if="t.coverUrl" :src="t.coverUrl" class="music-cover-sm" alt="" loading="lazy" />
-          <div v-else class="music-cover-sm music-cover-ph" aria-hidden="true">♪</div>
-          <div class="music-row-main">
-            <div class="music-row-title">
-              {{ t.title }}
-              <span class="music-badge">{{ t.sourceLabel || t.platform }}</span>
-            </div>
-            <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}<span v-if="t.album"> · {{ t.album }}</span></div>
-          </div>
-          <span v-if="t.durationMs" class="music-row-dur">{{ formatTime(t.durationMs) }}</span>
-          <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click="playlistTarget = t">＋</button>
+      <template v-else-if="onlineSearched">
+        <div v-if="onlineItems.length" class="music-online-bar">
+          <PillSelect
+            :model-value="onlineFilter"
+            :options="onlinePlatformOptions"
+            aria-label="按平台筛选"
+            @update:model-value="onlineFilter = String($event)"
+          />
+          <span class="music-note">当前 {{ filteredOnlineItems.length }} / {{ onlineItems.length }} 首</span>
+          <span class="grow" />
+          <button type="button" class="music-btn small accent" @click="playAllOnline()">▶ 播放全部</button>
+          <button type="button" class="music-btn small" @click="downloadAllOnline()">批量下载</button>
         </div>
-      </div>
+        <div v-if="!filteredOnlineItems.length" class="music-empty card-panel">
+          <div class="music-empty-title">没有结果</div>
+          <p class="music-empty-hint">换一个关键词、切换平台筛选，或检查当前网络与 Node 运行时 / 洛雪源状态。</p>
+        </div>
+        <div v-else class="music-list card-panel">
+          <div v-for="t in filteredOnlineItems" :key="t.id" class="music-row">
+            <button type="button" class="music-row-play" title="播放" @click="playOnline(t)">▶</button>
+            <img v-if="t.coverUrl" :src="t.coverUrl" class="music-cover-sm" alt="" loading="lazy" />
+            <div v-else class="music-cover-sm music-cover-ph" aria-hidden="true">♪</div>
+            <div class="music-row-main">
+              <div class="music-row-title">
+                {{ t.title }}
+                <span class="music-badge">{{ t.sourceLabel || t.platform }}</span>
+              </div>
+              <div class="music-row-sub">{{ (t.artists || []).join(' / ') }}<span v-if="t.album"> · {{ t.album }}</span></div>
+            </div>
+            <span v-if="t.durationMs" class="music-row-dur">{{ formatTime(t.durationMs) }}</span>
+            <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click="playlistTarget = t">＋</button>
+          </div>
+        </div>
+      </template>
     </section>
 
     <!-- 榜单 -->
@@ -1942,6 +2688,7 @@ onBeforeUnmount(() => {
           <button type="button" class="music-btn accent" :disabled="!chartItems.length || chartsLoading" @click="playChart()">
             ▶ 播放榜单
           </button>
+          <button type="button" class="music-btn small" :disabled="!chartItems.length" @click="onBatchDownloadTracks(chartItems)">批量下载</button>
           <button type="button" class="music-btn small" :disabled="chartsLoading" @click="loadCharts(chartType, true)">
             {{ chartsLoading ? '刷新中…' : '刷新' }}
           </button>
@@ -2081,6 +2828,11 @@ onBeforeUnmount(() => {
                   <button type="button" class="music-btn accent" :disabled="!playlistTracks.length" @click="playPlaylist()">
                     ▶ 播放歌单
                   </button>
+                  <button type="button" class="music-btn small" :disabled="!playlistTracks.length" @click="onBatchDownloadTracks(playlistTracks)">批量下载</button>
+                  <button type="button" class="music-btn small" @click="onRenamePlaylist()">重命名</button>
+                  <button type="button" class="music-btn small" @click="openTextImport()">导入 TXT/M3U</button>
+                  <button type="button" class="music-btn small" @click="onExportPlaylist('m3u')">导出 M3U</button>
+                  <button type="button" class="music-btn small" @click="onExportPlaylist('txt')">导出 TXT</button>
                   <button
                     v-if="activePlaylist.source && activePlaylist.externalId"
                     type="button"
@@ -2100,12 +2852,14 @@ onBeforeUnmount(() => {
                 <button type="button" class="music-btn accent" @click="setTab('library')">去曲库挑歌</button>
               </div>
               <div v-else class="music-lib-tracks">
-                <div v-for="t in playlistTracks" :key="t.id" class="music-row">
+                <div v-for="(t, ti) in playlistTracks" :key="t.id" class="music-row">
                   <button type="button" class="music-row-play" title="播放" @click="playFromLibrary(t, playlistTracks)">▶</button>
                   <div class="music-row-main">
                     <div class="music-row-title">{{ t.title }}</div>
                     <div class="music-row-sub">{{ (t.artists || []).join(' / ') || '未知歌手' }}</div>
                   </div>
+                  <button type="button" class="music-icon-btn" title="上移" :disabled="ti === 0" @click="onMovePlaylistTrack(t, -1)">↑</button>
+                  <button type="button" class="music-icon-btn" title="下移" :disabled="ti === playlistTracks.length - 1" @click="onMovePlaylistTrack(t, 1)">↓</button>
                   <button type="button" class="music-icon-btn" title="从歌单移除" @click="removeTrackFromActive(t)">－</button>
                 </div>
               </div>
@@ -2117,6 +2871,7 @@ onBeforeUnmount(() => {
               <div class="music-lib-empty-actions">
                 <button type="button" class="music-btn accent" @click="openAccountSync('wy')">☁ 同步我的平台歌单</button>
                 <button type="button" class="music-btn" @click="openImportPlaylist()">⇣ 粘贴公开歌单链接</button>
+                <button type="button" class="music-btn" @click="openTextImport()">⇣ 导入 TXT / M3U 歌单</button>
               </div>
             </div>
           </template>
@@ -2187,7 +2942,7 @@ onBeforeUnmount(() => {
 
     <!-- KTV -->
     <section v-else-if="tab === 'ktv'" class="music-section">
-      <KtvStage />
+      <KtvStage @open-guide="openKtvGuide()" />
     </section>
 
     <!-- 来源与设置 -->
@@ -2200,6 +2955,11 @@ onBeforeUnmount(() => {
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'offline' }" @click="settingsPane = 'offline'">下载与离线</button>
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'diag' }" @click="settingsPane = 'diag'">诊断</button>
       </div>
+      <div class="music-settings-guide-row">
+        <span class="music-note">配置说明：</span>
+        <button type="button" class="music-guide-link" @click="openMusicGuide()">看《音乐与音响》说明</button>
+        <button type="button" class="music-guide-link" @click="openKtvGuide()">看《KTV》说明</button>
+      </div>
 
       <!-- 全部：总览卡片；点卡片进入对应分组，避免把所有表单直接堆成两列空白高度不齐 -->
       <div v-if="settingsPane === 'all'" class="music-settings-overview">
@@ -2209,7 +2969,7 @@ onBeforeUnmount(() => {
             <span class="music-overview-title">音乐目录</span>
             <span class="music-count-pill">{{ sources.length }} 个</span>
           </div>
-          <p class="music-overview-desc">添加本机 / 外接存储里的音乐文件夹并扫描本地曲库，支持 MP3、FLAC、M4A、WAV 等格式。</p>
+          <p class="music-overview-desc">复用影视片库的本地 / WebDAV / SMB / Alist / 网盘来源，选择音乐文件夹后扫描入库。</p>
           <div class="music-overview-foot">
             <span class="music-overview-meta">{{ sources.length ? sources.slice(0, 2).map((s) => s.name).join('、') + (sources.length > 2 ? ` 等 ${sources.length} 个` : '') : '尚未配置音乐目录' }}</span>
             <span class="music-overview-go">管理 →</span>
@@ -2261,9 +3021,9 @@ onBeforeUnmount(() => {
             <span class="music-overview-title">下载与离线</span>
             <span class="music-count-pill">{{ downloads.length }} 个任务</span>
           </div>
-          <p class="music-overview-desc">查看在线歌曲的离线下载进度、已完成的文件，以及删除不需要的下载任务。</p>
+          <p class="music-overview-desc">批量下载、暂停继续、重试与缓存上限；已下载曲目播放时优先走本地文件。</p>
           <div class="music-overview-foot">
-            <span class="music-overview-meta">{{ downloads.length ? `进行中 ${downloads.filter((d) => d.status !== 'done' && d.status !== 'error').length} · 已完成 ${downloads.filter((d) => d.status === 'done').length}` : '暂无下载任务' }}</span>
+            <span class="music-overview-meta">{{ downloads.length ? `进行中 ${downloads.filter((d) => !['done', 'failed', 'canceled'].includes(d.status)).length} · 已完成 ${downloads.filter((d) => d.status === 'done').length}` : '暂无下载任务' }}</span>
             <span class="music-overview-go">查看 →</span>
           </div>
         </button>
@@ -2286,28 +3046,38 @@ onBeforeUnmount(() => {
         <div v-show="settingsPane === 'sources'" class="card-panel">
           <div class="music-section-head">
             <div>
-              <div class="music-section-title">音乐目录</div>
+              <div class="music-title-row">
+                <div class="music-section-title">音乐目录</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('一、本地曲库', '《音乐目录》说明')">看《音乐目录》说明</button>
+              </div>
               <p class="music-note music-card-hint">
-                填写当前设备/宿主能访问到的绝对路径；TV 本机通常是应用可访问目录或外接存储挂载路径，Docker 是容器内路径。
+                复用「影视片库」的本地目录 / WebDAV / SMB / Alist / 网盘配置：先添加片库，再选择其中的音乐文件夹；扫描与播放沿用同一套凭据与 Range 流。
               </p>
             </div>
-            <span class="music-count-pill">{{ sources.length }} 个目录</span>
-          </div>
-          <div class="music-toolbar">
-            <input v-model="newSourcePath" class="music-input grow" placeholder="例如 /storage/emulated/0/Music 或 D:\\Music" @keydown.enter="onAddSource()" />
-            <input v-model="newSourceName" class="music-input music-input-name" placeholder="名称（可选）" />
-            <button type="button" class="music-btn accent" :disabled="addingSource" @click="onAddSource()">添加</button>
+            <div class="music-section-actions">
+              <span class="music-count-pill">{{ sources.length }} 个目录</span>
+              <button type="button" class="music-btn accent" @click="openSourceModal()">＋ 添加音乐目录</button>
+            </div>
           </div>
           <div v-if="sources.length" class="music-source-list">
             <div v-for="s in sources" :key="s.id" class="music-source-item">
               <div class="grow">
-                <div class="music-source-name">{{ s.name }}</div>
-                <div class="music-source-path">{{ s.path }}</div>
+                <div class="music-source-name">
+                  {{ s.name }}
+                  <span class="music-badge">{{ libTypeLabel(s.libType || s.type) }}</span>
+                  <span v-if="s.available === false" class="music-badge danger">不可用</span>
+                </div>
+                <div class="music-source-path">
+                  <template v-if="s.type === 'library'">
+                    {{ s.libName || s.libId }}<template v-if="s.path"> / {{ s.path }}</template>
+                  </template>
+                  <template v-else>{{ s.path }}</template>
+                </div>
               </div>
               <button type="button" class="music-btn small danger" @click="onRemoveSource(s.id, s.name)">移除</button>
             </div>
           </div>
-          <div v-else class="music-empty-inline">尚未配置音乐目录</div>
+          <div v-else class="music-empty-inline">尚未配置音乐目录，点右上角「添加音乐目录」从片库选择</div>
           <div class="music-section-actions" style="margin-top: 0.75rem">
             <button type="button" class="music-btn accent" :disabled="scanning || !sources.length" @click="onScan()">
               {{ scanning ? '扫描中…' : '扫描全部目录' }}
@@ -2322,7 +3092,10 @@ onBeforeUnmount(() => {
         <div v-show="settingsPane === 'lx'" class="card-panel">
           <div class="music-section-head">
             <div>
-              <div class="music-section-title">洛雪（LX）音乐源</div>
+              <div class="music-title-row">
+                <div class="music-section-title">洛雪（LX）音乐源</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('二、在线搜索与解析', '《洛雪源》说明')">看《洛雪源》说明</button>
+              </div>
               <p class="music-note music-card-hint">
                 支持洛雪自定义源脚本（.js）。可导入本地文件、拉取公网直链或粘贴脚本（GitHub / Gitee 文件页地址会自动转为直链）；多个源按顺序回退，解析失败自动尝试下一个。
               </p>
@@ -2410,7 +3183,10 @@ onBeforeUnmount(() => {
         <div v-show="settingsPane === 'lx'" class="card-panel music-resolver-card">
           <div class="music-section-head">
             <div>
-              <div class="music-section-title">播放解析源</div>
+              <div class="music-title-row">
+                <div class="music-section-title">播放解析源</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('二、在线搜索与解析', '《解析源》说明')">看《解析源》说明</button>
+              </div>
               <p class="music-note music-card-hint">
                 在线曲目解析时，内置源与下方洛雪源会并发尝试，谁先返回可用地址用谁；可分别启停并调整优先级。
               </p>
@@ -2436,6 +3212,13 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          <div v-if="resolverStatus.health?.items?.length" class="music-resolver-health">
+            <div class="music-source-name">线路健康（连续失败 3 次自动冷却 30 秒，竞速时跳过）</div>
+            <div v-for="h in resolverStatus.health.items" :key="h.key" class="music-resolver-health-row">
+              <span class="grow">{{ resolverHealthLabel(h.key) }} · 成功 {{ h.ok }} / 失败 {{ h.fail }} · 平均 {{ h.avgMs }}ms</span>
+              <span class="music-badge" :class="h.cooling ? 'danger' : 'ok'">{{ h.cooling ? `冷却 ${Math.ceil(h.coolRemainingMs / 1000)}s` : '正常' }}</span>
+            </div>
+          </div>
           <p class="music-note music-card-hint">
             内置源当前覆盖：{{ builtinPlatforms().map((p) => ({ wy: '网易云', tx: 'QQ 音乐', kg: '酷狗', kw: '酷我' } as Record<string, string>)[p] || p).join(' / ') }}；咪咕等其它平台走洛雪源。两者全部关闭时在线曲目将无法播放。
           </p>
@@ -2445,27 +3228,58 @@ onBeforeUnmount(() => {
       <div v-show="settingsPane === 'offline' || settingsPane === 'diag'" class="music-two-col single">
         <div v-show="settingsPane === 'offline'" class="card-panel">
           <div class="music-section-head">
-            <div class="music-section-title">离线下载</div>
-            <button type="button" class="music-btn small" @click="loadDownloads()">刷新</button>
+            <div>
+              <div class="music-title-row">
+                <div class="music-section-title">离线下载</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('五、离线下载', '《离线下载》说明')">看《离线下载》说明</button>
+              </div>
+              <div class="music-note">已用 {{ fmtBytes(downloadUsed) }} / 上限 {{ downloadQuotaMb }} MB（超出后按时间清理最旧已完成任务）</div>
+            </div>
+            <div class="music-section-actions">
+              <input v-model.number="downloadQuotaMb" type="number" min="64" class="music-input music-quota-input" aria-label="下载缓存上限 MB" />
+              <span class="music-note">MB</span>
+              <button type="button" class="music-btn small" @click="onSetDownloadQuota()">保存上限</button>
+              <button type="button" class="music-btn small" @click="loadDownloads()">刷新</button>
+            </div>
           </div>
-          <div v-if="!downloads.length" class="music-empty-inline">暂无下载任务。在线播放时可在「正在播放」点下载。</div>
-          <div v-for="d in downloads" :key="d.id" class="music-source-item">
-            <div class="grow">
-              <div class="music-source-name">{{ d.title }} <span class="music-badge">{{ d.status }}</span></div>
+          <div class="music-download-usage">
+            <span class="music-download-bar"><i :style="{ width: Math.min(100, downloadQuotaMb ? (downloadUsed / (downloadQuotaMb * 1024 * 1024)) * 100 : 0) + '%' }" /></span>
+          </div>
+          <div v-if="!downloads.length" class="music-empty-inline">暂无下载任务。可在歌单 / 榜单 / 在线结果里点「批量下载」，或在正在播放里点下载。</div>
+          <div v-for="d in downloads" :key="d.id" class="music-download-item">
+            <div class="music-download-main">
+              <div class="music-source-name">
+                {{ d.title }} <span class="music-badge" :class="'st-' + d.status">{{ downloadStatusLabel(d.status) }}</span>
+                <span v-if="d.ext" class="music-badge">{{ d.ext.toUpperCase() }}</span>
+              </div>
               <div class="music-source-path">
                 {{ d.artist || '' }}
-                <span v-if="d.total"> · {{ fmtBytes(d.received) }} / {{ fmtBytes(d.total) }}</span>
+                <span v-if="d.total"> · {{ fmtBytes(d.received) }} / {{ fmtBytes(d.total) }} · {{ downloadPercent(d) }}%</span>
                 <span v-if="d.error" class="music-err"> · {{ d.error }}</span>
               </div>
+              <div v-if="d.status !== 'done' && d.status !== 'canceled'" class="music-download-bar">
+                <i :style="{ width: downloadPercent(d) + '%' }" />
+              </div>
             </div>
-            <a v-if="d.status === 'done'" class="music-btn small" :href="downloadUrl(d)" target="_blank" rel="noopener">打开</a>
-            <button type="button" class="music-btn small danger" @click="onDeleteDownload(d)">删除</button>
+            <div class="music-download-actions">
+              <button v-if="d.status === 'running' || d.status === 'queued'" type="button" class="music-btn small" :disabled="downloadBusyId === d.id" @click="onDownloadAction(d, 'pause')">暂停</button>
+              <button v-if="d.status === 'paused'" type="button" class="music-btn small accent" :disabled="downloadBusyId === d.id" @click="onDownloadAction(d, 'resume')">继续</button>
+              <button v-if="d.status === 'failed' || d.status === 'canceled'" type="button" class="music-btn small accent" :disabled="downloadBusyId === d.id" @click="onDownloadAction(d, 'retry')">重试</button>
+              <a v-if="d.status === 'done'" class="music-btn small" :href="downloadUrl(d)" target="_blank" rel="noopener">打开</a>
+              <button v-if="d.status === 'running' || d.status === 'paused' || d.status === 'queued'" type="button" class="music-btn small" :disabled="downloadBusyId === d.id" @click="onDownloadAction(d, 'cancel')">取消</button>
+              <button type="button" class="music-btn small danger" @click="onDeleteDownload(d)">删除</button>
+            </div>
           </div>
         </div>
 
         <div v-show="settingsPane === 'diag'" class="card-panel">
           <div class="music-section-head">
-            <div class="music-section-title">音乐诊断</div>
+            <div>
+              <div class="music-title-row">
+                <div class="music-section-title">音乐诊断</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('七、来源与设置-诊断', '《音乐诊断》说明')">看《诊断》说明</button>
+              </div>
+            </div>
             <div class="music-section-actions">
               <button type="button" class="music-btn small" @click="copyDiagnostics()">复制诊断</button>
               <button type="button" class="music-btn small" @click="loadDiagnostics(); loadLx()">刷新</button>
@@ -2491,6 +3305,21 @@ onBeforeUnmount(() => {
             <span>KTV 点歌 <b>{{ diagMetrics['ktv.enqueue.ok'] || 0 }}/{{ diagMetrics['ktv.enqueue.total'] || 0 }}</b></span>
             <span v-if="diagMetrics['ktv.danmaku.total']">弹幕 <b>{{ diagMetrics['ktv.danmaku.ok'] || 0 }}/{{ diagMetrics['ktv.danmaku.total'] || 0 }}</b></span>
           </div>
+          <div class="music-library-health">
+            <div class="music-title-row">
+              <div class="music-source-name">曲库整理</div>
+              <button type="button" class="music-guide-link" @click="openMusicGuide('一、本地曲库', '《曲库整理》说明')">看《曲库整理》说明</button>
+            </div>
+            <p class="music-note music-card-hint">检查本地曲库的缺失文件与重复曲目（同歌手+歌名），一键清理；歌单引用会保留。</p>
+            <div class="music-section-actions">
+              <button type="button" class="music-btn small accent" :disabled="healthBusy" @click="onCheckLibrary()">{{ healthBusy ? '检查中…' : '检查曲库' }}</button>
+              <button type="button" class="music-btn small" :disabled="healthBusy || !libraryHealth" @click="onCleanupLibrary('remove_missing')">清理缺失 {{ libraryHealth?.missing.length || 0 }}</button>
+              <button type="button" class="music-btn small" :disabled="healthBusy || !libraryHealth" @click="onCleanupLibrary('remove_duplicates')">清理重复 {{ (libraryHealth?.duplicates || []).reduce((n, g) => n + Math.max(0, g.items.length - 1), 0) }}</button>
+            </div>
+            <div v-if="libraryHealth" class="music-note">
+              共 {{ libraryHealth.trackCount }} 首 · 缺失 {{ libraryHealth.missing.length }} 首 · 重复 {{ libraryHealth.duplicates.length }} 组
+            </div>
+          </div>
           <div v-if="diagRecentLogs.length" class="music-diag-logs">
             <div v-for="(l, i) in diagRecentLogs" :key="i" class="music-diag-line" :class="{ 'music-err': l.level === 'error' }">
               [{{ l.level }}] {{ l.text }}
@@ -2510,7 +3339,10 @@ onBeforeUnmount(() => {
         <div class="card-panel music-speaker-card">
           <div class="music-section-head">
             <div>
-              <div class="music-section-title">DLNA / UPnP 音响</div>
+              <div class="music-title-row">
+                <div class="music-section-title">DLNA / UPnP 音响</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('六、音响与输出', '《音响输出》说明')">看《音响输出》说明</button>
+              </div>
               <p class="music-note music-card-hint">
                 同一 Wi-Fi 下自动发现支持 DLNA/UPnP 的电视、功放、回音壁和网络音响；免登录，直接由本机推送音频流。设备需与本机处于同一局域网；FLAC 等格式能否解码取决于音响自身能力。
               </p>
@@ -2562,7 +3394,10 @@ onBeforeUnmount(() => {
         <div class="card-panel music-speaker-card">
           <div class="music-section-head">
             <div>
-              <div class="music-section-title">小爱音箱（米家扫码）</div>
+              <div class="music-title-row">
+                <div class="music-section-title">小爱音箱（米家扫码）</div>
+                <button type="button" class="music-guide-link" @click="openMusicGuide('六、音响与输出', '《小爱音箱》说明')">看《小爱音箱》说明</button>
+              </div>
               <p class="music-note music-card-hint">
                 用米家 App 扫码连接账号后，可把当前歌曲推送到小爱音箱并控制暂停/继续/音量。账号凭据仅保存在本机数据目录；云端接口变化时可能失效。
               </p>
@@ -2605,7 +3440,10 @@ onBeforeUnmount(() => {
             <div class="speaker-voice-box">
               <div class="music-section-head">
                 <div>
-                  <div class="music-section-title">小爱语音指令</div>
+                  <div class="music-title-row">
+                    <div class="music-section-title">小爱语音指令</div>
+                    <button type="button" class="music-guide-link" @click="openMusicGuide('六、音响与输出', '《小爱语音》说明')">看《小爱语音》说明</button>
+                  </div>
                   <p class="music-note music-card-hint">
                     开启后对小爱说「播放晴天」「下一首」「换一首」「停止播放」「猫窝在播放什么」，会打断小爱自带回答，改用猫窝曲库/在线搜索并推送到正在对话的这台小爱；暂停/继续由小爱原生处理并同步回猫窝。
                   </p>
@@ -2779,13 +3617,14 @@ onBeforeUnmount(() => {
 
     <!-- 加入歌单弹框 -->
     <Teleport to="body">
-      <div v-if="playlistTarget" class="music-modal-mask" data-tv-scope data-tv-keep-open @click.self="playlistTarget = null">
+      <div v-if="playlistTarget || playlistTargets.length" class="music-modal-mask" data-tv-scope data-tv-keep-open @click.self="playlistTarget = null; playlistTargets = []">
         <div class="music-modal" role="dialog" aria-modal="true" aria-label="加入歌单">
           <div class="music-modal-head">
-            <div class="music-section-title">加入歌单</div>
-            <button type="button" class="music-icon-btn" data-tv-first aria-label="关闭" @click="playlistTarget = null">✕</button>
+            <div class="music-section-title">{{ playlistTargets.length ? `批量加入歌单（${playlistTargets.length} 首）` : '加入歌单' }}</div>
+            <button type="button" class="music-icon-btn" data-tv-first aria-label="关闭" @click="playlistTarget = null; playlistTargets = []">✕</button>
           </div>
-          <div class="music-note">歌曲：{{ playlistTarget.title }} — {{ (playlistTarget.artists || []).join(' / ') }}</div>
+          <div v-if="playlistTarget" class="music-note">歌曲：{{ playlistTarget.title }} — {{ (playlistTarget.artists || []).join(' / ') }}</div>
+          <div v-else class="music-note">已选 {{ playlistTargets.length }} 首，选择要加入的歌单：</div>
           <div v-if="!playlists.length" class="music-empty-inline">先新建一个歌单</div>
           <div v-for="p in playlists" :key="p.id" class="music-source-item">
             <div class="grow">
@@ -2825,15 +3664,18 @@ onBeforeUnmount(() => {
             </div>
             <div class="now-right">
               <div class="now-tabs" role="tablist" aria-label="播放台面板">
-                <button type="button" class="now-tab" :class="{ on: nowTab === 'lyrics' }" role="tab" :aria-selected="nowTab === 'lyrics'" @click="nowTab = 'lyrics'">歌词</button>
-                <button type="button" class="now-tab" :class="{ on: nowTab === 'queue' }" role="tab" :aria-selected="nowTab === 'queue'" @click="nowTab = 'queue'">
+                <button type="button" class="now-tab" :class="{ on: nowTab === 'lyrics' }" role="tab" :aria-selected="nowTab === 'lyrics'" @click="selectNowTab('lyrics')">歌词</button>
+                <button type="button" class="now-tab" :class="{ on: nowTab === 'queue' }" role="tab" :aria-selected="nowTab === 'queue'" @click="selectNowTab('queue')">
                   播放队列<em>{{ musicPlayer.queue.length }}</em>
                 </button>
+                <button type="button" class="now-tab" :class="{ on: nowTab === 'comments' }" role="tab" :aria-selected="nowTab === 'comments'" @click="selectNowTab('comments')">评论</button>
                 <span class="grow" />
                 <div v-if="nowTab === 'lyrics'" class="now-lyrics-tools">
                   <button type="button" class="music-btn small" title="歌词提前 0.5 秒" @click="shiftNowLyricOffset(-500)">词 -0.5</button>
                   <span class="now-lyric-offset">{{ nowLyricOffsetMs > 0 ? '+' : '' }}{{ (nowLyricOffsetMs / 1000).toFixed(1) }}s</span>
                   <button type="button" class="music-btn small" title="歌词延后 0.5 秒" @click="shiftNowLyricOffset(500)">词 +0.5</button>
+                  <button type="button" class="music-btn small" @click="reloadNowLyrics()">{{ lyricRetrying ? '获取中…' : '重试' }}</button>
+                  <button type="button" class="music-btn small" :disabled="!nowLyric.lines.length" @click="nowLyricFull = true">全屏</button>
                   <button type="button" class="music-btn small" @click="openLyricEditor()">编辑</button>
                 </div>
               </div>
@@ -2848,10 +3690,42 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <div v-if="musicPlayer.lyricLoading && !nowLyric.lines.length" class="music-empty-inline">正在获取歌词与封面…</div>
                   <div v-else-if="!nowLyric.lines.length" class="music-empty-inline">
-                    {{ musicPlayer.current.online ? '在线曲目暂无歌词（可点「编辑」粘贴歌词）' : '暂无歌词，可点「编辑」粘贴歌词或放同名 .lrc 后重新扫描' }}
+                    {{ musicPlayer.current.online ? '在线曲目暂无歌词（可点「重试」或「编辑」粘贴歌词）' : '暂无歌词，可点「编辑」粘贴歌词或放同名 .lrc 后重新扫描' }}
                   </div>
-                  <div v-for="ln in nowLyricWindow" :key="ln.timeMs + ln.text" class="now-lyric-line" :class="{ active: ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs }">
-                    {{ ln.text }}
+                  <div
+                    v-for="ln in nowLyricWindow"
+                    :key="ln.timeMs + ln.text"
+                    class="now-lyric-line"
+                    :class="{ active: ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs }"
+                    role="button"
+                    tabindex="0"
+                    title="点击跳到此句"
+                    @click="seekToLyric(ln.timeMs)"
+                    @keydown.enter="seekToLyric(ln.timeMs)"
+                  >
+                    <template v-if="ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs && ln.words?.length">
+                      <span v-for="(w, wi) in ln.words" :key="wi" :class="{ 'word-on': wi <= nowActiveWordIndex }">{{ w.text }}</span>
+                    </template>
+                    <template v-else>{{ ln.text }}</template>
+                    <span v-if="ln.translation" class="now-lyric-translation">{{ ln.translation }}</span>
+                  </div>
+                </template>
+              </div>
+              <div v-show="nowTab === 'comments'" class="now-comments">
+                <div v-if="!musicPlayer.current.platform || !musicPlayer.current.remoteId" class="music-empty-inline">本地曲目暂无在线评论；在线歌曲会显示网易云 / QQ 音乐热评。</div>
+                <template v-else>
+                  <div class="now-queue-head">
+                    <span class="music-note">歌曲热评（来源评论接口）</span>
+                    <button type="button" class="music-btn small" :disabled="nowCommentsLoading" @click="loadNowComments(true)">{{ nowCommentsLoading ? '加载中…' : '刷新' }}</button>
+                  </div>
+                  <div v-if="nowCommentsLoading && !nowComments.length" class="music-loading">正在加载热评…</div>
+                  <div v-else-if="!nowComments.length" class="music-empty-inline">{{ nowCommentsError || '暂无热评' }}</div>
+                  <div v-for="(c, ci) in nowComments" :key="ci" class="now-comment-item">
+                    <div class="now-comment-head">
+                      <b>{{ c.author || '匿名用户' }}</b>
+                      <span v-if="c.liked">♥ {{ c.liked }}</span>
+                    </div>
+                    <div class="now-comment-text">{{ c.content }}</div>
                   </div>
                 </template>
               </div>
@@ -2912,6 +3786,8 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div class="now-controls-side end">
+                <button type="button" class="music-btn ghost" :class="{ on: !!musicPlayer.sleepEndsAt }" title="睡眠定时（15/30/60 分钟循环）" @click="cycleSleepTimer()">{{ sleepLabel }}</button>
+                <button type="button" class="music-btn ghost" title="播放速度" @click="cyclePlaybackRate()">{{ musicPlayer.playbackRate }}x</button>
                 <button type="button" class="music-btn ghost" :class="{ on: isFav(musicPlayer.current.id) }" @click="toggleFav(musicPlayer.current)">
                   {{ isFav(musicPlayer.current.id) ? '★ 已收藏' : '☆ 收藏' }}
                 </button>
@@ -2934,6 +3810,12 @@ onBeforeUnmount(() => {
               <div class="now-volume">
                 <span>音量</span>
                 <input type="range" min="0" max="100" :value="Math.round(musicPlayer.volume * 100)" aria-label="音量" @input="onVolumeInput" />
+                <PillSelect
+                  :model-value="nowQuality"
+                  :options="qualityOptions"
+                  aria-label="在线音质偏好"
+                  @update:model-value="setQuality(String($event))"
+                />
               </div>
             </div>
           </div>
@@ -2985,6 +3867,114 @@ onBeforeUnmount(() => {
               <span class="speaker-device-pick">{{ isCurrentSpeaker(d) ? '当前' : '连接' }}</span>
             </button>
           </template>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 全屏滚动歌词 -->
+    <Teleport to="body">
+      <div v-if="nowLyricFull" class="lyric-full-mask" data-tv-scope data-tv-keep-open @click.self="nowLyricFull = false">
+        <div class="lyric-full-panel" role="dialog" aria-modal="true" aria-label="全屏歌词">
+          <div class="music-modal-head">
+            <div>
+              <div class="music-section-title">{{ musicPlayer.current?.title || '歌词' }}</div>
+              <div class="music-note">{{ (musicPlayer.current?.artists || []).join(' / ') }} · 点击任意歌词跳转</div>
+            </div>
+            <button type="button" class="music-btn small" @click="nowLyricFull = false">收起</button>
+          </div>
+          <div class="lyric-full-lines">
+            <button
+              v-for="(ln, li) in nowLyric.lines"
+              :key="li + '-' + ln.timeMs"
+              type="button"
+              class="lyric-full-line"
+              :class="{ active: li === nowActiveLine, passed: li < nowActiveLine }"
+              @click="seekToLyric(ln.timeMs)"
+            >
+              <span>{{ ln.text }}</span>
+              <small v-if="ln.translation">{{ ln.translation }}</small>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 添加音乐目录（复用影视片库） -->
+    <Teleport to="body">
+      <div v-if="sourceModalOpen" class="music-modal-mask" data-tv-scope data-tv-keep-open @click.self="closeSourceModal()">
+        <div class="music-modal music-source-modal" role="dialog" aria-modal="true" aria-label="添加音乐目录">
+          <div class="music-modal-head">
+            <div class="music-section-title">添加音乐目录</div>
+            <button type="button" class="music-icon-btn" data-tv-first aria-label="关闭" @click="closeSourceModal()">✕</button>
+          </div>
+          <p class="music-note">与影视片库共用同一套来源配置：本地目录 / WebDAV / SMB / Alist / 网盘；选择片库后再进入具体音乐文件夹。</p>
+          <div class="music-section-actions music-source-top-actions">
+            <button type="button" class="music-btn accent" @click="libAddDialogOpen = true">＋ 新建本地 / 网络片库</button>
+            <button type="button" class="music-btn" @click="panLibDialogOpen = true">＋ 添加网盘片库</button>
+          </div>
+          <div v-if="!libraryLibs.length" class="music-empty-inline">还没有影视片库，先点上面「新建本地 / 网络片库」或「添加网盘片库」。</div>
+          <div v-else class="music-source-lib-list">
+            <button
+              v-for="lib in libraryLibs"
+              :key="lib.id"
+              type="button"
+              class="music-source-lib-item"
+              :class="{ on: sourceLibId === lib.id }"
+              @click="pickLibraryForSource(lib.id, '')"
+            >
+              <span class="grow">
+                <b>{{ lib.name }}</b>
+                <small>{{ libTypeLabel(lib.type) }} · {{ lib.base || lib.id }}</small>
+              </span>
+              <span class="music-badge">{{ sourceLibId === lib.id ? '已选择' : '选择' }}</span>
+            </button>
+          </div>
+          <template v-if="sourceLibId">
+            <div class="music-source-crumbs">
+              <button type="button" class="music-link" @click="pickLibraryForSource(sourceLibId, '')">{{ sourceLibCurrent?.name || '片库' }}</button>
+              <template v-for="(part, pi) in sourceCrumbParts()" :key="part + pi">
+                <span>/</span>
+                <button type="button" class="music-link" @click="sourceCrumbTo(pi + 1)">{{ part }}</button>
+              </template>
+            </div>
+            <div class="music-source-dir-list">
+              <div v-if="sourceBrowseLoading" class="music-loading">正在读取目录…</div>
+              <template v-else>
+                <button v-if="sourceCrumbParts().length" type="button" class="music-source-dir-item" @click="sourceCrumbTo(sourceCrumbParts().length - 1)">↩ 返回上一级</button>
+                <div v-if="!sourceBrowse?.dirs?.length" class="music-empty-inline">当前目录没有子文件夹，可直接添加当前目录</div>
+                <button v-for="d in sourceBrowse?.dirs || []" :key="d.path" type="button" class="music-source-dir-item" @click="sourceEnterDir(d.path)">
+                  📁 {{ d.name }}
+                </button>
+              </template>
+            </div>
+            <div class="music-source-add-row">
+              <input v-model="sourceNewName" class="music-input grow" placeholder="名称（可选，默认片库/当前文件夹名）" />
+              <button type="button" class="music-btn accent" :disabled="sourceAdding || sourceBrowseLoading" @click="onAddLibrarySource()">
+                {{ sourceAdding ? '添加中…' : `添加当前目录${sourceLibPath ? `（${sourceLibPath}）` : ''}` }}
+              </button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
+    <LibraryAddDialog v-if="sourceModalOpen && libAddDialogOpen" @close="libAddDialogOpen = false" @saved="onLibDialogSaved" />
+    <PanLibraryDialog v-if="sourceModalOpen && panLibDialogOpen" @close="panLibDialogOpen = false" @saved="onLibDialogSaved" />
+
+    <!-- 导入 TXT / M3U 歌单 -->
+    <Teleport to="body">
+      <div v-if="textImportOpen" class="music-modal-mask" data-tv-scope data-tv-keep-open @click.self="textImportOpen = false">
+        <div class="music-modal" role="dialog" aria-modal="true" aria-label="导入 TXT / M3U 歌单">
+          <div class="music-modal-head">
+            <div class="music-section-title">导入 TXT / M3U 歌单</div>
+            <button type="button" class="music-icon-btn" aria-label="关闭" @click="textImportOpen = false">✕</button>
+          </div>
+          <p class="music-note">每行一首歌，支持「歌手 - 歌名」或「歌名 - 歌手」、带 <b>#EXTINF</b> 的 M3U；先在本地曲库匹配，最多再尝试 20 首在线搜索。</p>
+          <input v-model="textImportName" class="music-input" placeholder="歌单名称（默认：导入的歌单）" />
+          <textarea v-model="textImportContent" class="music-textarea" rows="10" placeholder="例如：&#10;周杰伦 - 晴天&#10;林俊杰 - 江南&#10;或粘贴 M3U 内容" />
+          <div class="music-section-actions">
+            <button type="button" class="music-btn accent" :disabled="textImportBusy || !textImportContent.trim()" @click="onImportTextPlaylist()">{{ textImportBusy ? '正在匹配导入…' : '导入歌单' }}</button>
+            <button type="button" class="music-btn" @click="textImportOpen = false">取消</button>
+          </div>
         </div>
       </div>
     </Teleport>
@@ -3424,6 +4414,37 @@ onBeforeUnmount(() => {
   font-size: var(--fs-base);
   font-weight: 700;
   color: var(--color-ink);
+}
+.music-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.music-settings-guide-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin: 0.15rem 0 0.05rem;
+}
+.music-settings-guide-row .music-note {
+  margin: 0;
+}
+.music-guide-link {
+  border: 0;
+  background: transparent;
+  padding: 0.15rem 0;
+  color: var(--color-accent);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.music-guide-link:hover,
+.music-guide-link:focus-visible {
+  text-decoration: underline;
 }
 .music-section-actions {
   display: flex;
@@ -5882,5 +6903,367 @@ html[data-tv='1'] .music-account-current .music-btn {
     flex: 1 1 auto;
     min-height: 2.7rem;
   }
+}
+
+/* ------------------------------------------------------------ 曲库增强 / 来源片库 / 下载 / 歌词 */
+.music-group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.75rem;
+}
+.music-group-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding: 0.65rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.9rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.music-group-card:hover {
+  border-color: var(--color-accent);
+  transform: translateY(-1px);
+}
+.music-group-cover {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 0.7rem;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+  display: grid;
+  place-items: center;
+  color: var(--color-accent);
+  font-size: 1.5rem;
+}
+.music-group-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.music-group-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.music-group-go {
+  color: var(--color-accent);
+  font-size: var(--fs-mini);
+}
+.music-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  margin-bottom: 0.6rem;
+}
+.music-batch-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.35rem 0.5rem 0.5rem;
+}
+.music-row-check {
+  display: grid;
+  place-items: center;
+  width: 1.6rem;
+  flex: 0 0 auto;
+}
+.music-row-check input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--color-accent);
+}
+.music-row.selected {
+  background: rgba(45, 212, 191, 0.08);
+}
+.music-online-quick-label {
+  margin-top: 0.75rem;
+  color: var(--color-ink-dim);
+  font-size: var(--fs-mini);
+}
+.music-quick-chip.ghost {
+  background: transparent;
+}
+.music-recommend {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--color-line);
+}
+.music-recommend-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin-bottom: 0.55rem;
+}
+.music-recommend-list {
+  display: flex;
+  gap: 0.6rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+}
+.music-recommend-item {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 13rem;
+  padding: 0.45rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.8rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.music-recommend-cover {
+  width: 2.6rem;
+  height: 2.6rem;
+  flex: 0 0 auto;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-accent);
+}
+.music-recommend-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.music-recommend-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.music-recommend-text b,
+.music-recommend-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.music-recommend-text small {
+  color: var(--color-ink-dim);
+  font-size: var(--fs-mini);
+}
+.music-download-usage {
+  margin: 0.4rem 0 0.65rem;
+}
+.music-download-bar {
+  display: block;
+  height: 0.32rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.music-download-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transition: width 0.2s ease;
+}
+.music-download-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--color-line);
+}
+.music-download-main {
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.music-download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+.music-quota-input {
+  width: 5.5rem;
+  min-width: 4.5rem;
+}
+.music-library-health {
+  margin: 0.8rem 0;
+  padding: 0.7rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.75rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+.music-resolver-health {
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--color-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.music-resolver-health-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--fs-mini);
+  color: var(--color-ink-dim);
+}
+.music-source-modal {
+  width: min(44rem, 94vw);
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.music-source-top-actions {
+  margin: 0.6rem 0;
+}
+.music-source-lib-list,
+.music-source-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.5rem 0;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+.music-source-lib-item,
+.music-source-dir-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.65rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.music-source-lib-item small {
+  display: block;
+  color: var(--color-ink-dim);
+  font-size: var(--fs-mini);
+}
+.music-source-lib-item.on {
+  border-color: var(--color-accent);
+}
+.music-source-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--fs-mini);
+}
+.music-source-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+.now-lyric-line {
+  cursor: pointer;
+}
+.now-lyric-line .word-on {
+  color: var(--color-accent);
+}
+.now-lyric-translation {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.85em;
+  opacity: 0.72;
+}
+.now-comments {
+  max-height: 22rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.now-comment-item {
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.7rem;
+  background: rgba(255, 255, 255, 0.025);
+}
+.now-comment-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--color-ink-dim);
+  font-size: var(--fs-mini);
+}
+.now-comment-text {
+  margin-top: 0.3rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.lyric-full-mask {
+  position: fixed;
+  z-index: 1200;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(4, 8, 12, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.lyric-full-panel {
+  width: min(52rem, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  padding: 1rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  background: var(--color-surface);
+}
+.lyric-full-lines {
+  margin-top: 0.75rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.lyric-full-line {
+  display: block;
+  width: 100%;
+  padding: 0.55rem 0.5rem;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-dim);
+  text-align: center;
+  font-size: 1.15rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.lyric-full-line small {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.78em;
+  opacity: 0.75;
+}
+.lyric-full-line.passed {
+  opacity: 0.45;
+}
+.lyric-full-line.active {
+  color: var(--color-accent);
+  font-size: 1.35rem;
+  font-weight: 700;
+  opacity: 1;
 }
 </style>

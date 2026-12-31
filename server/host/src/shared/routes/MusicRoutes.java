@@ -9,6 +9,7 @@ import core.MusicLog;
 import core.MusicLx;
 import core.MusicMuse;
 import core.MusicOnline;
+import core.ResolverHealth;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import platform.HttpExchange;
@@ -19,9 +20,15 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 音乐/洛雪源接口。所有路径都在 ApiServer 显式路由表注册，不能落到站点分派。
@@ -60,6 +67,14 @@ public final class MusicRoutes {
                 }
                 return;
             }
+            if ("/api/music/library-libs".equals(path)) {
+                send(ex, MusicLibrary.libraryLibs());
+                return;
+            }
+            if ("/api/music/cover".equals(path)) {
+                coverTrack(ex, Api.q(ex, "id"));
+                return;
+            }
             if ("/api/music/scan".equals(path)) {
                 if (!"POST".equalsIgnoreCase(method)) {
                     send(ex, 405, MusicLibrary.err("method", "use POST"));
@@ -76,7 +91,26 @@ public final class MusicRoutes {
                 Map<String, String> q = Api.query(ex);
                 JSONObject out = MusicLibrary.listTracks(
                         val(q, "q"), val(q, "source"), val(q, "kind"),
+                        val(q, "artist"), val(q, "album"), val(q, "sort"),
                         parseInt(val(q, "page"), 1), parseInt(val(q, "pageSize"), 60));
+                send(ex, out);
+                return;
+            }
+            if ("/api/music/library/groups".equals(path)) {
+                send(ex, MusicLibrary.groups(Api.q(ex, "by")));
+                return;
+            }
+            if ("/api/music/library/health".equals(path)) {
+                send(ex, MusicLibrary.libraryHealth());
+                return;
+            }
+            if ("/api/music/library/cleanup".equals(path)) {
+                if (!"POST".equalsIgnoreCase(method)) {
+                    send(ex, 405, MusicLibrary.err("method", "use POST"));
+                    return;
+                }
+                JSONObject out = MusicLibrary.cleanupLibrary(Api.readJson(ex));
+                if (out.optBoolean("ok", false)) MusicLog.info("music", "library cleanup removed=" + out.optInt("removed", 0));
                 send(ex, out);
                 return;
             }
@@ -126,6 +160,10 @@ public final class MusicRoutes {
                 }
                 return;
             }
+            if ("/api/music/playlists/export".equals(path)) {
+                send(ex, MusicLibrary.exportPlaylist(Api.q(ex, "id"), Api.q(ex, "format")));
+                return;
+            }
             if ("/api/music/playlists".equals(path)) {
                 if ("GET".equalsIgnoreCase(method)) {
                     send(ex, MusicLibrary.ok("playlists", MusicLibrary.loadState().optJSONArray("playlists")));
@@ -172,15 +210,25 @@ public final class MusicRoutes {
                 return;
             }
             if ("/api/music/downloads".equals(path)) {
-                if ("GET".equalsIgnoreCase(method)) {
-                    send(ex, MusicLibrary.downloadsList());
-                } else if ("POST".equalsIgnoreCase(method)) {
-                    send(ex, MusicLibrary.startDownload(Api.readJson(ex)));
+                if ("GET".equalsIgnoreCase(method)) send(ex, MusicLibrary.downloadsList());
+                else if ("POST".equalsIgnoreCase(method)) {
+                    JSONObject b = Api.readJson(ex);
+                    String action = b.optString("action", "").trim();
+                    if (b.optJSONArray("items") != null) send(ex, MusicLibrary.startBatchDownloads(b));
+                    else if ("pause".equals(action)) send(ex, MusicLibrary.pauseDownload(b.optString("id", "")));
+                    else if ("resume".equals(action) || "retry".equals(action)) send(ex, MusicLibrary.resumeDownload(b.optString("id", "")));
+                    else if ("cancel".equals(action)) send(ex, MusicLibrary.cancelDownload(b.optString("id", "")));
+                    else send(ex, MusicLibrary.startDownload(b));
                 } else if ("DELETE".equalsIgnoreCase(method)) {
                     send(ex, MusicLibrary.deleteDownload(Api.q(ex, "id")));
                 } else {
                     send(ex, 405, MusicLibrary.err("method", "method not allowed"));
                 }
+                return;
+            }
+            if ("/api/music/downloads/quota".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) send(ex, MusicLibrary.setDownloadQuota(Api.readJson(ex)));
+                else send(ex, MusicLibrary.downloadsList());
                 return;
             }
             if ("/api/music/downloads/file".equals(path)) {
@@ -335,7 +383,18 @@ public final class MusicRoutes {
                     send(ex, 405, MusicLibrary.err("method", "use POST"));
                     return;
                 }
-                send(ex, MusicLx.resolve(Api.readJson(ex)));
+                JSONObject body = Api.readJson(ex);
+                String offline = MusicLibrary.offlineDownloadUrl(body.optString("id", body.optString("trackId", "")));
+                if (!offline.isEmpty()) {
+                    JSONObject out = MusicLibrary.ok("url", offline);
+                    out.put("resolvedBy", "本地下载");
+                    out.put("platform", body.optString("platform", ""));
+                    out.put("lyric", "");
+                    out.put("coverUrl", "");
+                    send(ex, out);
+                    return;
+                }
+                send(ex, MusicLx.resolve(body));
                 return;
             }
             if ("/api/music/online/meta".equals(path)) {
@@ -352,8 +411,18 @@ public final class MusicRoutes {
                 if ("POST".equalsIgnoreCase(method)) {
                     send(ex, MusicBuiltin.updateConfig(Api.readJson(ex)));
                 } else {
-                    send(ex, MusicBuiltin.status());
+                    JSONObject out = MusicBuiltin.status();
+                    out.put("health", ResolverHealth.snapshot());
+                    send(ex, out);
                 }
+                return;
+            }
+            if ("/api/music/recommend".equals(path)) {
+                send(ex, musicRecommend());
+                return;
+            }
+            if ("/api/music/comments".equals(path)) {
+                send(ex, musicComments(Api.q(ex, "platform"), Api.q(ex, "remoteId")));
                 return;
             }
             if ("/api/music/muse".equals(path)) {
@@ -399,10 +468,60 @@ public final class MusicRoutes {
         }
     }
 
+    private static void coverTrack(HttpExchange ex, String id) throws Exception {
+        JSONObject t = MusicLibrary.findTrack(id);
+        if (t == null) {
+            send(ex, 404, MusicLibrary.err("track_missing", "曲目不存在"));
+            return;
+        }
+        JSONObject libTarget = MusicLibrary.libraryCoverTarget(t);
+        if (libTarget != null) {
+            LibraryRoutes.handleLibraryStream(ex, libTarget.optString("libId", ""), libTarget.optString("path", ""));
+            return;
+        }
+        String rel = t.optString("coverRelPath", "");
+        if (rel.isEmpty()) {
+            send(ex, 404, MusicLibrary.err("cover_missing", "封面不存在"));
+            return;
+        }
+        JSONObject src = MusicLibrary.findSource(t.optString("sourceId", ""));
+        if (src == null) {
+            send(ex, 404, MusicLibrary.err("cover_missing", "封面不存在"));
+            return;
+        }
+        File f;
+        try {
+            File root = new File(src.optString("path", ""));
+            File cand = new File(root, rel.replace('/', File.separatorChar));
+            String rc = root.getCanonicalPath();
+            String fc = cand.getCanonicalPath();
+            if (!fc.startsWith(rc + File.separator)) throw new Exception("out of root");
+            f = cand.isFile() ? cand : null;
+        } catch (Exception e) {
+            f = null;
+        }
+        if (f == null) {
+            send(ex, 404, MusicLibrary.err("cover_missing", "封面不存在"));
+            return;
+        }
+        String mime = f.getName().toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+        sendFile(ex, f, mime);
+    }
+
     private static void streamTrack(HttpExchange ex, String id) throws Exception {
         JSONObject t = MusicLibrary.findTrack(id);
         if (t == null) {
             send(ex, 404, MusicLibrary.err("track_missing", "曲目不存在"));
+            return;
+        }
+        JSONObject libTarget = MusicLibrary.libraryStreamTarget(t);
+        if (libTarget != null) {
+            LibraryRoutes.handleLibraryStream(ex, libTarget.optString("libId", ""), libTarget.optString("path", ""));
+            return;
+        }
+        File offline = MusicLibrary.resolveOfflineCache(t);
+        if (offline != null && offline.isFile()) {
+            sendFile(ex, offline, contentType(offline.getName()));
             return;
         }
         File f = MusicLibrary.resolveTrackFile(t);
@@ -498,12 +617,8 @@ public final class MusicRoutes {
             String text = new String(java.nio.file.Files.readAllBytes(cached.toPath()), StandardCharsets.UTF_8);
             return MusicLibrary.ok("text", text).put("source", "cache");
         }
-        File local = MusicLibrary.resolveTrackLyricFile(t);
-        if (local != null && local.isFile()) {
-            String text = new String(java.nio.file.Files.readAllBytes(local.toPath()), StandardCharsets.UTF_8);
-            return MusicLibrary.ok("text", text).put("source", "local");
-        }
-        return MusicLibrary.ok("text", "").put("source", "none");
+        String text = MusicLibrary.readTrackLyric(t);
+        return MusicLibrary.ok("text", text).put("source", text == null || text.isEmpty() ? "none" : "local");
     }
 
     private static JSONArray availableLxPlatforms(JSONArray sources) throws Exception {
@@ -520,6 +635,134 @@ public final class MusicRoutes {
             }
         }
         for (String p : set) out.put(p);
+        return out;
+    }
+
+    private static JSONObject RECOMMEND_CACHE;
+    private static long RECOMMEND_AT;
+
+    /** 根据本机收藏/历史里的歌手生成简单在线推荐（缓存 5 分钟）。 */
+    private static synchronized JSONObject musicRecommend() throws Exception {
+        if (RECOMMEND_CACHE != null && System.currentTimeMillis() - RECOMMEND_AT < 5 * 60 * 1000L) {
+            return RECOMMEND_CACHE;
+        }
+        JSONObject state = MusicLibrary.loadState();
+        JSONArray fav = state.optJSONArray("favorites");
+        JSONArray hist = state.optJSONArray("history");
+        Map<String, Integer> artistScore = new HashMap<>();
+        if (fav != null) {
+            for (int i = 0; i < fav.length(); i++) {
+                JSONObject t = MusicLibrary.findTrack(fav.optString(i, ""));
+                addArtistScore(artistScore, t, 3);
+            }
+        }
+        if (hist != null) {
+            for (int i = 0; i < Math.min(hist.length(), 30); i++) {
+                JSONObject h = hist.optJSONObject(i);
+                if (h == null) continue;
+                JSONObject t = MusicLibrary.findTrack(h.optString("trackId", ""));
+                addArtistScore(artistScore, t, 1);
+            }
+        }
+        List<Map.Entry<String, Integer>> ranked = new ArrayList<>(artistScore.entrySet());
+        ranked.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        List<String> basis = new ArrayList<>();
+        for (int i = 0; i < ranked.size() && basis.size() < 2; i++) basis.add(ranked.get(i).getKey());
+        JSONArray items = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        if (fav != null) for (int i = 0; i < fav.length(); i++) seen.add(fav.optString(i, ""));
+        for (String artist : basis) {
+            try {
+                JSONObject r = MusicOnline.searchAll(artist, false);
+                JSONArray list = r.optJSONArray("items");
+                if (list == null) continue;
+                int added = 0;
+                for (int i = 0; i < list.length() && added < 6 && items.length() < 12; i++) {
+                    JSONObject t = list.optJSONObject(i);
+                    if (t == null) continue;
+                    String id = t.optString("id", "");
+                    if (id.isEmpty() || !seen.add(id)) continue;
+                    items.put(t);
+                    added++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("basis", new JSONArray(basis));
+        out.put("items", items);
+        RECOMMEND_CACHE = out;
+        RECOMMEND_AT = System.currentTimeMillis();
+        return out;
+    }
+
+    private static void addArtistScore(Map<String, Integer> map, JSONObject t, int weight) {
+        if (t == null) return;
+        JSONArray ar = t.optJSONArray("artists");
+        if (ar == null) return;
+        for (int i = 0; i < ar.length(); i++) {
+            String a = ar.optString(i, "").trim();
+            if (!a.isEmpty()) map.merge(a, weight, Integer::sum);
+        }
+    }
+
+    /** 网易云/QQ 音乐热评（第三方上游失败时返回明确空列表，不阻塞播放页）。 */
+    private static JSONObject musicComments(String platform, String remoteId) throws Exception {
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("platform", platform);
+        JSONArray items = new JSONArray();
+        out.put("items", items);
+        if (remoteId == null || remoteId.isEmpty()) return out;
+        try {
+            if ("wy".equals(platform)) {
+                String url = "https://music.163.com/api/v1/resource/comments/R_SO_4_" + URLEncoder.encode(remoteId, "UTF-8")
+                        + "?limit=20&offset=0";
+                String text = MusicOnline.httpGet(url, "https://music.163.com/", "", 7000);
+                JSONObject j = new JSONObject(text);
+                JSONArray list = j.optJSONArray("hotComments");
+                if (list == null || list.length() == 0) list = j.optJSONArray("comments");
+                if (list != null) {
+                    for (int i = 0; i < list.length() && i < 20; i++) {
+                        JSONObject c = list.optJSONObject(i);
+                        if (c == null) continue;
+                        JSONObject user = c.optJSONObject("user");
+                        JSONObject o = new JSONObject();
+                        o.put("author", user == null ? "" : user.optString("nickname", ""));
+                        o.put("avatar", user == null ? "" : user.optString("avatarUrl", ""));
+                        o.put("content", c.optString("content", ""));
+                        o.put("liked", c.optLong("likedCount", 0));
+                        o.put("time", c.optLong("time", 0));
+                        items.put(o);
+                    }
+                }
+            } else if ("tx".equals(platform)) {
+                String url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_hot?g_tk=5381&format=json"
+                        + "&inCharset=utf8&outCharset=utf-8&cid=205360772&reqtype=2&biztype=1&topid="
+                        + URLEncoder.encode(remoteId, "UTF-8")
+                        + "&cmd=6&needmusiccrit=0&pagenum=0&pagesize=20&lasthotcommentid=&domain=qq.com&ct=24&cv=101010";
+                String text = MusicOnline.httpGet(url, "https://y.qq.com/", "", 7000);
+                JSONObject j = new JSONObject(text);
+                JSONArray list = j.optJSONArray("hotlist");
+                if (list == null || list.length() == 0) list = j.optJSONArray("commentlist");
+                if (list != null) {
+                    for (int i = 0; i < list.length() && i < 20; i++) {
+                        JSONObject c = list.optJSONObject(i);
+                        if (c == null) continue;
+                        JSONObject o = new JSONObject();
+                        o.put("author", c.optString("nick", c.optString("uin", "")));
+                        o.put("avatar", "");
+                        o.put("content", c.optString("rootcommentcontent", c.optString("content", "")));
+                        o.put("liked", c.optLong("praisenum", 0));
+                        o.put("time", c.optLong("time", 0));
+                        items.put(o);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            out.put("msg", "热评加载失败：" + e.getMessage());
+        }
         return out;
     }
 

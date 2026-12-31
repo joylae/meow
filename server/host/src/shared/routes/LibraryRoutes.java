@@ -569,8 +569,13 @@ public final class LibraryRoutes {
 
     public static void handleLibraryStream(HttpExchange ex) throws IOException {
         Map<String, String> q = Api.query(ex);
-        String libId = Api.trimToEmpty(q.get("lib"));
-        String path = Api.trimToEmpty(q.get("path"));
+        handleLibraryStream(ex, Api.trimToEmpty(q.get("lib")), Api.trimToEmpty(q.get("path")));
+    }
+
+    /** 供音乐来源引用片库时直接复用同一套本地/SMB/WebDAV/Alist/网盘 Range 流实现。 */
+    public static void handleLibraryStream(HttpExchange ex, String libId, String path) throws IOException {
+        libId = libId == null ? "" : libId.trim();
+        path = path == null ? "" : path.trim();
         if (libId.isEmpty() || path.isEmpty()) {
             Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"lib and path required\"}");
             return;

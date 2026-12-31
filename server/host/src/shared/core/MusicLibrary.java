@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -49,6 +50,9 @@ public final class MusicLibrary {
     private static final Object LOCK = new Object();
     private static final Object SCAN_LOCK = new Object();
     private static final AtomicInteger DOWNLOAD_SEQ = new AtomicInteger(1);
+    private static final java.util.concurrent.ConcurrentHashMap<String, HttpURLConnection> DL_CONN = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Set<String> DL_PAUSED = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static final Set<String> DL_CANCELED = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static final Set<String> AUDIO_EXT = new HashSet<>(java.util.Arrays.asList(
             "mp3", "flac", "m4a", "wav", "ogg", "opus", "aac", "wma", "ape"));
     private static final Set<String> VIDEO_EXT = new HashSet<>(java.util.Arrays.asList(
@@ -152,12 +156,94 @@ public final class MusicLibrary {
 
     public static JSONArray sourcesOut() throws Exception {
         JSONObject cfg = loadConfig();
-        return cfg.optJSONArray("sources");
+        JSONArray src = cfg.optJSONArray("sources");
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject s = src.optJSONObject(i);
+            if (s == null) continue;
+            if (!s.has("type")) s.put("type", "local");
+            if ("library".equals(s.optString("type", ""))) {
+                JSONObject lib = Library.findLib(s.optString("libId", ""));
+                s.put("available", lib != null);
+                if (lib != null) {
+                    s.put("libType", lib.optString("type", "webdav"));
+                    s.put("libName", lib.optString("name", ""));
+                }
+            } else {
+                s.put("available", new File(s.optString("path", "")).isDirectory());
+            }
+        }
+        return src;
+    }
+
+    /** 影视片库列表（音乐来源复用同一套本地/网盘/WebDAV/SMB/Alist 配置）。 */
+    public static JSONObject libraryLibs() throws Exception {
+        JSONArray libs = Library.publicConfig();
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("libs", libs);
+        return out;
+    }
+
+    private static String normalizeRel(String rel) throws Exception {
+        String r = rel == null ? "" : rel.trim().replace('\\', '/');
+        while (r.startsWith("/")) r = r.substring(1);
+        while (r.endsWith("/")) r = r.substring(0, r.length() - 1);
+        while (r.contains("//")) r = r.replace("//", "/");
+        if (!r.isEmpty()) {
+            for (String seg : r.split("/")) {
+                if ("..".equals(seg)) throw new IllegalArgumentException("路径不能包含 ..");
+            }
+        }
+        return r;
     }
 
     public static JSONObject addSource(JSONObject body) throws Exception {
+        String libId = jsonStr(body, "libraryId", "");
+        if (!libId.isEmpty()) {
+            JSONObject lib = Library.findLib(libId);
+            if (lib == null) return err("lib_not_found", "片库不存在，请先在「影视片库」或下方新建片库");
+            String rel;
+            try {
+                rel = normalizeRel(jsonStr(body, "path", ""));
+                Library.browse(lib, rel);
+            } catch (Exception e) {
+                return err("browse_failed", "无法读取片库目录：" + Library.explain(e));
+            }
+            synchronized (LOCK) {
+                JSONObject cfg = loadConfig();
+                JSONArray sources = arr(cfg, "sources");
+                for (int i = 0; i < sources.length(); i++) {
+                    JSONObject s = sources.optJSONObject(i);
+                    if (s != null && "library".equals(s.optString("type", ""))
+                            && libId.equals(s.optString("libId", "")) && rel.equals(s.optString("path", ""))) {
+                        return ok("source", s);
+                    }
+                }
+                String libName = lib.optString("name", "片库");
+                String defName = libName;
+                if (!rel.isEmpty()) {
+                    int slash = rel.lastIndexOf('/');
+                    defName = libName + " / " + (slash >= 0 ? rel.substring(slash + 1) : rel);
+                }
+                String name = jsonStr(body, "name", defName);
+                String id = "ms-" + sha1("lib:" + libId + ":" + rel).substring(0, 10);
+                JSONObject src = new JSONObject();
+                src.put("id", id);
+                src.put("name", name);
+                src.put("type", "library");
+                src.put("libId", libId);
+                src.put("path", rel);
+                src.put("libType", lib.optString("type", "webdav"));
+                src.put("libName", libName);
+                src.put("addedAt", System.currentTimeMillis());
+                sources.put(src);
+                cfg.put("sources", sources);
+                DataPaths.write(CONFIG_FILE, cfg.toString());
+                return ok("source", src);
+            }
+        }
         String rawPath = jsonStr(body, "path", "");
-        if (rawPath.isEmpty()) return err("miss_path", "请填写音乐目录（本机/设备上的绝对路径）");
+        if (rawPath.isEmpty()) return err("miss_path", "请选择片库目录或填写音乐目录");
         File dir = new File(rawPath);
         String canonical;
         try {
@@ -244,6 +330,10 @@ public final class MusicLibrary {
                 if (src == null) continue;
                 String sid = src.optString("id", "");
                 String name = src.optString("name", "");
+                if ("library".equals(src.optString("type", ""))) {
+                    errors += scanLibrarySource(src, tracks, perSource);
+                    continue;
+                }
                 File root = new File(src.optString("path", ""));
                 JSONObject stat = new JSONObject();
                 stat.put("name", name);
@@ -258,9 +348,17 @@ public final class MusicLibrary {
                 List<File> files = new ArrayList<>();
                 collectFiles(root, files, 0);
                 Map<String, File> lyricByStem = new HashMap<>();
+                Map<String, File> coverByDir = new HashMap<>();
                 for (File f : files) {
+                    String fn = f.getName().toLowerCase(Locale.ROOT);
                     if (LYRIC_EXT.contains(extOf(f.getName()))) {
                         lyricByStem.put(relPath(root, f).replaceFirst("\\.[^./]+$", "").toLowerCase(Locale.ROOT), f);
+                    } else if (fn.equals("cover.jpg") || fn.equals("cover.jpeg") || fn.equals("cover.png")
+                            || fn.equals("folder.jpg") || fn.equals("folder.png") || fn.equals("album.jpg") || fn.equals("front.jpg")) {
+                        String rel = relPath(root, f);
+                        int slash = rel.lastIndexOf('/');
+                        String dir = slash >= 0 ? rel.substring(0, slash) : "";
+                        if (!coverByDir.containsKey(dir)) coverByDir.put(dir, f);
                     }
                 }
                 int count = 0;
@@ -278,6 +376,13 @@ public final class MusicLibrary {
                         if (lyr != null) {
                             t.put("lyricRelPath", relPath(root, lyr));
                             t.put("hasLyrics", true);
+                        }
+                        String relNow = relPath(root, f);
+                        int slashNow = relNow.lastIndexOf('/');
+                        File cover = coverByDir.get(slashNow >= 0 ? relNow.substring(0, slashNow) : "");
+                        if (cover != null) {
+                            t.put("coverRelPath", relPath(root, cover));
+                            t.put("coverUrl", "/api/music/cover?id=" + t.optString("id", ""));
                         }
                         tracks.put(t);
                         count++;
@@ -313,6 +418,132 @@ public final class MusicLibrary {
         }
     }
 
+    /**
+     * 扫描引用影视片库的音乐来源：复用 {@link Library#browse} 遍历本地/WebDAV/SMB/Alist/网盘目录。
+     * 曲目的 relPath 相对音乐来源子目录，播放时再拼回片库相对路径。
+     */
+    private static int scanLibrarySource(JSONObject src, JSONArray tracks, JSONObject perSource) throws Exception {
+        String sid = src.optString("id", "");
+        JSONObject stat = new JSONObject();
+        stat.put("name", src.optString("name", ""));
+        stat.put("libId", src.optString("libId", ""));
+        stat.put("path", src.optString("path", ""));
+        JSONObject lib = Library.findLib(src.optString("libId", ""));
+        if (lib == null) {
+            stat.put("ok", false);
+            stat.put("error", "片库不存在或已删除");
+            perSource.put(sid, stat);
+            return 1;
+        }
+        String baseRel = normalizeRel(src.optString("path", ""));
+        List<String> files = new ArrayList<>();
+        Map<String, String> lyricByStem = new HashMap<>();
+        Map<String, String> coverByDir = new HashMap<>();
+        int[] errors = new int[]{0};
+        String[] coverNames = {"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "album.jpg", "front.jpg"};
+        walkLibrary(lib, baseRel, 0, files, lyricByStem, coverByDir, coverNames, new int[]{0}, errors);
+        int count = 0, audio = 0, video = 0;
+        for (String fullRel : files) {
+            String fileName = fullRel.contains("/") ? fullRel.substring(fullRel.lastIndexOf('/') + 1) : fullRel;
+            String ext = extOf(fileName);
+            boolean isAudio = AUDIO_EXT.contains(ext);
+            boolean isVideo = VIDEO_EXT.contains(ext);
+            if (!isAudio && !isVideo) continue;
+            try {
+                String rel = fullRel;
+                if (!baseRel.isEmpty()) {
+                    if (fullRel.equals(baseRel)) rel = "";
+                    else if (fullRel.startsWith(baseRel + "/")) rel = fullRel.substring(baseRel.length() + 1);
+                }
+                if (rel.isEmpty()) continue;
+                int slash = rel.lastIndexOf('/');
+                String dir = slash >= 0 ? rel.substring(0, slash) : "";
+                int fs = fullRel.lastIndexOf('/');
+                String fullDir = fs >= 0 ? fullRel.substring(0, fs) : "";
+                String cover = coverByDir.get(fullDir);
+                JSONObject t = buildTrackFromMeta(src, rel, fileName, 0L, 0L, isVideo ? "mv" : "audio");
+                String stem = rel.replaceFirst("\\.[^./]+$", "").toLowerCase(Locale.ROOT);
+                String lyr = lyricByStem.get(stem);
+                if (lyr != null) {
+                    String lrel = lyr;
+                    if (!baseRel.isEmpty() && lyr.startsWith(baseRel + "/")) lrel = lyr.substring(baseRel.length() + 1);
+                    t.put("lyricRelPath", lrel);
+                    t.put("hasLyrics", true);
+                }
+                if (cover != null) {
+                    String crel = cover;
+                    if (!baseRel.isEmpty() && cover.startsWith(baseRel + "/")) crel = cover.substring(baseRel.length() + 1);
+                    t.put("coverRelPath", crel);
+                    t.put("coverUrl", "/api/music/cover?id=" + t.optString("id", ""));
+                }
+                t.put("dir", dir);
+                tracks.put(t);
+                count++;
+                if (isVideo) video++;
+                else audio++;
+            } catch (Exception e) {
+                errors[0]++;
+                MusicLog.warn("music", "scan skip " + fileName + ": " + e.getMessage());
+            }
+        }
+        stat.put("ok", true);
+        stat.put("tracks", count);
+        stat.put("audio", audio);
+        stat.put("video", video);
+        stat.put("libType", lib.optString("type", "webdav"));
+        perSource.put(sid, stat);
+        return errors[0];
+    }
+
+    private static void walkLibrary(JSONObject lib, String rel, int depth, List<String> files,
+                                    Map<String, String> lyricByStem, Map<String, String> coverByDir,
+                                    String[] coverNames, int[] visited, int[] errors) {
+        if (depth > 8 || visited[0] >= 20000) return;
+        visited[0]++;
+        try {
+            JSONObject page = Library.browse(lib, rel);
+            JSONArray dirs = page.optJSONArray("dirs");
+            JSONArray pageFiles = page.optJSONArray("files");
+            String dirCover = null;
+            if (pageFiles != null) {
+                for (int i = 0; i < pageFiles.length(); i++) {
+                    JSONObject f = pageFiles.optJSONObject(i);
+                    if (f == null) continue;
+                    String name = f.optString("name", "");
+                    String nl = name.toLowerCase(Locale.ROOT);
+                    for (String c : coverNames) {
+                        if (dirCover == null && nl.equals(c)) {
+                            dirCover = normalizeRel(f.optString("path", ""));
+                        }
+                    }
+                    String path = normalizeRel(f.optString("path", ""));
+                    if (path.isEmpty()) continue;
+                    if (LYRIC_EXT.contains(extOf(name))) {
+                        lyricByStem.put(path.replaceFirst("\\.[^./]+$", "").toLowerCase(Locale.ROOT), path);
+                    } else if (AUDIO_EXT.contains(extOf(name)) || VIDEO_EXT.contains(extOf(name))) {
+                        files.add(path);
+                    }
+                }
+            }
+            if (dirCover != null) coverByDir.put(rel, dirCover);
+            if (dirs != null) {
+                for (int i = 0; i < dirs.length(); i++) {
+                    JSONObject d = dirs.optJSONObject(i);
+                    if (d == null) continue;
+                    String name = d.optString("name", "");
+                    if (name.startsWith(".")) continue;
+                    String dp = normalizeRel(d.optString("path", ""));
+                    if (dp.isEmpty()) continue;
+                    walkLibrary(lib, dp, depth + 1, files, lyricByStem, coverByDir, coverNames, visited, errors);
+                    if (visited[0] >= 20000) break;
+                }
+            }
+        } catch (Exception e) {
+            errors[0]++;
+            MusicLog.warn("music", "library browse failed rel=" + rel + ": " + e.getMessage());
+        }
+    }
+
     private static void collectFiles(File dir, List<File> out, int depth) throws Exception {
         if (out.size() >= 20000 || depth > 8) return;
         File[] list = dir.listFiles();
@@ -342,38 +573,46 @@ public final class MusicLibrary {
     }
 
     private static JSONObject buildTrack(JSONObject src, File root, File f, String kind) throws Exception {
-        String rel = relPath(root, f);
+        return buildTrackFromMeta(src, relPath(root, f), f.getName(), f.length(), f.lastModified(), kind);
+    }
+
+    private static JSONObject buildTrackFromMeta(JSONObject src, String rel, String fileName, long size, long mtime, String kind) throws Exception {
         String sid = src.optString("id", "");
         String id = "tr-" + sha1(sid + "|" + rel).substring(0, 14);
-        String stem = stemOf(f.getName());
+        String stem = stemOf(fileName);
         String variant = "original";
         String clean = stem.replaceAll("[\\[（(【]?\\s*(伴奏|伴唱|纯音乐|instrumental|accompaniment)\\s*[\\]）)】]?", "").trim();
         if (!clean.equals(stem)) variant = "accompaniment";
         if (clean.isEmpty()) clean = stem;
         String title;
         String artist;
+        String album = "";
         String[] parts = clean.split("\\s+-\\s+");
         if (parts.length >= 2) {
             artist = parts[0].trim();
             title = parts[1].trim();
             if (title.isEmpty()) title = clean;
+            if (parts.length >= 3 && album.isEmpty()) album = parts[2].trim();
         } else {
             artist = "";
             title = clean;
         }
+        int slash = rel.lastIndexOf('/');
+        String dir = slash >= 0 ? rel.substring(0, slash) : "";
         JSONObject t = new JSONObject();
         t.put("id", id);
         t.put("title", title);
         JSONArray artists = new JSONArray();
         if (!artist.isEmpty()) artists.put(artist);
         t.put("artists", artists);
-        t.put("album", "");
+        t.put("album", album);
         t.put("sourceId", sid);
         t.put("sourceName", src.optString("name", ""));
         t.put("relPath", rel);
-        t.put("ext", extOf(f.getName()));
-        t.put("size", f.length());
-        t.put("mtime", f.lastModified());
+        if (!dir.isEmpty()) t.put("dir", dir);
+        t.put("ext", extOf(fileName));
+        t.put("size", Math.max(0L, size));
+        t.put("mtime", Math.max(0L, mtime));
         t.put("mediaKind", kind);
         t.put("vocalVariant", variant);
         t.put("streamUrl", "/api/music/stream?id=" + id);
@@ -428,10 +667,17 @@ public final class MusicLibrary {
     // ------------------------------------------------------------ 查询
 
     public static JSONObject listTracks(String q, String sourceId, String kind, int page, int pageSize) throws Exception {
+        return listTracks(q, sourceId, kind, "", "", "", page, pageSize);
+    }
+
+    public static JSONObject listTracks(String q, String sourceId, String kind, String artist, String album,
+                                        String sort, int page, int pageSize) throws Exception {
         JSONObject idx = loadIndex();
         JSONArray all = arr(idx, "tracks");
         String needle = q == null ? "" : q.trim().toLowerCase(Locale.ROOT);
         String[] tokens = needle.isEmpty() ? new String[0] : needle.split("\\s+");
+        String wantArtist = artist == null ? "" : artist.trim();
+        String wantAlbum = album == null ? "" : album.trim();
         List<JSONObject> hit = new ArrayList<>();
         for (int i = 0; i < all.length(); i++) {
             JSONObject t = all.optJSONObject(i);
@@ -442,9 +688,17 @@ public final class MusicLibrary {
             } else if ("audio".equals(kind) || "mv".equals(kind)) {
                 if (!kind.equals(t.optString("mediaKind", "audio"))) continue;
             }
+            if (!wantArtist.isEmpty()) {
+                JSONArray ar0 = t.optJSONArray("artists");
+                boolean has = false;
+                if (ar0 != null) for (int j = 0; j < ar0.length(); j++) if (wantArtist.equals(ar0.optString(j, ""))) has = true;
+                if (!has) continue;
+            }
+            if (!wantAlbum.isEmpty() && !wantAlbum.equals(t.optString("album", ""))) continue;
             if (tokens.length > 0) {
                 StringBuilder hay = new StringBuilder();
-                hay.append(t.optString("title", "")).append(' ').append(t.optString("sourceName", ""));
+                hay.append(t.optString("title", "")).append(' ').append(t.optString("sourceName", ""))
+                        .append(' ').append(t.optString("album", "")).append(' ').append(t.optString("dir", ""));
                 JSONArray ar = t.optJSONArray("artists");
                 if (ar != null) for (int j = 0; j < ar.length(); j++) hay.append(' ').append(ar.optString(j, ""));
                 String hayL = hay.toString().toLowerCase(Locale.ROOT);
@@ -457,9 +711,23 @@ public final class MusicLibrary {
             }
             hit.add(t);
         }
+        final String sortKey = sort == null ? "" : sort.trim().toLowerCase(Locale.ROOT);
         Collections.sort(hit, new Comparator<JSONObject>() {
             public int compare(JSONObject a, JSONObject b) {
-                int c = a.optString("title", "").compareToIgnoreCase(b.optString("title", ""));
+                int c = 0;
+                if ("artist".equals(sortKey)) {
+                    c = firstArtist(a).compareToIgnoreCase(firstArtist(b));
+                } else if ("album".equals(sortKey)) {
+                    c = a.optString("album", "").compareToIgnoreCase(b.optString("album", ""));
+                } else if ("duration".equals(sortKey)) {
+                    c = Long.compare(a.optLong("durationMs", 0), b.optLong("durationMs", 0));
+                } else if ("added".equals(sortKey) || "recent".equals(sortKey)) {
+                    c = Long.compare(b.optLong("mtime", 0), a.optLong("mtime", 0));
+                } else if ("source".equals(sortKey)) {
+                    c = a.optString("sourceName", "").compareToIgnoreCase(b.optString("sourceName", ""));
+                } else {
+                    c = a.optString("title", "").compareToIgnoreCase(b.optString("title", ""));
+                }
                 return c != 0 ? c : a.optString("id", "").compareTo(b.optString("id", ""));
             }
         });
@@ -480,6 +748,169 @@ public final class MusicLibrary {
         return out;
     }
 
+    private static String firstArtist(JSONObject t) {
+        JSONArray ar = t.optJSONArray("artists");
+        if (ar != null && ar.length() > 0) return ar.optString(0, "");
+        return "";
+    }
+
+    /** 曲库歌手/专辑聚合视图。 */
+    public static JSONObject groups(String by) throws Exception {
+        String key = "album".equals(by) ? "album" : "artist";
+        JSONArray all = arr(loadIndex(), "tracks");
+        Map<String, JSONObject> map = new LinkedHashMap<>();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject t = all.optJSONObject(i);
+            if (t == null) continue;
+            int slash = t.optString("album", "").isEmpty() ? 0 : 0;
+            List<String> names = new ArrayList<>();
+            if ("album".equals(key)) {
+                String al = t.optString("album", "").trim();
+                names.add(al.isEmpty() ? "未知专辑" : al);
+            } else {
+                JSONArray ar = t.optJSONArray("artists");
+                if (ar != null) for (int j = 0; j < ar.length(); j++) {
+                    String a = ar.optString(j, "").trim();
+                    if (!a.isEmpty()) names.add(a);
+                }
+                if (names.isEmpty()) names.add("未知歌手");
+            }
+            for (String name : names) {
+                JSONObject g = map.get(name);
+                if (g == null) {
+                    g = new JSONObject();
+                    g.put("name", name);
+                    g.put("count", 0);
+                    g.put("coverUrl", "");
+                    map.put(name, g);
+                }
+                g.put("count", g.optInt("count", 0) + 1);
+                if (g.optString("coverUrl", "").isEmpty() && !t.optString("coverUrl", "").isEmpty()) {
+                    g.put("coverUrl", t.optString("coverUrl", ""));
+                }
+            }
+        }
+        List<JSONObject> list = new ArrayList<>(map.values());
+        Collections.sort(list, new Comparator<JSONObject>() {
+            public int compare(JSONObject a, JSONObject b) {
+                int c = Integer.compare(b.optInt("count", 0), a.optInt("count", 0));
+                return c != 0 ? c : a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
+            }
+        });
+        JSONArray items = new JSONArray();
+        for (JSONObject g : list) items.put(g);
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("by", key);
+        out.put("groups", items);
+        return out;
+    }
+
+    /** 曲库健康检查：缺失文件（能本地校验的来源）与重复曲目（同歌手+歌名，优先保留无损/较大文件）。 */
+    public static JSONObject libraryHealth() throws Exception {
+        JSONArray all = arr(loadIndex(), "tracks");
+        JSONArray missing = new JSONArray();
+        Map<String, List<JSONObject>> dupMap = new LinkedHashMap<>();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject t = all.optJSONObject(i);
+            if (t == null) continue;
+            JSONObject src = findSource(t.optString("sourceId", ""));
+            if (src != null) {
+                boolean canCheck = "local".equals(src.optString("type", "local"));
+                if ("library".equals(src.optString("type", ""))) {
+                    JSONObject lib = Library.findLib(src.optString("libId", ""));
+                    canCheck = lib != null && "local".equals(lib.optString("type", ""));
+                }
+                if (canCheck) {
+                    File f = resolveTrackFile(t);
+                    if (f == null || !f.isFile()) missing.put(publicTrack(t));
+                }
+            }
+            String key = normKey(t) + "|" + t.optString("vocalVariant", "original");
+            List<JSONObject> l = dupMap.get(key);
+            if (l == null) {
+                l = new ArrayList<>();
+                dupMap.put(key, l);
+            }
+            l.add(t);
+        }
+        JSONArray dups = new JSONArray();
+        for (Map.Entry<String, List<JSONObject>> e : dupMap.entrySet()) {
+            if (e.getValue().size() < 2) continue;
+            List<JSONObject> l = e.getValue();
+            Collections.sort(l, new Comparator<JSONObject>() {
+                public int compare(JSONObject a, JSONObject b) {
+                    int c = Integer.compare(sizeOf(b), sizeOf(a));
+                    if (c != 0) return c;
+                    return a.optString("id", "").compareTo(b.optString("id", ""));
+                }
+            });
+            JSONObject group = new JSONObject();
+            group.put("key", e.getKey());
+            JSONArray items = new JSONArray();
+            for (int j = 0; j < l.size(); j++) items.put(publicTrack(l.get(j)));
+            group.put("items", items);
+            dups.put(group);
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("missing", missing);
+        out.put("duplicates", dups);
+        out.put("trackCount", all.length());
+        return out;
+    }
+
+    private static int sizeOf(JSONObject t) {
+        long s = t.optLong("size", 0);
+        return s > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) s;
+    }
+
+    /** 清理缺失或重复曲目；重复项保留每组第一项（健康检查已按文件大小/无损优先排序）。 */
+    public static JSONObject cleanupLibrary(JSONObject body) throws Exception {
+        String action = jsonStr(body, "action", "");
+        synchronized (LOCK) {
+            JSONObject idx = loadIndex();
+            JSONArray all = arr(idx, "tracks");
+            Set<String> remove = new HashSet<>();
+            if ("remove_missing".equals(action)) {
+                JSONObject health = libraryHealth();
+                JSONArray miss = health.optJSONArray("missing");
+                if (miss != null) for (int i = 0; i < miss.length(); i++) {
+                    JSONObject t = miss.optJSONObject(i);
+                    if (t != null) remove.add(t.optString("id", ""));
+                }
+            } else if ("remove_duplicates".equals(action)) {
+                JSONObject health = libraryHealth();
+                JSONArray dups = health.optJSONArray("duplicates");
+                if (dups != null) for (int i = 0; i < dups.length(); i++) {
+                    JSONObject g = dups.optJSONObject(i);
+                    JSONArray items = g == null ? null : g.optJSONArray("items");
+                    if (items == null) continue;
+                    for (int j = 1; j < items.length(); j++) {
+                        JSONObject t = items.optJSONObject(j);
+                        if (t != null) remove.add(t.optString("id", ""));
+                    }
+                }
+            } else {
+                return err("bad_action", "不支持的清理操作");
+            }
+            JSONArray kept = new JSONArray();
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject t = all.optJSONObject(i);
+                if (t == null) continue;
+                if (remove.contains(t.optString("id", ""))) continue;
+                kept.put(t);
+            }
+            idx.put("tracks", kept);
+            DataPaths.write(INDEX_FILE, idx.toString());
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("removed", remove.size());
+            out.put("remaining", kept.length());
+            return out;
+        }
+    }
+
     public static JSONObject publicTrack(JSONObject t) throws Exception {
         JSONObject o = new JSONObject();
         o.put("id", t.optString("id", ""));
@@ -489,8 +920,12 @@ public final class MusicLibrary {
         o.put("sourceId", t.optString("sourceId", ""));
         o.put("sourceName", t.optString("sourceName", ""));
         o.put("relPath", t.optString("relPath", ""));
+        o.put("dir", t.optString("dir", ""));
+        o.put("coverUrl", t.optString("coverUrl", ""));
         o.put("ext", t.optString("ext", ""));
         o.put("size", t.optLong("size", 0));
+        o.put("mtime", t.optLong("mtime", 0));
+        o.put("durationMs", t.optLong("durationMs", 0));
         o.put("mediaKind", t.optString("mediaKind", "audio"));
         o.put("vocalVariant", t.optString("vocalVariant", "original"));
         o.put("streamUrl", t.optString("streamUrl", "/api/music/stream?id=" + t.optString("id", "")));
@@ -517,6 +952,12 @@ public final class MusicLibrary {
         JSONObject src = findSource(sid);
         if (src == null || rel.isEmpty()) return null;
         try {
+            if ("library".equals(src.optString("type", ""))) {
+                JSONObject lib = Library.findLib(src.optString("libId", ""));
+                if (lib == null || !"local".equals(lib.optString("type", ""))) return null;
+                String full = joinRel(src.optString("path", ""), rel);
+                return Library.resolveLocalForStream(lib, full).toFile();
+            }
             File root = new File(src.optString("path", ""));
             File f = new File(root, rel.replace('/', File.separatorChar));
             String rootCanon = root.getCanonicalPath();
@@ -528,7 +969,55 @@ public final class MusicLibrary {
         }
     }
 
-    private static JSONObject findSource(String id) throws Exception {
+    private static String joinRel(String base, String rel) throws Exception {
+        String a = normalizeRel(base);
+        String b = normalizeRel(rel);
+        if (a.isEmpty()) return b;
+        if (b.isEmpty()) return a;
+        return a + "/" + b;
+    }
+
+    /** 曲目属于引用片库的来源时，返回交给 LibraryRoutes.handleLibraryStream 的 libId + 片库内相对路径。 */
+    public static JSONObject libraryStreamTarget(JSONObject track) throws Exception {
+        return libraryFileTarget(track, "relPath");
+    }
+
+    public static JSONObject libraryCoverTarget(JSONObject track) throws Exception {
+        return libraryFileTarget(track, "coverRelPath");
+    }
+
+    private static JSONObject libraryFileTarget(JSONObject track, String field) throws Exception {
+        if (track == null) return null;
+        JSONObject src = findSource(track.optString("sourceId", ""));
+        if (src == null || !"library".equals(src.optString("type", ""))) return null;
+        String rel = track.optString(field, "");
+        if (rel.isEmpty()) return null;
+        JSONObject out = new JSONObject();
+        out.put("libId", src.optString("libId", ""));
+        out.put("path", joinRel(src.optString("path", ""), rel));
+        return out;
+    }
+
+    public static String readTrackLyric(JSONObject track) throws Exception {
+        if (track == null) return "";
+        File cached = lyricCacheFile(track.optString("id", ""));
+        if (cached.isFile()) return new String(Files.readAllBytes(cached.toPath()), StandardCharsets.UTF_8);
+        File local = resolveTrackLyricFile(track);
+        if (local != null && local.isFile()) return new String(Files.readAllBytes(local.toPath()), StandardCharsets.UTF_8);
+        JSONObject target = libraryFileTarget(track, "lyricRelPath");
+        if (target != null) {
+            JSONObject lib = Library.findLib(target.optString("libId", ""));
+            if (lib != null) {
+                try {
+                    return Library.readText(lib, target.optString("path", ""), 512 * 1024);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return "";
+    }
+
+    public static JSONObject findSource(String id) throws Exception {
         JSONArray sources = sourcesOut();
         for (int i = 0; i < sources.length(); i++) {
             JSONObject s = sources.optJSONObject(i);
@@ -717,8 +1206,233 @@ public final class MusicLibrary {
                 }
                 return err("playlist_not_found", "歌单不存在");
             }
+            if ("rename".equals(action)) {
+                String id = jsonStr(body, "id", "");
+                String name = jsonStr(body, "name", "");
+                if (name.isEmpty()) return err("miss_name", "歌单名称不能为空");
+                for (int i = 0; i < pls.length(); i++) {
+                    JSONObject p = pls.optJSONObject(i);
+                    if (p != null && id.equals(p.optString("id", ""))) {
+                        p.put("name", name);
+                        saveState(state);
+                        return ok("playlist", p);
+                    }
+                }
+                return err("playlist_not_found", "歌单不存在");
+            }
+            if ("move".equals(action)) {
+                String id = jsonStr(body, "id", "");
+                String trackId = jsonStr(body, "trackId", "");
+                for (int i = 0; i < pls.length(); i++) {
+                    JSONObject p = pls.optJSONObject(i);
+                    if (p == null || !id.equals(p.optString("id", ""))) continue;
+                    JSONArray ids = p.optJSONArray("trackIds");
+                    if (ids == null) ids = new JSONArray();
+                    List<String> list = new ArrayList<>();
+                    for (int j = 0; j < ids.length(); j++) list.add(ids.optString(j, ""));
+                    int from = body.has("from") ? body.optInt("from", -1) : list.indexOf(trackId);
+                    int delta = body.optInt("delta", 0);
+                    int to = body.has("to") ? body.optInt("to", from) : from + delta;
+                    if (from < 0 || from >= list.size()) return err("track_not_found", "曲目不在歌单中");
+                    to = Math.max(0, Math.min(list.size() - 1, to));
+                    if (from != to) {
+                        String moved = list.remove(from);
+                        list.add(to, moved);
+                    }
+                    JSONArray nextIds = new JSONArray();
+                    for (String tid : list) if (!tid.isEmpty()) nextIds.put(tid);
+                    p.put("trackIds", nextIds);
+                    saveState(state);
+                    return ok("playlist", p);
+                }
+                return err("playlist_not_found", "歌单不存在");
+            }
+            if ("importText".equals(action)) {
+                String name = jsonStr(body, "name", "导入的歌单");
+                String text = body.optString("text", "");
+                JSONObject r = importTextPlaylist(pls, name, text);
+                pls.put(r.optJSONObject("playlist"));
+                state.put("playlists", pls);
+                saveState(state);
+                r.put("ok", true);
+                r.put("playlists", pls);
+                return r;
+            }
             return ok("playlists", pls);
         }
+    }
+
+    private static JSONObject importTextPlaylist(JSONArray pls, String name, String raw) throws Exception {
+        String[] lines = (raw == null ? "" : raw).replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        List<String> queries = new ArrayList<>();
+        String pending = "";
+        for (String line0 : lines) {
+            String line = line0.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#EXTM3U") || line.startsWith("#PLAYLIST")) continue;
+            if (line.startsWith("#EXTINF")) {
+                int comma = line.indexOf(',');
+                pending = comma >= 0 ? line.substring(comma + 1).trim() : "";
+                continue;
+            }
+            if (line.startsWith("#")) continue;
+            String q = pending;
+            pending = "";
+            if (!q.isEmpty()) {
+                if (!q.contains(" - ") && !line.startsWith("http") && !line.startsWith("/")) {
+                    q = line;
+                }
+                queries.add(q);
+            } else if (line.startsWith("http") || line.startsWith("/") || line.matches("^[A-Za-z]:[\\\\/].*")) {
+                // 单独的文件地址没有标题信息，忽略
+            } else {
+                queries.add(line);
+            }
+        }
+        JSONArray all = arr(loadIndex(), "tracks");
+        JSONArray ids = new JSONArray();
+        JSONArray online = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        int matchedLocal = 0, matchedOnline = 0, unmatched = 0, onlineTries = 0;
+        for (String query : queries) {
+            if (ids.length() >= 200) break;
+            String q = query.replaceFirst("^\\d+[.、)]\\s*", "").trim();
+            if (q.isEmpty()) continue;
+            JSONObject bestLocal = matchLocalTrack(all, q);
+            if (bestLocal != null) {
+                String tid = bestLocal.optString("id", "");
+                if (!tid.isEmpty() && seen.add(tid)) {
+                    ids.put(tid);
+                    matchedLocal++;
+                }
+                continue;
+            }
+            if (onlineTries >= 20) {
+                unmatched++;
+                continue;
+            }
+            onlineTries++;
+            try {
+                JSONObject search = MusicOnline.searchAll(q, false);
+                JSONArray items = search.optJSONArray("items");
+                JSONObject pick = null;
+                if (items != null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.optJSONObject(i);
+                        if (it != null && !it.optString("remoteId", "").isEmpty()) {
+                            pick = it;
+                            break;
+                        }
+                    }
+                }
+                if (pick == null) {
+                    unmatched++;
+                    continue;
+                }
+                String tid = pick.optString("id", "");
+                if (tid.isEmpty() || !seen.add(tid)) continue;
+                pick.put("online", true);
+                ids.put(tid);
+                online.put(pick);
+                matchedOnline++;
+            } catch (Exception e) {
+                unmatched++;
+            }
+        }
+        JSONObject pl = new JSONObject();
+        pl.put("id", randomId("pl-"));
+        pl.put("name", name);
+        pl.put("trackIds", ids);
+        if (online.length() > 0) pl.put("onlineTracks", online);
+        pl.put("source", "import-text");
+        pl.put("createdAt", System.currentTimeMillis());
+        JSONObject out = new JSONObject();
+        out.put("playlist", pl);
+        out.put("imported", ids.length());
+        out.put("matchedLocal", matchedLocal);
+        out.put("matchedOnline", matchedOnline);
+        out.put("unmatched", unmatched);
+        return out;
+    }
+
+    private static JSONObject matchLocalTrack(JSONArray all, String query) {
+        String qn = normLoose(query);
+        JSONObject contains = null;
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject t = all.optJSONObject(i);
+            if (t == null) continue;
+            String title = t.optString("title", "");
+            String artist = firstArtist(t);
+            String full = normLoose(artist + " - " + title);
+            String alt = normLoose(title + " - " + artist);
+            if (qn.equals(full) || qn.equals(alt)) return t;
+            if (contains == null && !title.isEmpty()
+                    && (qn.contains(normLoose(title)) || normLoose(qn).contains(normLoose(title)))) contains = t;
+        }
+        return contains;
+    }
+
+    private static String normLoose(String s) {
+        return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[\\s\\-_/·.,，。！？、()（）\\[\\]]", "");
+    }
+
+    public static JSONObject exportPlaylist(String id, String format) throws Exception {
+        JSONObject state = loadState();
+        JSONArray pls = arr(state, "playlists");
+        JSONObject pl = null;
+        for (int i = 0; i < pls.length(); i++) {
+            JSONObject p = pls.optJSONObject(i);
+            if (p != null && id.equals(p.optString("id", ""))) {
+                pl = p;
+                break;
+            }
+        }
+        if (pl == null) return err("playlist_not_found", "歌单不存在");
+        JSONArray ids = pl.optJSONArray("trackIds");
+        if (ids == null) ids = new JSONArray();
+        Map<String, JSONObject> online = new HashMap<>();
+        JSONArray ot = pl.optJSONArray("onlineTracks");
+        if (ot != null) for (int i = 0; i < ot.length(); i++) {
+            JSONObject o = ot.optJSONObject(i);
+            if (o != null) online.put(o.optString("id", ""), o);
+        }
+        boolean m3u = "m3u".equalsIgnoreCase(format);
+        StringBuilder sb = new StringBuilder();
+        if (m3u) {
+            sb.append("#EXTM3U\n#PLAYLIST:").append(pl.optString("name", "")).append('\n');
+        }
+        JSONArray all = arr(loadIndex(), "tracks");
+        Map<String, JSONObject> local = new HashMap<>();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject t = all.optJSONObject(i);
+            if (t != null) local.put(t.optString("id", ""), t);
+        }
+        for (int i = 0; i < ids.length(); i++) {
+            String tid = ids.optString(i, "");
+            JSONObject t = local.get(tid);
+            if (t == null) t = online.get(tid);
+            if (t == null) continue;
+            String artist = firstArtist(t);
+            String title = t.optString("title", "");
+            if (m3u) {
+                sb.append("#EXTINF:-1,").append(artist).append(" - ").append(title).append('\n');
+                if (t.optString("relPath", "").isEmpty() && !t.optString("platform", "").isEmpty()) {
+                    sb.append("online:").append(t.optString("platform", "")).append(':')
+                            .append(t.optString("remoteId", "")).append('\n');
+                } else {
+                    sb.append(t.optString("relPath", tid)).append('\n');
+                }
+            } else {
+                if (artist.isEmpty()) sb.append(title).append('\n');
+                else sb.append(artist).append(" - ").append(title).append('\n');
+            }
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("format", m3u ? "m3u" : "txt");
+        out.put("filename", pl.optString("name", "playlist") + (m3u ? ".m3u" : ".txt"));
+        out.put("text", sb.toString());
+        return out;
     }
 
     /**
@@ -801,41 +1515,180 @@ public final class MusicLibrary {
         if (url.isEmpty()) return err("miss_url", "缺少下载地址");
         String title = jsonStr(body, "title", "在线歌曲");
         String artist = jsonStr(body, "artist", "");
+        if (artist.isEmpty()) {
+            JSONArray ar = body.optJSONArray("artists");
+            if (ar != null) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < ar.length(); i++) {
+                    String a = ar.optString(i, "");
+                    if (a.isEmpty()) continue;
+                    if (sb.length() > 0) sb.append(" / ");
+                    sb.append(a);
+                }
+                artist = sb.toString();
+            }
+        }
+        String trackId = jsonStr(body, "trackId", jsonStr(body, "id", ""));
+        String ext = deriveExt(url, jsonStr(body, "ext", ""));
         String id = "dl-" + DOWNLOAD_SEQ.incrementAndGet() + "-" + System.currentTimeMillis();
-        String ext = jsonStr(body, "ext", "mp3").replaceAll("[^a-zA-Z0-9]", "");
-        if (ext.isEmpty()) ext = "mp3";
         File dir = DataPaths.dir(DOWNLOAD_DIR).toFile();
-        File out = new File(dir, id + "." + ext);
+        if (!dir.isDirectory()) dir.mkdirs();
+        String fileName = id + "." + ext;
+        File out = new File(dir, fileName);
+        File part = new File(dir, fileName + ".part");
         synchronized (LOCK) {
             JSONObject state = loadState();
             JSONArray downloads = arr(state, "downloads");
+            for (int i = 0; i < downloads.length(); i++) {
+                JSONObject old = downloads.optJSONObject(i);
+                if (old == null) continue;
+                if (!trackId.isEmpty() && trackId.equals(old.optString("trackId", ""))) {
+                    String st = old.optString("status", "");
+                    if ("running".equals(st) || "paused".equals(st) || "queued".equals(st)) {
+                        return ok("item", old);
+                    }
+                    if ("done".equals(st)) {
+                        File done = new File(dir, old.optString("file", ""));
+                        if (done.isFile()) return ok("item", old);
+                    }
+                }
+            }
             JSONObject item = new JSONObject();
             item.put("id", id);
+            item.put("trackId", trackId);
             item.put("title", title);
             item.put("artist", artist);
+            item.put("album", jsonStr(body, "album", ""));
+            item.put("coverUrl", jsonStr(body, "coverUrl", ""));
+            item.put("platform", jsonStr(body, "platform", ""));
+            item.put("remoteId", jsonStr(body, "remoteId", ""));
             item.put("url", url);
-            item.put("file", out.getName());
+            item.put("file", fileName);
+            item.put("part", part.getName());
+            item.put("ext", ext);
             item.put("status", "running");
             item.put("received", 0);
             item.put("total", 0);
+            item.put("attempts", 0);
             item.put("createdAt", System.currentTimeMillis());
             downloads.put(item);
             state.put("downloads", trimDownloads(downloads));
             saveState(state);
             final String fid = id;
-            final String fTitle = title;
-            MusicLog.info("music", "download start id=" + fid + " title=" + fTitle);
-            Thread th = new Thread(() -> {
-                try {
-                    runDownload(fid, url, out);
-                } catch (Exception e) {
-                    System.out.println("[music] download thread failed: " + e.getMessage());
-                    MusicLog.error("music", "download thread failed id=" + fid + ": " + e.getMessage());
-                }
-            }, "meow-music-dl-" + fid);
-            th.setDaemon(true);
-            th.start();
+            MusicLog.info("music", "download start id=" + fid + " title=" + title);
+            spawnDownloadThread(fid, url, out, part, false);
             return ok("item", item);
+        }
+    }
+
+    private static String deriveExt(String url, String given) {
+        String ext = given == null ? "" : given.replaceAll("[^a-zA-Z0-9]", "").toLowerCase(Locale.ROOT);
+        if (!ext.isEmpty() && ext.length() <= 5) return ext;
+        try {
+            String path = new URL(url).getPath();
+            int slash = path.lastIndexOf('/');
+            String name = slash >= 0 ? path.substring(slash + 1) : path;
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0) {
+                String e = name.substring(dot + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                if (!e.isEmpty() && e.length() <= 5) return e;
+            }
+        } catch (Exception ignored) {
+        }
+        return "mp3";
+    }
+
+    private static void spawnDownloadThread(final String id, final String url, final File out, final File part, final boolean resume) {
+        Thread th = new Thread(() -> {
+            try {
+                runDownload(id, url, out, part, resume);
+            } catch (Exception e) {
+                System.out.println("[music] download thread failed: " + e.getMessage());
+                MusicLog.error("music", "download thread failed id=" + id + ": " + e.getMessage());
+            }
+        }, "meow-music-dl-" + id);
+        th.setDaemon(true);
+        th.start();
+    }
+
+    /** 批量下载：每个条目在后台解析直链后入队；解析失败也会生成 failed 任务便于前端重试。 */
+    public static JSONObject startBatchDownloads(JSONObject body) throws Exception {
+        JSONArray items = body.optJSONArray("items");
+        if (items == null || items.length() == 0) return err("empty_items", "没有可下载的在线曲目");
+        final JSONArray copy = new JSONArray();
+        for (int i = 0; i < items.length() && copy.length() < 100; i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it != null) copy.put(new JSONObject(it.toString()));
+        }
+        Thread th = new Thread(() -> {
+            for (int i = 0; i < copy.length(); i++) {
+                JSONObject it = copy.optJSONObject(i);
+                if (it == null) continue;
+                try {
+                    String url = it.optString("url", it.optString("resolvedUrl", ""));
+                    if (url.isEmpty()) {
+                        JSONObject r = MusicLx.resolve(it);
+                        if (!r.optBoolean("ok", false)) {
+                            recordFailedDownload(it, r.optString("msg", "解析失败"));
+                            continue;
+                        }
+                        url = r.optString("url", "");
+                        if (!it.optString("ext", "").isEmpty()) {
+                            // 保留原 ext，URL 参数不一定带扩展名
+                        } else if (!r.optString("format", "").isEmpty()) {
+                            it.put("ext", r.optString("format", ""));
+                        }
+                    }
+                    JSONObject req = new JSONObject(it.toString());
+                    req.put("url", url);
+                    if (req.optString("trackId", "").isEmpty()) req.put("trackId", it.optString("id", ""));
+                    startDownload(req);
+                } catch (Exception e) {
+                    recordFailedDownload(it, e.getMessage() == null ? "下载失败" : e.getMessage());
+                }
+            }
+        }, "meow-music-dl-batch");
+        th.setDaemon(true);
+        th.start();
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("queued", copy.length());
+        out.put("msg", "已加入批量下载队列");
+        return out;
+    }
+
+    private static void recordFailedDownload(JSONObject it, String error) {
+        try {
+            synchronized (LOCK) {
+                JSONObject state = loadState();
+                JSONArray downloads = arr(state, "downloads");
+                JSONObject item = new JSONObject();
+                item.put("id", "dl-" + DOWNLOAD_SEQ.incrementAndGet() + "-" + System.currentTimeMillis());
+                item.put("trackId", it.optString("trackId", it.optString("id", "")));
+                item.put("title", it.optString("title", "在线歌曲"));
+                item.put("artist", it.optString("artist", ""));
+                JSONArray ar = it.optJSONArray("artists");
+                if (ar != null && ar.length() > 0) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < ar.length(); i++) {
+                        if (i > 0) sb.append(" / ");
+                        sb.append(ar.optString(i, ""));
+                    }
+                    item.put("artist", sb.toString());
+                }
+                item.put("platform", it.optString("platform", ""));
+                item.put("remoteId", it.optString("remoteId", ""));
+                item.put("url", it.optString("url", ""));
+                item.put("status", "failed");
+                item.put("received", 0);
+                item.put("total", 0);
+                item.put("error", error == null ? "解析失败" : error);
+                item.put("createdAt", System.currentTimeMillis());
+                downloads.put(item);
+                state.put("downloads", trimDownloads(downloads));
+                saveState(state);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -845,44 +1698,118 @@ public final class MusicLibrary {
         return arr;
     }
 
-    private static void runDownload(String id, String url, File out) throws Exception {
+    private static void runDownload(String id, String url, File out, File part, boolean resume) throws Exception {
         HttpURLConnection c = null;
         InputStream in = null;
         OutputStream os = null;
+        long got = 0;
+        long total = 0;
         try {
+            boolean append = resume && part.isFile() && part.length() > 0;
+            long existing = append ? part.length() : 0;
+            if (!append) {
+                try {
+                    if (part.exists()) part.delete();
+                } catch (Exception ignored) {
+                }
+            }
             c = (HttpURLConnection) Outbound.open(new URL(url));
             c.setConnectTimeout(8000);
             c.setReadTimeout(20000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 MeowMusic/1.0");
+            if (append) c.setRequestProperty("Range", "bytes=" + existing + "-");
             int code = c.getResponseCode();
-            if (code < 200 || code >= 300) throw new java.io.IOException("HTTP " + code);
-            long total = c.getContentLengthLong();
+            boolean partial = append && code == 206;
+            if (!partial && (code < 200 || code >= 300)) throw new java.io.IOException("HTTP " + code);
+            if (partial) {
+                got = existing;
+                long cl = c.getContentLengthLong();
+                String cr = c.getHeaderField("Content-Range");
+                long parsedTotal = 0;
+                if (cr != null && cr.contains("/")) {
+                    try {
+                        parsedTotal = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1).trim());
+                    } catch (Exception ignored) {
+                    }
+                }
+                total = parsedTotal > 0 ? parsedTotal : (cl > 0 ? existing + cl : 0);
+                os = new FileOutputStream(part, true);
+            } else {
+                got = 0;
+                total = c.getContentLengthLong();
+                os = new FileOutputStream(part, false);
+            }
+            DL_CONN.put(id, c);
+            updateDownloadProgress(id, "running", got, total, "");
             in = c.getInputStream();
-            os = new FileOutputStream(out);
             byte[] buf = new byte[16 * 1024];
-            long got = 0;
-            int n;
             long last = 0;
+            int n;
             while ((n = in.read(buf)) > 0) {
+                if (DL_CANCELED.contains(id)) {
+                    closeQuietly(in, os);
+                    in = null;
+                    os = null;
+                    try {
+                        if (part.exists()) part.delete();
+                    } catch (Exception ignored) {
+                    }
+                    updateDownloadProgress(id, "canceled", 0, total, "");
+                    return;
+                }
+                if (DL_PAUSED.contains(id)) {
+                    closeQuietly(in, os);
+                    in = null;
+                    os = null;
+                    updateDownloadProgress(id, "paused", got, total, "");
+                    return;
+                }
                 os.write(buf, 0, n);
                 got += n;
                 if (System.currentTimeMillis() - last > 400) {
                     last = System.currentTimeMillis();
-                    updateDownload(id, "running", got, total, "");
+                    updateDownloadProgress(id, "running", got, total, "");
                 }
             }
             os.flush();
-            updateDownload(id, "done", got, total, "");
+            closeQuietly(in, os);
+            in = null;
+            os = null;
+            if (DL_CANCELED.contains(id)) {
+                if (part.exists()) part.delete();
+                updateDownloadProgress(id, "canceled", 0, total, "");
+                return;
+            }
+            if (DL_PAUSED.contains(id)) {
+                updateDownloadProgress(id, "paused", got, total, "");
+                return;
+            }
+            try {
+                Files.move(part.toPath(), out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception e) {
+                Files.move(part.toPath(), out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            updateDownloadProgress(id, "done", got, total > 0 ? total : got, "");
+            enforceQuota(id);
             MusicLog.count("music.download", true);
             MusicLog.info("music", "download done id=" + id + " bytes=" + got);
         } catch (Exception e) {
-            try {
-                if (out.exists()) out.delete();
-            } catch (Exception ignored) {
+            closeQuietly(in, os);
+            if (DL_CANCELED.contains(id)) {
+                try {
+                    if (part.exists()) part.delete();
+                } catch (Exception ignored) {
+                }
+                updateDownloadProgress(id, "canceled", 0, total, "");
+            } else if (DL_PAUSED.contains(id)) {
+                updateDownloadProgress(id, "paused", part.isFile() ? part.length() : got, total, "");
+            } else {
+                updateDownloadProgress(id, "failed", part.isFile() ? part.length() : got, total,
+                        e.getMessage() == null ? "下载失败" : e.getMessage());
+                MusicLog.count("music.download", false);
+                MusicLog.warn("music", "download failed id=" + id + ": " + e.getMessage());
             }
-            updateDownload(id, "failed", 0, 0, String.valueOf(e.getMessage()));
-            MusicLog.count("music.download", false);
-            MusicLog.warn("music", "download failed id=" + id + ": " + e.getMessage());
         } finally {
             try {
                 if (in != null) in.close();
@@ -892,11 +1819,23 @@ public final class MusicLibrary {
                 if (os != null) os.close();
             } catch (Exception ignored) {
             }
+            DL_CONN.remove(id);
             if (c != null) c.disconnect();
         }
     }
 
-    private static void updateDownload(String id, String status, long received, long total, String error) throws Exception {
+    private static void closeQuietly(InputStream in, OutputStream os) {
+        try {
+            if (in != null) in.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (os != null) os.close();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void updateDownloadProgress(String id, String status, long received, long total, String error) throws Exception {
         synchronized (LOCK) {
             JSONObject state = loadState();
             JSONArray arr = arr(state, "downloads");
@@ -906,9 +1845,105 @@ public final class MusicLibrary {
                 o.put("status", status);
                 o.put("received", received);
                 o.put("total", total);
-                if (!error.isEmpty()) o.put("error", error);
+                o.put("updatedAt", System.currentTimeMillis());
+                if (error != null && !error.isEmpty()) o.put("error", error);
+                else o.remove("error");
             }
             saveState(state);
+        }
+    }
+
+    /** 暂停正在进行的下载（保留 .part 断点，可继续）。 */
+    public static JSONObject pauseDownload(String id) throws Exception {
+        DL_PAUSED.add(id);
+        HttpURLConnection c = DL_CONN.get(id);
+        if (c != null) {
+            try {
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
+        synchronized (LOCK) {
+            JSONObject state = loadState();
+            JSONArray arr = arr(state, "downloads");
+            JSONObject found = null;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null || !id.equals(o.optString("id", ""))) continue;
+                found = o;
+                if ("running".equals(o.optString("status", "")) || "queued".equals(o.optString("status", ""))) {
+                    o.put("status", "paused");
+                }
+            }
+            saveState(state);
+            return found == null ? err("download_missing", "下载任务不存在") : ok("item", found);
+        }
+    }
+
+    /** 继续已暂停/失败的任务；有分片时带 Range 断点续传，否则从头下载。 */
+    public static JSONObject resumeDownload(String id) throws Exception {
+        File dir = DataPaths.dir(DOWNLOAD_DIR).toFile();
+        JSONObject item;
+        File out;
+        File part;
+        String url;
+        synchronized (LOCK) {
+            JSONObject state = loadState();
+            JSONArray arr = arr(state, "downloads");
+            item = null;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && id.equals(o.optString("id", ""))) {
+                    item = o;
+                    break;
+                }
+            }
+            if (item == null) return err("download_missing", "下载任务不存在");
+            if ("done".equals(item.optString("status", ""))) return ok("item", item);
+            DL_PAUSED.remove(id);
+            DL_CANCELED.remove(id);
+            url = item.optString("url", "");
+            if (url.isEmpty()) return err("miss_url", "缺少下载地址");
+            String file = item.optString("file", "");
+            out = new File(dir, file);
+            part = new File(dir, item.optString("part", file + ".part"));
+            item.put("status", "running");
+            item.put("attempts", item.optInt("attempts", 0) + 1);
+            item.remove("error");
+            saveState(state);
+        }
+        spawnDownloadThread(id, url, out, part, part.isFile() && part.length() > 0);
+        return ok("item", item);
+    }
+
+    public static JSONObject cancelDownload(String id) throws Exception {
+        DL_CANCELED.add(id);
+        DL_PAUSED.remove(id);
+        HttpURLConnection c = DL_CONN.get(id);
+        if (c != null) {
+            try {
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
+        File dir = DataPaths.dir(DOWNLOAD_DIR).toFile();
+        synchronized (LOCK) {
+            JSONObject state = loadState();
+            JSONArray arr = arr(state, "downloads");
+            JSONObject found = null;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null || !id.equals(o.optString("id", ""))) continue;
+                found = o;
+                File part = new File(dir, o.optString("part", o.optString("file", "") + ".part"));
+                try {
+                    if (part.exists()) part.delete();
+                } catch (Exception ignored) {
+                }
+                o.put("status", "canceled");
+            }
+            saveState(state);
+            return found == null ? err("download_missing", "下载任务不存在") : ok("item", found);
         }
     }
 
@@ -916,13 +1951,103 @@ public final class MusicLibrary {
         JSONObject state = loadState();
         JSONArray arr = state.optJSONArray("downloads");
         if (arr == null) arr = new JSONArray();
+        long used = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            if ("done".equals(o.optString("status", ""))) {
+                File f = new File(DataPaths.dir(DOWNLOAD_DIR).toFile(), o.optString("file", ""));
+                if (f.isFile()) used += f.length();
+            }
+        }
         JSONObject out = new JSONObject();
         out.put("ok", true);
         out.put("items", arr);
+        out.put("bytesUsed", used);
+        out.put("quotaMb", quotaMb(state));
         return out;
     }
 
+    private static int quotaMb(JSONObject state) {
+        int mb = state.optInt("downloadQuotaMb", 1024);
+        return mb < 64 ? 64 : Math.min(mb, 102400);
+    }
+
+    public static JSONObject setDownloadQuota(JSONObject body) throws Exception {
+        int mb = body.optInt("quotaMb", 1024);
+        mb = Math.max(64, Math.min(102400, mb));
+        synchronized (LOCK) {
+            JSONObject state = loadState();
+            state.put("downloadQuotaMb", mb);
+            saveState(state);
+        }
+        return downloadsList();
+    }
+
+    /** 超出配额时按完成时间从旧到新删除，当前刚完成的 id 先保留。 */
+    private static void enforceQuota(String keepId) {
+        try {
+            long limit = 1024L * 1024L * 1024L;
+            synchronized (LOCK) {
+                JSONObject state = loadState();
+                JSONArray arr = arr(state, "downloads");
+                limit = quotaMb(state) * 1024L * 1024L;
+                File dir = DataPaths.dir(DOWNLOAD_DIR).toFile();
+                List<JSONObject> done = new ArrayList<>();
+                long used = 0;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null || !"done".equals(o.optString("status", ""))) continue;
+                    File f = new File(dir, o.optString("file", ""));
+                    long len = f.isFile() ? f.length() : 0;
+                    used += len;
+                    o.put("_size", len);
+                    done.add(o);
+                }
+                Collections.sort(done, new Comparator<JSONObject>() {
+                    public int compare(JSONObject a, JSONObject b) {
+                        return Long.compare(a.optLong("updatedAt", a.optLong("createdAt", 0)),
+                                b.optLong("updatedAt", b.optLong("createdAt", 0)));
+                    }
+                });
+                Set<String> removeIds = new HashSet<>();
+                for (JSONObject o : done) {
+                    if (used <= limit) break;
+                    String did = o.optString("id", "");
+                    if (did.equals(keepId)) continue;
+                    long len = o.optLong("_size", 0);
+                    File f = new File(dir, o.optString("file", ""));
+                    try {
+                        if (f.isFile()) f.delete();
+                    } catch (Exception ignored) {
+                    }
+                    removeIds.add(did);
+                    used -= len;
+                }
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    o.remove("_size");
+                    if (removeIds.contains(o.optString("id", ""))) continue;
+                    kept.put(o);
+                }
+                state.put("downloads", kept);
+                saveState(state);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     public static JSONObject deleteDownload(String id) throws Exception {
+        DL_CANCELED.add(id);
+        HttpURLConnection c = DL_CONN.get(id);
+        if (c != null) {
+            try {
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
         synchronized (LOCK) {
             JSONObject state = loadState();
             JSONArray arr = arr(state, "downloads");
@@ -931,11 +2056,16 @@ public final class MusicLibrary {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
                 if (id.equals(o.optString("id", ""))) {
+                    File dir = DataPaths.dir(DOWNLOAD_DIR).toFile();
                     try {
-                        File f = new File(DataPaths.dir(DOWNLOAD_DIR).toFile(), o.optString("file", ""));
+                        File f = new File(dir, o.optString("file", ""));
                         if (f.isFile()) f.delete();
+                        File part = new File(dir, o.optString("part", o.optString("file", "") + ".part"));
+                        if (part.isFile()) part.delete();
                     } catch (Exception ignored) {
                     }
+                    DL_PAUSED.remove(id);
+                    DL_CANCELED.remove(id);
                     continue;
                 }
                 next.put(o);
@@ -954,6 +2084,36 @@ public final class MusicLibrary {
             if (o == null || !id.equals(o.optString("id", ""))) continue;
             File f = new File(DataPaths.dir(DOWNLOAD_DIR).toFile(), o.optString("file", ""));
             return f.isFile() ? f : null;
+        }
+        return null;
+    }
+
+    /** 在线曲目已有离线下载时返回本地文件地址（播放优先走本地，不再依赖在线源）。 */
+    public static String offlineDownloadUrl(String trackId) throws Exception {
+        JSONObject item = findDoneDownload(trackId);
+        if (item == null) return "";
+        File f = new File(DataPaths.dir(DOWNLOAD_DIR).toFile(), item.optString("file", ""));
+        if (!f.isFile()) return "";
+        return "/api/music/downloads/file?id=" + URLEncoder.encode(item.optString("id", ""), "UTF-8");
+    }
+
+    public static File resolveOfflineCache(JSONObject track) throws Exception {
+        if (track == null) return null;
+        JSONObject item = findDoneDownload(track.optString("id", ""));
+        if (item == null) return null;
+        File f = new File(DataPaths.dir(DOWNLOAD_DIR).toFile(), item.optString("file", ""));
+        return f.isFile() ? f : null;
+    }
+
+    private static JSONObject findDoneDownload(String trackId) throws Exception {
+        if (trackId == null || trackId.isEmpty()) return null;
+        JSONArray arr = loadState().optJSONArray("downloads");
+        if (arr == null) return null;
+        for (int i = arr.length() - 1; i >= 0; i--) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            if ("done".equals(o.optString("status", ""))
+                    && trackId.equals(o.optString("trackId", ""))) return o;
         }
         return null;
     }

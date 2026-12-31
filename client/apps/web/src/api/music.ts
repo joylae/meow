@@ -8,8 +8,10 @@ export interface MusicTrack {
   sourceId?: string
   sourceName?: string
   relPath?: string
+  dir?: string
   ext?: string
   size?: number
+  mtime?: number
   mediaKind?: string
   vocalVariant?: string
   streamUrl?: string
@@ -46,6 +48,20 @@ export interface MusicSource {
   type: string
   path: string
   addedAt?: number
+  libId?: string
+  libType?: string
+  libName?: string
+  available?: boolean
+}
+
+export interface MusicLibraryLib {
+  id: string
+  name: string
+  type: string
+  base?: string
+  root?: string
+  provider?: string
+  loggedIn?: boolean
 }
 
 export interface MusicPlaylist {
@@ -86,12 +102,22 @@ export interface MusicRuntimeInfo {
 
 export interface MusicDownload {
   id: string
+  trackId?: string
   title: string
   artist?: string
+  album?: string
+  coverUrl?: string
+  platform?: string
+  remoteId?: string
+  file?: string
+  ext?: string
   status: string
   received?: number
   total?: number
   error?: string
+  createdAt?: number
+  updatedAt?: number
+  attempts?: number
 }
 
 function authHeaders(json = true): Record<string, string> {
@@ -141,6 +167,39 @@ export function addMusicSource(path: string, name = '') {
   })
 }
 
+export function addMusicLibrarySource(libraryId: string, path = '', name = '') {
+  return req<{ ok: boolean; source?: MusicSource; msg?: string; code?: string }>('/api/music/sources', {
+    method: 'POST',
+    body: JSON.stringify({ libraryId, path, name }),
+  })
+}
+
+export function fetchMusicLibraryLibs() {
+  return req<{ ok: boolean; libs: MusicLibraryLib[] }>('/api/music/library-libs')
+}
+
+export function fetchMusicGroups(by: 'artist' | 'album') {
+  return req<{ ok: boolean; by: string; groups: { name: string; count: number; coverUrl?: string }[] }>(
+    `/api/music/library/groups?by=${by}`,
+  )
+}
+
+export function fetchMusicLibraryHealth() {
+  return req<{
+    ok: boolean
+    missing: MusicTrack[]
+    duplicates: { key: string; items: MusicTrack[] }[]
+    trackCount: number
+  }>('/api/music/library/health')
+}
+
+export function cleanupMusicLibrary(action: 'remove_missing' | 'remove_duplicates') {
+  return req<{ ok: boolean; removed?: number; remaining?: number; msg?: string }>(
+    '/api/music/library/cleanup',
+    { method: 'POST', body: JSON.stringify({ action }) },
+  )
+}
+
 export function deleteMusicSource(id: string) {
   return req<{ ok: boolean }>(`/api/music/sources?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -162,6 +221,9 @@ export function fetchTracks(params: {
   q?: string
   source?: string
   kind?: string
+  artist?: string
+  album?: string
+  sort?: string
   page?: number
   pageSize?: number
 } = {}) {
@@ -169,6 +231,9 @@ export function fetchTracks(params: {
   if (params.q) qs.set('q', params.q)
   if (params.source) qs.set('source', params.source)
   if (params.kind) qs.set('kind', params.kind)
+  if (params.artist) qs.set('artist', params.artist)
+  if (params.album) qs.set('album', params.album)
+  if (params.sort) qs.set('sort', params.sort)
   if (params.page) qs.set('page', String(params.page))
   if (params.pageSize) qs.set('pageSize', String(params.pageSize))
   return req<{ ok: boolean; items: MusicTrack[]; total: number; page: number; pageSize: number; scannedAt?: number }>(
@@ -353,15 +418,82 @@ export function removeFromPlaylist(id: string, trackId: string) {
   })
 }
 
-export function fetchDownloads() {
-  return req<{ ok: boolean; items: MusicDownload[] }>('/api/music/downloads')
+export function movePlaylistTrack(id: string, trackId: string, delta: number) {
+  return req<{ ok: boolean; playlist?: MusicPlaylist; msg?: string }>('/api/music/playlists', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'move', id, trackId, delta }),
+  })
 }
 
-export function startDownload(body: { url: string; title: string; artist?: string; ext?: string }) {
+export function renamePlaylist(id: string, name: string) {
+  return req<{ ok: boolean; playlist?: MusicPlaylist; msg?: string }>('/api/music/playlists', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'rename', id, name }),
+  })
+}
+
+export function importTextPlaylist(name: string, text: string) {
+  return req<{
+    ok: boolean
+    playlist?: MusicPlaylist
+    playlists?: MusicPlaylist[]
+    imported?: number
+    matchedLocal?: number
+    matchedOnline?: number
+    unmatched?: number
+    msg?: string
+  }>('/api/music/playlists', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'importText', name, text }),
+  })
+}
+
+export function exportPlaylist(id: string, format: 'm3u' | 'txt') {
+  return req<{ ok: boolean; format?: string; filename?: string; text?: string; msg?: string }>(
+    `/api/music/playlists/export?id=${encodeURIComponent(id)}&format=${format}`,
+  )
+}
+
+export function fetchDownloads() {
+  return req<{ ok: boolean; items: MusicDownload[]; bytesUsed?: number; quotaMb?: number }>('/api/music/downloads')
+}
+
+export function startDownload(body: {
+  url: string
+  title: string
+  artist?: string
+  ext?: string
+  trackId?: string
+  album?: string
+  coverUrl?: string
+  platform?: string
+  remoteId?: string
+}) {
   return req<{ ok: boolean; item?: MusicDownload; msg?: string }>('/api/music/downloads', {
     method: 'POST',
     body: JSON.stringify(body),
   })
+}
+
+export function startBatchDownloads(items: MusicTrack[]) {
+  return req<{ ok: boolean; queued?: number; msg?: string }>('/api/music/downloads', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  })
+}
+
+export function downloadAction(id: string, action: 'pause' | 'resume' | 'retry' | 'cancel') {
+  return req<{ ok: boolean; item?: MusicDownload; msg?: string }>('/api/music/downloads', {
+    method: 'POST',
+    body: JSON.stringify({ action, id }),
+  })
+}
+
+export function setDownloadQuota(quotaMb: number) {
+  return req<{ ok: boolean; items: MusicDownload[]; bytesUsed?: number; quotaMb?: number }>(
+    '/api/music/downloads/quota',
+    { method: 'POST', body: JSON.stringify({ quotaMb }) },
+  )
 }
 
 export function deleteDownload(id: string) {
@@ -373,6 +505,31 @@ export function deleteDownload(id: string) {
 
 export function downloadFileUrl(id: string) {
   return `${apiBase()}/api/music/downloads/file?id=${encodeURIComponent(id)}`
+}
+
+export interface MusicRecommend {
+  ok: boolean
+  basis: string[]
+  items: MusicTrack[]
+  msg?: string
+}
+
+export function fetchMusicRecommend() {
+  return req<MusicRecommend>('/api/music/recommend')
+}
+
+export interface MusicComment {
+  author: string
+  avatar?: string
+  content: string
+  liked?: number
+  time?: number
+}
+
+export function fetchMusicComments(platform: string, remoteId: string) {
+  return req<{ ok: boolean; items: MusicComment[]; msg?: string }>(
+    `/api/music/comments?platform=${encodeURIComponent(platform)}&remoteId=${encodeURIComponent(remoteId)}`,
+  )
 }
 
 export function fetchLxSources() {
@@ -470,8 +627,10 @@ export function fetchOnlineCharts(type = 'hot') {
   }>(`/api/music/online/charts?type=${encodeURIComponent(type)}`)
 }
 
-export function onlineResolve(track: MusicTrack, lxSourceId = '', quality = '') {
-  return req<{
+export async function onlineResolve(track: MusicTrack, lxSourceId = '', quality = '') {
+  const savedQuality =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('meow.music.quality') || '' : ''
+  const r = await req<{
     ok: boolean
     url?: string
     lyric?: string
@@ -488,6 +647,7 @@ export function onlineResolve(track: MusicTrack, lxSourceId = '', quality = '') 
   }>('/api/music/online/resolve', {
     method: 'POST',
     body: JSON.stringify({
+      id: track.id,
       platform: track.platform,
       remoteId: track.remoteId,
       title: track.title,
@@ -495,10 +655,12 @@ export function onlineResolve(track: MusicTrack, lxSourceId = '', quality = '') 
       album: track.album || '',
       previewUrl: track.previewUrl || '',
       extra: track.extra || {},
-      quality: quality || (track as { quality?: string }).quality || '',
+      quality: quality || (track as { quality?: string }).quality || savedQuality,
       lxSourceId,
     }),
   })
+  if (r.ok && r.url && r.url.startsWith('/')) r.url = `${apiBase()}${r.url}`
+  return r
 }
 
 /** 播放后补全在线曲目封面 / 歌词（不阻塞解析） */
@@ -522,6 +684,18 @@ export interface MusicResolverStatus {
   lxEnabled?: boolean
   order?: string[]
   builtinPlatforms?: string[]
+  health?: {
+    items?: {
+      key: string
+      ok: number
+      fail: number
+      consecutiveFailures: number
+      avgMs: number
+      cooling: boolean
+      coolRemainingMs: number
+      lastError?: string
+    }[]
+  }
   msg?: string
 }
 

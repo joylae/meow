@@ -42,6 +42,9 @@ export const musicPlayer = reactive({
   /** null = 本机播放；否则把播放输出路由到所选音响 */
   output: null as SpeakerDevice | null,
   outputState: 'idle' as OutputState,
+  playbackRate: 1,
+  sleepEndsAt: 0,
+  sleepRemainingMs: 0,
 })
 
 let audio: HTMLAudioElement | null = null
@@ -57,6 +60,71 @@ let remoteObservedPlaying = false
 let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null
 /** 小爱语音指令执行期间暂停远端状态轮询，避免后端打断小爱时把 Meow 播放误判为已结束而自动切歌。 */
 let voiceHold = false
+let fadeTimer: ReturnType<typeof setInterval> | null = null
+let pauseFadeTimer: ReturnType<typeof setTimeout> | null = null
+let sleepTick: ReturnType<typeof setInterval> | null = null
+
+function stopAudioFade() {
+  if (fadeTimer) {
+    clearInterval(fadeTimer)
+    fadeTimer = null
+  }
+}
+
+/** 本机音频淡入：从当前音量滑到目标音量，减少起播爆音与突兀感。 */
+function fadeAudioTo(target: number, ms = 260) {
+  stopAudioFade()
+  if (!audio) return
+  const from = audio.volume
+  const to = Math.max(0, Math.min(1, target))
+  const steps = Math.max(1, Math.round(ms / 30))
+  let i = 0
+  fadeTimer = setInterval(() => {
+    i++
+    if (!audio) {
+      stopAudioFade()
+      return
+    }
+    audio.volume = Math.max(0, Math.min(1, from + ((to - from) * i) / steps))
+    if (i >= steps) stopAudioFade()
+  }, 30)
+}
+
+async function finishSleepTimer() {
+  if (sleepTick) {
+    clearInterval(sleepTick)
+    sleepTick = null
+  }
+  musicPlayer.sleepEndsAt = 0
+  musicPlayer.sleepRemainingMs = 0
+  if (musicPlayer.playing) await togglePlay()
+}
+
+/** minutes=0 关闭定时；到时后停止/暂停当前播放（本机与音响输出都走同一 togglePlay）。 */
+export function setSleepTimer(minutes: number) {
+  if (sleepTick) {
+    clearInterval(sleepTick)
+    sleepTick = null
+  }
+  if (!minutes || minutes <= 0) {
+    musicPlayer.sleepEndsAt = 0
+    musicPlayer.sleepRemainingMs = 0
+    return
+  }
+  const ms = Math.max(1, minutes) * 60000
+  musicPlayer.sleepEndsAt = Date.now() + ms
+  musicPlayer.sleepRemainingMs = ms
+  sleepTick = setInterval(() => {
+    musicPlayer.sleepRemainingMs = Math.max(0, musicPlayer.sleepEndsAt - Date.now())
+    if (musicPlayer.sleepRemainingMs <= 0) void finishSleepTimer()
+  }, 1000)
+}
+
+export function setPlaybackRate(rate: number) {
+  const r = Math.max(0.5, Math.min(2, Number(rate) || 1))
+  musicPlayer.playbackRate = r
+  if (audio) audio.playbackRate = r
+}
 
 export function setVoiceHold(on: boolean) {
   voiceHold = !!on
@@ -127,6 +195,7 @@ function persist() {
         volume: musicPlayer.volume,
         repeat: musicPlayer.repeat,
         shuffle: musicPlayer.shuffle,
+        playbackRate: musicPlayer.playbackRate,
         output: musicPlayer.output,
       }),
     )
@@ -156,6 +225,7 @@ export function restoreMusicSession() {
       volume?: number
       repeat?: 'off' | 'one' | 'all'
       shuffle?: boolean
+      playbackRate?: number
       output?: SpeakerDevice | null
     }
     if (!s || !s.current) return
@@ -168,6 +238,7 @@ export function restoreMusicSession() {
     musicPlayer.volume = typeof s.volume === 'number' ? Math.min(1, Math.max(0, s.volume)) : 1
     musicPlayer.repeat = s.repeat === 'one' || s.repeat === 'all' ? s.repeat : 'off'
     musicPlayer.shuffle = !!s.shuffle
+    musicPlayer.playbackRate = typeof s.playbackRate === 'number' ? Math.max(0.5, Math.min(2, s.playbackRate)) : 1
     // 输出设备也恢复；恢复后保持暂停，首次点播放会继续推到该音响（设备离线时可在正在播放里切回本机）。
     if (s.output && typeof s.output === 'object' && s.output.id) {
       musicPlayer.output = s.output
@@ -561,8 +632,15 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
       return
     }
     a.src = playable.resolvedUrl || musicStreamUrl(playable)
+    a.playbackRate = musicPlayer.playbackRate
+    a.volume = 0
+    if (pauseFadeTimer) {
+      clearTimeout(pauseFadeTimer)
+      pauseFadeTimer = null
+    }
     a.load()
     await a.play()
+    fadeAudioTo(musicPlayer.volume, 260)
     musicPlayer.playing = true
     musicPlayer.loading = false
     if (!playable.online) void addHistory(playable.id, 0).catch(() => {})
@@ -574,6 +652,8 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
     musicPlayer.playing = false
     if (musicPlayer.output) musicPlayer.outputState = 'error'
     musicPlayer.error = e instanceof Error ? e.message : String(e)
+    // 首次自动播放被浏览器拦截时仍加载歌词/封面，用户点播放后无需重新打开播放台
+    if (musicPlayer.current?.id === track.id) void loadLyricsFor(musicPlayer.current)
   }
 }
 
@@ -628,11 +708,21 @@ export async function togglePlay() {
     return
   }
   if (a.paused) {
+    a.playbackRate = musicPlayer.playbackRate
+    a.volume = 0
     await a.play().catch((e) => {
       musicPlayer.error = e instanceof Error ? e.message : String(e)
     })
+    fadeAudioTo(musicPlayer.volume, 220)
   } else {
-    a.pause()
+    stopAudioFade()
+    fadeAudioTo(0, 120)
+    if (pauseFadeTimer) clearTimeout(pauseFadeTimer)
+    pauseFadeTimer = setTimeout(() => {
+      pauseFadeTimer = null
+      if (a && !a.paused) a.pause()
+      if (a) a.volume = musicPlayer.volume
+    }, 140)
   }
 }
 
@@ -720,6 +810,7 @@ export function setVolume(v: number) {
         })
     }, 260)
   } else {
+    stopAudioFade()
     const a = ensureAudio()
     if (a) a.volume = vol
   }

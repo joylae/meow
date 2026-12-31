@@ -324,10 +324,15 @@ public final class MusicLx {
         // 按用户配置顺序提交任务；实际并发执行，谁先返回可用地址用谁（先到先得）
         for (int oi = 0; oi < order.length(); oi++) {
             String provider = order.optString(oi, "");
-            if ("builtin".equals(provider) && builtinOn && MusicBuiltin.supports(platform)) {
+            if ("builtin".equals(provider) && builtinOn && MusicBuiltin.supports(platform)
+                    && !ResolverHealth.cooling("builtin")) {
                 jobs.add(new MusicBuiltin.Job("内置源", () -> {
+                    long t0 = System.currentTimeMillis();
                     JSONObject r = MusicBuiltin.resolve(pf, rid, reqBody);
-                    return r.optBoolean("ok", false) ? r : null;
+                    boolean ok = r.optBoolean("ok", false);
+                    ResolverHealth.record("builtin", ok, System.currentTimeMillis() - t0,
+                            ok ? "" : r.optString("msg", ""));
+                    return ok ? r : null;
                 }));
             } else if ("lx".equals(provider) && lxOn) {
                 for (int i = 0; i < candidates.length(); i++) {
@@ -335,11 +340,18 @@ public final class MusicLx {
                     if (s == null) continue;
                     final String sid = s.optString("id", "");
                     final String sname = s.optString("name", sid);
+                    final String healthKey = "lx:" + sid;
+                    if (ResolverHealth.cooling(healthKey)) continue;
                     jobs.add(new MusicBuiltin.Job("洛雪源·" + sname, () -> {
+                        long t0 = System.currentTimeMillis();
                         JSONObject r = lxCall(sid, "musicUrl", lxExtra);
-                        if (!r.optBoolean("ok", false)) return r;
-                        String url = extractUrl(r.opt("result"));
-                        if (url.isEmpty()) return MusicLibrary.err("empty_url", "返回地址为空");
+                        String url = r.optBoolean("ok", false) ? extractUrl(r.opt("result")) : "";
+                        boolean ok = r.optBoolean("ok", false) && !url.isEmpty();
+                        ResolverHealth.record(healthKey, ok, System.currentTimeMillis() - t0,
+                                ok ? "" : (url.isEmpty() && r.optBoolean("ok", false) ? "返回地址为空" : r.optString("msg", "")));
+                        if (!ok) {
+                            return r.optBoolean("ok", false) ? MusicLibrary.err("empty_url", "返回地址为空") : r;
+                        }
                         JSONObject out = MusicLibrary.ok("url", url).put("platform", pf);
                         out.put("lyric", "");
                         out.put("coverUrl", "");

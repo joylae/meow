@@ -6,6 +6,8 @@ export interface LyricWord {
 export interface LyricLine {
   timeMs: number
   text: string
+  /** 双语歌词：同一时间戳的第二行通常为翻译 */
+  translation?: string
   words?: LyricWord[]
 }
 
@@ -107,16 +109,37 @@ export function parseLyrics(raw: string): ParsedLyrics {
       entries.push(item)
     }
   }
-  entries.sort((a, b) => a.timeMs - b.timeMs || a.text.localeCompare(b.text))
-  // 同一时间同文本去重（一行多时间戳与重复行都可能产生）
+  // 稳定排序：仅按时间，相同时间保留原始行序（便于双语原文在前、翻译在后）
+  const ordered = entries
+    .map((line, index) => ({ line, index }))
+    .sort((a, b) => a.line.timeMs - b.line.timeMs || a.index - b.index)
+    .map((x) => x.line)
+  // 同一时间同文本去重；同一时间不同文本按双语歌词合并为 translation
   const dedup: LyricLine[] = []
-  for (const e of entries) {
+  for (const e of ordered) {
     const prev = dedup[dedup.length - 1]
-    if (prev && prev.timeMs === e.timeMs && prev.text === e.text) continue
+    if (prev && prev.timeMs === e.timeMs) {
+      if (prev.text === e.text) continue
+      if (!prev.translation) {
+        prev.translation = e.text
+        continue
+      }
+    }
     dedup.push(e)
   }
   out.lines = dedup
   return out
+}
+
+/** 逐字歌词当前高亮到第几个词（timeMs 之前最后一个词的索引）。 */
+export function findActiveWordIndex(words: LyricWord[] | undefined, timeMs: number): number {
+  if (!words || !words.length) return -1
+  let ans = -1
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].timeMs <= timeMs) ans = i
+    else break
+  }
+  return ans
 }
 
 export function findActiveLineIndex(lines: LyricLine[], timeMs: number): number {

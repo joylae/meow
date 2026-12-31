@@ -145,8 +145,90 @@ public final class SpeakerAudio {
         }
     }
 
+    /** 在线曲目转 MP3：ffmpeg 直接读 URL，缓存键用曲目 id + URL 哈希，供音响通过 /api/speaker/audio 拉取。 */
+    public static String ensureMp3Url(JSONObject track, String url) throws Exception {
+        String id = track == null ? "" : track.optString("id", "");
+        String key = "u-" + md5(id + "|" + url);
+        Path dir = DataPaths.dir("cache/speaker-audio");
+        Files.createDirectories(dir);
+        Path out = dir.resolve(key + ".mp3");
+        if (Files.isRegularFile(out) && Files.size(out) > 1024) return key;
+        String ff = Transcode.ffmpegPath();
+        if (ff.isEmpty()) throw new Exception("当前后端没有 ffmpeg，无法转码在线曲目；可安装 FFmpeg 插件或关闭兼容转码 MP3");
+        Path tmp = dir.resolve(key + ".tmp.mp3");
+        Files.deleteIfExists(tmp);
+        List<String> cmd = new ArrayList<String>();
+        cmd.add(ff);
+        cmd.add("-y");
+        cmd.add("-v");
+        cmd.add("error");
+        cmd.add("-i");
+        cmd.add(url);
+        cmd.add("-vn");
+        cmd.add("-acodec");
+        cmd.add("libmp3lame");
+        cmd.add("-b:a");
+        cmd.add("192k");
+        cmd.add("-f");
+        cmd.add("mp3");
+        cmd.add(tmp.toString());
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            p = pb.start();
+            final Process proc = p;
+            final StringBuilder log = new StringBuilder();
+            Thread drain = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        int n = 0;
+                        while ((line = r.readLine()) != null && n < 20) {
+                            log.append(line).append('\n');
+                            n++;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+            drain.setDaemon(true);
+            drain.start();
+            if (!p.waitFor(120, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                throw new Exception("在线音频转码超时（120 秒）");
+            }
+            if (p.exitValue() != 0 || !Files.isRegularFile(tmp) || Files.size(tmp) < 512) {
+                String detail = log.length() > 0 ? "：" + log.toString().trim() : "";
+                throw new Exception("在线音频转码失败（ffmpeg exit=" + p.exitValue() + "）" + detail);
+            }
+            try {
+                Files.move(tmp, out, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception e) {
+                Files.move(tmp, out, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return key;
+        } finally {
+            if (p != null && p.isAlive()) p.destroyForcibly();
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     /** 把缓存 MP3 以支持 Range 的方式写给音响（LAN 端只需要 ct 令牌）。 */
     public static void serve(platform.HttpExchange ex, String trackId) throws Exception {
+        if (trackId != null && trackId.startsWith("u-") && trackId.matches("^u-[a-f0-9]{8,64}$")) {
+            Path cached = DataPaths.dir("cache/speaker-audio").resolve(trackId + ".mp3");
+            if (Files.isRegularFile(cached)) {
+                writeFile(ex, cached.toFile(), "audio/mpeg");
+                return;
+            }
+            writeJson(ex, 404, "{\"ok\":false,\"code\":\"download_missing\",\"msg\":\"在线转码缓存不存在\"}");
+            return;
+        }
         JSONObject t = MusicLibrary.findTrack(trackId);
         if (t == null) {
             writeJson(ex, 404, "{\"ok\":false,\"code\":\"track_missing\",\"msg\":\"曲目不存在\"}");
