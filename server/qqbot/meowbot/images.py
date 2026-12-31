@@ -326,7 +326,7 @@ def context_image_relevant(
         if not llm.deployments(config, settings):
             return False, {"relevant": False, "reason": "no_model"}
         # 判定只看缩略图，降低上传耗时；真正回答仍用完整压缩图。
-        urls = media.fetch_image_data_urls(atts[:1], max_images=1, max_side=768)
+        urls = media.fetch_image_data_urls(atts[:1], max_images=1, max_side=512)
         if not urls:
             return False, {"relevant": False, "reason": "fetch_failed"}
         verdict = llm.classify_image_relevance(

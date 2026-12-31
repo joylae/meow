@@ -1086,7 +1086,7 @@ def classify_image_relevance(
         timeout=4,
         total_timeout=4.0,
         retry=False,
-        task="image",
+        task="image_relevance",
         accept_reasoning=True,
         require_image=True,
     )

@@ -515,9 +515,9 @@ if (document.readyState !== 'loading' && $('#global-form')) loadAll().catch(e =>
 
 /* 行内事件只能拿到全局函数，这里显式导出 */
 /* ---------- 模型场景路由（结构化编辑） ---------- */
-let ROUTES = {chat:'', image:'', judge:'', rewrite:'', gate:''};
+let ROUTES = {chat:'', image:'', image_relevance:'', judge:'', rewrite:'', gate:''};
 function routesNormalize(raw){
-  const out = {chat:'', image:'', judge:'', rewrite:'', gate:''};
+  const out = {chat:'', image:'', image_relevance:'', judge:'', rewrite:'', gate:''};
   let data = {};
   if (raw) { try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch(e) { data = {}; } }
   if (data && typeof data === 'object') {
@@ -529,7 +529,7 @@ function routesEditor(value, disabled){
   ROUTES = routesNormalize(value);
   const names = [];
   (LLM.providers || []).forEach(p => (p.models || []).forEach(m => { if (m.name && !names.includes(m.name)) names.push(m.name); }));
-  const labels = {chat:'日常问答', image:'看图问答', gate:'自动答门卫', judge:'语义复核', rewrite:'查询改写'};
+  const labels = {chat:'日常问答', image:'看图问答', image_relevance:'图片关联判定', gate:'自动答门卫', judge:'语义复核', rewrite:'查询改写'};
   const opts = names.map(n => `<option value="${esc(n)}"></option>`).join('');
   return `<div class="fbody col" data-routes>
     <datalist id="llm-route-models">${opts}</datalist>

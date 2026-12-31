@@ -403,7 +403,7 @@ class LlmRetryTest(unittest.TestCase):
         self.assertEqual(result["relevant"], True)
         self.assertEqual(result["confidence"], 0.9)
         self.assertEqual(result["model"], "vision")
-        self.assertEqual(calls[0]["task"], "image")
+        self.assertEqual(calls[0]["task"], "image_relevance")
         self.assertTrue(calls[0]["require_image"])
         self.assertEqual(calls[0]["total_timeout"], 4.0)
 

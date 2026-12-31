@@ -641,6 +641,24 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         judge.assert_called_once()
         fetch.assert_not_called()
 
+    async def test_welcome_bot_cached_image_is_ignored_without_judge(self):
+        engine = FakeEngine()
+
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"author": "welcomebot", "ts": time.time(), "attachment": {
+                    "content_type": "image/png", "url": "https://x/welcome.png",
+                    "local_path": "", "filename": "welcome.png", "size": 1,
+                }}], False)
+
+        auto = self.make(engine=engine, images_store=FakeImages())
+        auto.consider("g1", msg("m2", "片库怎么添加？", user="u1"))
+        with mock.patch("meowbot.images.context_image_relevant") as judge:
+            await asyncio.sleep(0.05)
+        judge.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(engine.calls[-1]["images"])
+
     async def test_pending_candidate_persists_context_attachments(self):
         class FakeImages:
             def context_images(self, group, current_author=""):

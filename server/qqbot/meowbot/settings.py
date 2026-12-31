@@ -298,7 +298,7 @@ def build_specs(config) -> dict[str, Spec]:
         Spec("llm_config", "模型与降级", "str", "", "llm", per_group=False,
              help="留空=沿用 .env 单模型；面板里用结构化编辑器改"),
         Spec("model_routes", "按场景路由模型", "str", "", "llm", per_group=False,
-             help='JSON，如 {"image":"模型A","judge":"模型B","rewrite":"模型C"}；未命中的场景走默认顺序'),
+             help='JSON，如 {"image":"模型A","image_relevance":"模型B","judge":"模型C","rewrite":"模型D"}；未命中的场景走默认顺序'),
         Spec("model_cooldown_sec", "模型失败冷却(秒)", "int", 180, "llm", per_group=False,
              minimum=0, maximum=86400,
              help="候选模型遇到限流/5xx/超时后冷却跳过多久；默认 180；网关给出明确恢复时间时以网关时间为准；0=关闭"),

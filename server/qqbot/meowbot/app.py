@@ -2336,12 +2336,25 @@ class MeowClient(botpy.Client):
                     cached_images, ambiguous = self.images.context_images(
                         group_id, current_author=member_id
                     )
+                    welcome_bot = ""
+                    try:
+                        if getattr(self, "settings", None) is not None:
+                            welcome_bot = str(
+                                self.settings.value("welcome_bot", group_id) or ""
+                            ).strip()
+                    except Exception:
+                        welcome_bot = ""
+                    if not welcome_bot:
+                        welcome_bot = str(getattr(self.config, "welcome_bot", "") or "")
                     own_atts: list = []
                     other_atts: list = []
                     if not ambiguous:
                         for item in cached_images:
+                            owner = str(item.get("author") or "")
+                            if owner == "bot" or (welcome_bot and owner == welcome_bot):
+                                continue
                             attachment = item["attachment"]
-                            if str(item.get("author") or "") == member_id:
+                            if owner == member_id:
                                 own_atts.append(attachment)
                             else:
                                 other_atts.append(attachment)

@@ -1082,6 +1082,10 @@ class AutoAnswerer:
 
         cached_context_attachments: list = []
         admin_used_cached = False
+        try:
+            welcome_bot = str(self.settings.value("welcome_bot", group) or "").strip()
+        except Exception:
+            welcome_bot = str(getattr(self.config, "welcome_bot", "") or "")
         if not text and not has_image:
             if not admin_mentioned:
                 return
@@ -1104,8 +1108,11 @@ class AutoAnswerer:
                     cached, ambiguous = find_images(group, current_author=author)
                     if not ambiguous:
                         for item in cached:
+                            owner = str(item.get("author") or "")
+                            if owner == "bot" or (welcome_bot and owner == welcome_bot):
+                                continue
                             attachment = item["attachment"]
-                            if str(item.get("author") or "") == author:
+                            if owner == author:
                                 cached_own.append(attachment)
                             else:
                                 cached_context_attachments.append(attachment)
@@ -1286,8 +1293,11 @@ class AutoAnswerer:
                 # 多张图无法判断时不猜，也不因此阻断普通文字问答。
                 cached = []
             for item in cached:
+                owner = str(item.get("author") or "")
+                if owner == "bot" or (welcome_bot and owner == welcome_bot):
+                    continue
                 attachment = item["attachment"]
-                if str(item.get("author") or "") == author:
+                if owner == author:
                     images_raw.append(attachment)
                 else:
                     # 他人截图不默认当上下文，等处理阶段做关联判定后再决定是否带上。
