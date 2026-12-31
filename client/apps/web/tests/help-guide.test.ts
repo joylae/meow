@@ -145,6 +145,16 @@ describe('场景化入口', () => {
     expect(read('views/SettingsView.vue')).toContain("openGuideDoc('https://upchr.github.io/meow/guide/source-pack')")
   })
 
+  it('设置页「外观」说明落到快速开始的外观小节', () => {
+    const ROOT = join(__dirname, '..', '..', '..', '..')
+    const doc = readFileSync(join(ROOT, 'site', 'docs', 'guide', 'quick-start.md'), 'utf8')
+    expect(read('views/SettingsView.vue')).toContain(
+      "openGuideDoc('https://upchr.github.io/meow/guide/quick-start#外观')",
+    )
+    expect(doc).toMatch(/^### 外观$/m)
+    expect(doc).toMatch(/\| 外观 \|.*\[外观\]\(#外观\)/)
+  })
+
   it('首页无站点空态有「先看使用指南」', () => {
     expect(read('views/HomeView.vue')).toContain("query: { help: '1' }")
   })

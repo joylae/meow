@@ -12049,7 +12049,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="shrink-0 text-[11px] text-accent transition hover:underline"
-          @click="openGuideDoc('https://upchr.github.io/meow/guide/quick-start#设置速查')"
+          @click="openGuideDoc('https://upchr.github.io/meow/guide/quick-start#外观')"
         >
           看《外观》说明
         </button>
