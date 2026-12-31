@@ -16,6 +16,9 @@ SRC="$ROOT/pyrt"
 OUT="$ROOT/build/plugins/pyrt"
 CACHE="$ROOT/build/.tmp/pyrt-dl"
 ARCH="${ARCH:-x86_64}"
+MIN_MACOS="${MIN_MACOS:-11.0}"
+case "$MIN_MACOS" in *.*) ;; *) MIN_MACOS="${MIN_MACOS}.0" ;; esac
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$MIN_MACOS}"
 
 [ -f "$SRC/pyrt.py" ] || { echo "缺 $SRC/pyrt.py" >&2; exit 1; }
 [ -d "$SRC/scripts/base" ] || { echo "缺 scripts/base" >&2; exit 1; }
@@ -24,12 +27,13 @@ ARCH="${ARCH:-x86_64}"
 rm -rf "$OUT"
 mkdir -p "$CACHE" "$OUT"
 
-# python-build-standalone 的架构名是 aarch64 / x86_64，与 ffmpeg-static 的
-# arm64 / x64 不同。实测（2026-12-01，1.3.8 arm64 腿）：传 arm64 进 grep 一条
-# 都匹配不到 → 静默跳过 pyrt，Release 里只剩 x64 的 pyrt.zip。
-PBS_ARCH="$ARCH"
-[ "$ARCH" = "arm64" ] && PBS_ARCH="aarch64"
-[ "$ARCH" = "x64" ] && PBS_ARCH="x86_64"
+# python-build-standalone 的架构名是 aarch64 / x86_64，pip --platform 用 arm64 / x86_64。
+# 实测（2026-12-01，1.3.8 arm64 腿）：传 arm64 进 grep 一条都匹配不到 → 静默跳过 pyrt。
+case "$ARCH" in
+    x86_64|x64)     PBS_ARCH="x86_64";  PIP_ARCH="x86_64"; EXPECT_ARCH="x86_64" ;;
+    arm64|aarch64)  PBS_ARCH="aarch64"; PIP_ARCH="arm64";  EXPECT_ARCH="arm64" ;;
+    *) echo "ARCH 只支持 x86_64 / arm64（收到：${ARCH}）" >&2; exit 2 ;;
+esac
 
 # 1) 内嵌 CPython（python-build-standalone，install_only 包）
 PY="$OUT/python/bin/python3"
@@ -46,19 +50,35 @@ if [ ! -x "$PY" ]; then
         [ -n "$ASSET" ] && URL="https://github.com/astral-sh/python-build-standalone/releases/download/$TAG/$ASSET"
     fi
     [ -n "$URL" ] || { echo "找不到 CPython 3.12 (${ARCH} → PBS ${PBS_ARCH}) 下载地址，可设 PBS_URL 指定" >&2; exit 1; }
-    TGZ="$CACHE/pbs.tar.gz"
+    # ★ 缓存文件名必须带架构：单 job 串行先跑 arm64 再跑 x86_64，共用 pbs.tar.gz 会让
+    #   x64 复用 arm64 压缩包（1.8.1 实测踩坑：x64 pyrt zip 里 python3 是 arm64）。
+    TGZ="$CACHE/pbs-${PBS_ARCH}.tar.gz"
     [ -f "$TGZ" ] || curl -L --fail --retry 3 -o "$TGZ" "$URL"
     rm -rf "$OUT/python"
     tar xzf "$TGZ" -C "$OUT"
     # install_only 包解出 python/ 目录
     [ -x "$PY" ] || { echo "解包后没有 python/bin/python3" >&2; exit 1; }
 fi
-echo "  python: $("$PY" -V 2>&1)"
+file -b "$PY" | grep -q "$EXPECT_ARCH" || {
+    echo "python3 架构不匹配：期望 ${EXPECT_ARCH}，实际 $(file -b "$PY")" >&2
+    exit 1
+}
+echo "  python: $("$PY" -V 2>&1) ($EXPECT_ARCH)"
 
-# 2) 依赖（vendor/，与解释器同架构）
+# 2) 依赖（vendor/，与解释器同架构且锁定最低系统版本 <= MIN_MACOS）
+#    在 macOS 15/26 上通过 Rosetta 跑 x86_64 python3 时，platform.mac_ver() 返回宿主
+#    版本，不传 --platform 会让 pip 下载需要 macOS 12+ 的 wheel；显式锁定 macosx_11_0_*。
+PY_VER=$("$PY" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+PY_ABI="cp$(printf '%s' "$PY_VER" | tr -d '.')"
+PIP_MACOS=$(printf '%s' "$MIN_MACOS" | tr '.' '_')
 rm -rf "$OUT/vendor"
 "$PY" -m pip install --no-cache-dir --disable-pip-version-check \
-    --target "$OUT/vendor" -r "$SRC/requirements.txt" 2>&1 | tail -3
+    --only-binary=:all: \
+    --platform "macosx_${PIP_MACOS}_${PIP_ARCH}" \
+    --python-version "$PY_VER" \
+    --implementation cp \
+    --abi "$PY_ABI" \
+    --target "$OUT/vendor" -r "$SRC/requirements.txt" 2>&1 | tail -5
 
 # 3) 加载器与契约：整棵 server/pyrt 复制，排除测试、私有源目录和缓存。
 #    scripts/py 是私有源内容，不进分发包；scripts/base 是基类契约。
@@ -111,8 +131,8 @@ cat > "$OUT/manifest.json" <<JSON
 }
 JSON
 
-# 5) 自检：三个最常被源脚本 import 的包
-PYTHONPATH="$OUT/vendor" "$PY" -c "import requests, bs4, Crypto; print('  vendor ok')"
+# 5) 自检：源脚本依赖的纯 Python 与 C 扩展包（含 lxml / pyquery）
+PYTHONPATH="$OUT/vendor" "$PY" -c "import requests, bs4, Crypto, lxml.etree, pyquery; print('  vendor ok')"
 
 SIZE=$(du -sm "$OUT" | cut -f1)
 echo "完成: $OUT (${SIZE}MB)"

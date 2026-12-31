@@ -42,7 +42,7 @@ if [ -n "$PREV" ]; then
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/drpy server/plugin-manifests/drpy.manifest.json server/build-payload-drpy-engines.ps1 deploy/payloads/drpy-engines.json)" ] && add drpy-engines
   [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/app/src/main/assets/node-payload-danmu.zip server/build-plugin-danmu.ps1 server/build-plugin-danmu-macos.sh server/danmu-payload-tool.mjs server/plugin-manifests/danmu-api.manifest.json deploy/payloads/danmu.json)" ] && add danmu
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/build-plugin-ffmpeg.ps1)" ] && add ffmpeg
-  [ -n "$(git diff --name-only "$PREV"..HEAD -- server/pyrt server/build-plugin-pyrt.ps1 server/plugin-manifests/pyrt.manifest.json deploy/payloads/pyrt.json)" ] && add pyrt
+  [ -n "$(git diff --name-only "$PREV"..HEAD -- server/pyrt server/build-plugin-pyrt.ps1 server/build-plugin-pyrt-macos.sh server/plugin-manifests/pyrt.manifest.json deploy/payloads/pyrt.json)" ] && add pyrt
   [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/runtime-node client/apps/tv/app/src/main/assets/node-payload-danmu.zip)" ] && add tv-node
   [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/runtime-python)" ] && add tv-python
 fi

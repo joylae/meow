@@ -69,6 +69,10 @@ jobs:
     runs-on: macos-15
     # 单 job 要覆盖两架构（原来每架构 60 分钟），留足余量。
     timeout-minutes: 120
+    # 锁定最低兼容系统版本为 macOS 11 Big Sur（覆盖 Intel macOS 11.7.x 与 Apple Silicon 首发线）
+    env:
+      MIN_MACOS: '11.0'
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
     # ★ 一个并发组：预热链（warm-cache-macos）与发版链共用这一个槽，
     #   天然串行 —— 不再出现「4 个 mac job 抢池 → 第二个被 15 分钟规则杀掉」。
     concurrency:
@@ -93,6 +97,8 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11.9.0
+      # 保持 Node 22：官方 darwin-x64 / arm64 二进制 minos=11.0（兼容 macOS 11 Big Sur）；
+      # Node 24+ 将最低系统抬高到 macOS 13.5，升级前需先评估老系统兼容性。
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -265,6 +271,13 @@ jobs:
           }
           EOF
 
+      - name: 校验插件架构与最低系统版本（arm64）
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=aarch64-apple-darwin MIN_MACOS="${MIN_MACOS}" \
+            sh client/apps/desktop/verify-macos.sh --plugins-only server/build/plugins
+
       - name: 打包插件 zip（arm64）
         shell: bash
         run: |
@@ -339,6 +352,13 @@ jobs:
             "autostart": false
           }
           EOF
+
+      - name: 校验插件架构与最低系统版本（x64）
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=x86_64-apple-darwin MIN_MACOS="${MIN_MACOS}" \
+            sh client/apps/desktop/verify-macos.sh --plugins-only server/build/plugins
 
       - name: 打包插件 zip（x64）
         shell: bash
@@ -437,9 +457,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             client/apps/desktop/src-tauri/target
-          key: pc-macos-cargo-${{ runner.os }}-both-${{ steps.rdep.outputs.hash }}
+          key: pc-macos-cargo-${{ runner.os }}-both-${{ env.MIN_MACOS }}-${{ steps.rdep.outputs.hash }}
           restore-keys: |
-            pc-macos-cargo-${{ runner.os }}-both-
+            pc-macos-cargo-${{ runner.os }}-both-${{ env.MIN_MACOS }}-
 
       # ★ 两架构**并行**构建 dmg（2026-12-03 新增）：
       #   tauri 的输出目录按 target 三元组隔离（target/<triple>/release/），

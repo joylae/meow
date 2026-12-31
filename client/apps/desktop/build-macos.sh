@@ -15,6 +15,12 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$ROOT/../../.." && pwd)
 ARCH="${ARCH:-x86_64}"
 SKIP_PLUGINS="${SKIP_PLUGINS:-0}"
+# 最低兼容系统版本：对齐 macOS 11 Big Sur（Intel 11.7.x 与 Apple Silicon 首发线；
+# Node 22 官方二进制 minos 也是 11.0）。显式导出 MACOSX_DEPLOYMENT_TARGET，
+# 避免在 macOS 15/26 构建机上编译 C/ObjC 依赖或插件时漂到宿主 SDK 版本。
+MIN_MACOS="${MIN_MACOS:-11.0}"
+export MIN_MACOS
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$MIN_MACOS}"
 
 # 兼容 units.json 的 args（--arch x86_64）与环境变量两种传法
 while [ $# -gt 0 ]; do
@@ -62,7 +68,7 @@ else
     echo "[2/4] 后端插件"
     [ -n "${JAVA_HOME:-}" ] || { echo "需要 JAVA_HOME（JDK 17）" >&2; exit 1; }
     if [ -x "$REPO/server/build-plugin-macos.sh" ]; then
-        sh "$REPO/server/build-plugin-macos.sh"
+        ARCH="$ARCH" MIN_MACOS="$MIN_MACOS" sh "$REPO/server/build-plugin-macos.sh"
     else
         echo "  未找到 server/build-plugin-macos.sh，跳过"
     fi
@@ -93,7 +99,8 @@ if [ "$DMG_MODE" = "hdiutil" ]; then
     APP=$(find "$ROOT/src-tauri/target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app' | head -1)
     [ -n "$APP" ] || { echo "找不到 .app" >&2; exit 1; }
     rm -f "$OUT"
-    hdiutil create -volname "Meow" -srcfolder "$APP" -ov -format UDZO "$OUT" >/dev/null
+    # 显式 -fs HFS+：macOS 26 上 hdiutil create 默认建 APFS，与 Tauri bundle_dmg 的 HFS+ 不一致
+    hdiutil create -volname "Meow" -fs HFS+ -srcfolder "$APP" -ov -format UDZO "$OUT" >/dev/null
     echo "  $OUT"
 else
     SRC=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' ! -name 'Meow-*' | head -1)
@@ -102,4 +109,11 @@ else
         echo "  $OUT"
     fi
 fi
-TARGET="$TARGET" sh "$ROOT/verify-macos.sh" --plugins "$REPO/server/build/plugins"
+# SKIP_PLUGINS=1（CI dmg 阶段）不顺带验 server/build/plugins：
+# 单 job 双架构里插件目录留的是最后跑完的 x64 产物，arm64 dmg 阶段误验会串架构；
+# CI 的两架构插件在各自打包 zip 前已通过 verify-macos.sh --plugins-only 单独门禁。
+if [ "$SKIP_PLUGINS" = "1" ]; then
+    TARGET="$TARGET" MIN_MACOS="$MIN_MACOS" sh "$ROOT/verify-macos.sh"
+else
+    TARGET="$TARGET" MIN_MACOS="$MIN_MACOS" sh "$ROOT/verify-macos.sh" --plugins "$REPO/server/build/plugins"
+fi
