@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -391,7 +392,7 @@ public final class MusicOnline {
         }
     }
 
-    private static JSONObject makeItem(String platform, String remoteId, String title, JSONArray artists,
+    static JSONObject makeItem(String platform, String remoteId, String title, JSONArray artists,
                                        String album, String cover, long durMs, String preview,
                                        boolean lxCapable, String sourceLabel, JSONObject extra,
                                        String mediaKind) throws Exception {
@@ -489,11 +490,13 @@ public final class MusicOnline {
                 JSONObject extra = new JSONObject();
                 extra.put("strMediaMid", mediaMid);
                 extra.put("mediaMid", mediaMid);
-                extra.put("albumMid", d.optString("albummid", ""));
+                String albumMid = d.optString("albummid", "");
+                extra.put("albumMid", albumMid);
                 if (d.has("songid")) extra.put("songId", d.optLong("songid", 0));
                 long dur = d.optLong("interval", 0) * 1000L;
+                String cover = albumMid.isEmpty() ? "" : "https://y.gtimg.cn/music/photo_new/T002R500x500M000" + albumMid + ".jpg";
                 out.put(makeItem("tx", mid, d.optString("songname", d.optString("songorig", "未知歌曲")), ar,
-                        d.optString("albumname", ""), "", dur, "", true,
+                        d.optString("albumname", ""), cover, dur, "", true,
                         "QQ 音乐", extra, "audio"));
             }
         }
@@ -521,13 +524,18 @@ public final class MusicOnline {
         }
     }
 
-    private static String httpGet(String url, String referer, int timeoutMs) throws Exception {
+    static String httpGet(String url, String referer, int timeoutMs) throws Exception {
+        return httpGet(url, referer, "", timeoutMs);
+    }
+
+    static String httpGet(String url, String referer, String cookie, int timeoutMs) throws Exception {
         HttpURLConnection c = (HttpURLConnection) Outbound.open(new URL(url));
         try {
             c.setConnectTimeout(Math.min(timeoutMs, 5000));
             c.setReadTimeout(timeoutMs);
             c.setRequestProperty("User-Agent", UA);
             if (referer != null && !referer.isEmpty()) c.setRequestProperty("Referer", referer);
+            if (cookie != null && !cookie.trim().isEmpty()) c.setRequestProperty("Cookie", safeCookie(cookie));
             int code = c.getResponseCode();
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String text = in == null ? "" : MusicLx.readText(in);
@@ -536,6 +544,39 @@ public final class MusicOnline {
         } finally {
             c.disconnect();
         }
+    }
+
+    /** 供外部歌单导入等只读接口复用（同走 Outbound 代理与超时策略）。 */
+    static String httpPostJson(String url, String referer, String origin, String body, int timeoutMs) throws Exception {
+        return httpPostJson(url, referer, origin, body, "", timeoutMs);
+    }
+
+    static String httpPostJson(String url, String referer, String origin, String body, String cookie, int timeoutMs) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) Outbound.open(new URL(url));
+        try {
+            c.setConnectTimeout(Math.min(timeoutMs, 5000));
+            c.setReadTimeout(timeoutMs);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (referer != null && !referer.isEmpty()) c.setRequestProperty("Referer", referer);
+            if (origin != null && !origin.isEmpty()) c.setRequestProperty("Origin", origin);
+            if (cookie != null && !cookie.trim().isEmpty()) c.setRequestProperty("Cookie", safeCookie(cookie));
+            byte[] bytes = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+            c.getOutputStream().write(bytes);
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            String text = in == null ? "" : MusicLx.readText(in);
+            if (code >= 400) throw new java.io.IOException("HTTP " + code);
+            return text;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static String safeCookie(String cookie) {
+        return cookie.replace("\r", "").replace("\n", "").trim();
     }
 
     private static String trim(String s, int n) {

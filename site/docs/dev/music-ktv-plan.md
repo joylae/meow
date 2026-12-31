@@ -801,3 +801,55 @@ interface KtvQueueEntry {
 - **GitHub 加速**：`Jars` 与 `ApiServer` 复用 `core.GitAccel`（新增 `normalizeProxies`），不再保留两套 GitHub host/前缀判断。
 - **死代码清理**：删除 `MusicRoutes` 中未使用的旧版在线搜索/解析/洛雪调用辅助方法，`/api/music/sources` 的 runtime 统一取 `MusicLx.runtimeInfo()`。
 - **保留边界**：`KtvLanBridge` 的局域网临时反向代理与 `CastLan` 投屏旁路因令牌模型、白名单路径和房间生命周期不同，暂不强行合并。
+
+### 16.12 主流音响插件与应用推音乐到音响（2026-12-31）
+
+> 目标：让 DLNA/UPnP 音响和小爱音箱成为 Meow 音乐服务的输出端；应用内「正在播放 → 输出」可一键把当前歌曲推给音响，后续队列切歌自动续推。
+
+- **后端插件路由 `routes/SpeakerRoutes.java`**（`/api/speaker/*` 只在回环主 API 暴露，不加入 LAN 白名单）：
+  - `GET /api/speaker/providers`：返回播放输出插件列表（`local` / `dlna` / `xiaomi`）与小爱登录状态；后续接入新品牌只需扩展 provider。
+  - `GET /api/speaker/discover?timeout=2600`：复用 `Cast.discover` 发现 `kind=dlna` 的 MediaRenderer（过滤掉猫窝自有 Cast 设备），叠加已登录的小爱设备列表；每台设备带 `provider` / `id` / `canVolume`。
+  - `POST /api/speaker/play`：输入 `{device, track}`；服务端重新解析曲目并生成 **LAN 令牌流地址**（本地曲库走只读 `/api/music/stream?id=...&ct=TOKEN`，在线曲目重新解析后用既有 `/api/proxy/stream?url=...&ct=TOKEN` 包一层），再把地址交给音响拉取，前端不传任意可代理 URL。
+  - `POST /api/speaker/control`：统一 `pause / resume / stop / seek / volume / getVolume / status`；`POST /api/speaker/status` 简化状态轮询。
+  - `GET/POST /api/speaker/xiaomi/{status,qr,logout,devices}` 与 `GET /api/speaker/diag`：小米扫码登录、设备列表与诊断。
+- **DLNA 投音（复用 `Cast` / `CastLan` / `Ssdp`）**：`Cast` 新增 `playAudio`（DIDL 使用 `object.item.audioItem.musicTrack` 与真实音频 MIME，不再用视频 `videoItem/video/*`）；解析设备描述时补齐 `RenderingControl` 地址，新增 `Cast.setVolume/getVolume`（设备无该服务时返回明确失败）。`CastLan` 白名单只增加只读 `/api/music/stream`（仍强制 `ct` 进程随机令牌），并新增 `lanUrl(peer,path)` 自动补令牌；`ApiServer` 通过 `CastLan.setStarter` 在首次需要音响流时按需启动 LAN 旁路。
+- **小爱音箱插件 `core/SpeakerXiaomi.java`**：
+  - **扫码登录**：用 `account.xiaomi.com` 的 `/pass/serviceLogin` + `/longPolling/loginUrl` 拿二维码内容与 `lp` 长轮询地址，后台等待米家 App 扫码；拿到 `passToken` 后再用 `serviceLogin?sid=micoapi` + `clientSign` 换 `micoapi` 的 `serviceToken`。二维码由前端复用 `utils/qr.qrSvg` 渲染，后端不生成图片。
+  - **设备与控制**：`api2.mina.mi.com/admin/v2/device_list` 拉小爱设备；`/remote/ubus` 下发 `player_play_url`（部分老型号走 `player_play_music`，失败自动回退另一条）、`player_play_operation`（pause/play/stop）、`player_set_volume`、`player_get_play_status`。
+  - **凭据**：只存本机数据目录 `speaker-xiaomi.json`（`DataPaths.restrictFile` 仅属主读写），日志与前端只暴露 `loggedIn` / 脱敏尾号；出站请求复用 `Outbound.open`（设置页代理）。不依赖 MIoT 的 RC4 加密信封，也不引入外部 Node/Python 依赖。
+- **前端输出路由（`stores/musicPlayer.ts`）**：新增 `output: SpeakerDevice | null` 与 `outputState`；`playTrack/nextTrack/prevTrack/togglePlay/seekToMs/setVolume/stopPlayer/removeQueueItem` 在选中音响时走远程控制，本机 `<audio>` 自动静音并由 `setInterval(1500ms)` 轮询音响状态。DLNA 使用设备回报的 `position/duration`；小爱缺少精确进度时用本地时钟估算，两者都在曲末自动切下一首/单曲循环。切回本机时恢复本机播放当前曲目。
+- **前端入口与 UI**：
+  - Now Playing 控制条新增「输出：本机 / 输出：设备名」按钮，点击弹出输出选择面板（本机 + DLNA + 小爱设备）；Now Playing 音量条在远程输出时联动音响音量；底部新增当前输出与状态（连接中/播放中/已暂停/已停止/失败）。
+  - 来源与设置新增「音响与输出」分组页签及两张卡片：DLNA 扫描/设为输出；小爱米家扫码登录（显示二维码、轮询登录状态、退出登录）及小爱设备列表。样式沿用现有 `card-panel` / `music-btn` / `music-modal` 与 TV 单环聚焦，不新增原生下拉。
+- **验证（2026-12-31）**：
+  - `server/host` `build.bat` → `BUILD OK`；`client/apps/web` `pnpm build`（vue-tsc + vite）通过。
+  - 新增 `smoke/speaker_smoke.py` 通过（`PASS speaker_smoke`）：起本机假 DLNA MediaRenderer，验证 `providers` → `discover` → 入库本地 mp3 → `speaker/play` 收到 `audioItem.musicTrack` / `audio/mpeg` DIDL（不含 `videoItem`）→ 捕获 LAN 流 URL 带 `ct` 拉流 200 且字节一致、无令牌/错令牌 403 → pause/status/seek/volume/getVolume/resume/stop 的 SOAP 动作齐全 → 小爱未登录 `needLogin` 与诊断接口正常。
+  - 真实小米账号接口只验证到「获取登录二维码」：`POST /api/speaker/xiaomi/qr` 返回 `status=waiting` 与有效 `loginUrl`（约 0.6s），未完成扫码与实机推流。
+- **已知限制 / 待实机验**：
+  - 小爱云端接口并非公开稳定协议，扫码换票、部分型号的 `player_play_music` 与状态字段需真实账号/小爱音箱实机验收；当前无实机凭据，扫码确认、设备列表、推流与停控仍未真机验证。
+  - 在线曲目解析到 HLS/DASH（视频流）时音响插件会直接返回明确错误；FLAC/M4A 等格式能否播放取决于音响解码能力，暂未加 FFmpeg 转 MP3 流。
+  - 小爱音箱不支持精确 seek（前端已提示）；DLNA 设备是否有 `RenderingControl` 决定能否远程调音量。
+  - 猫窝自有 Cast 设备（`kind=meow`）未纳入音响输出列表，视频投屏仍走既有 `/api/cast`。
+### 16.13 小爱语音指令接管与 TTS 回复（2026-12-31 第四轮）
+
+> 参考 Songloft `songloft-plugin-miot` 的 `src/conversation/monitor.ts`、`src/chat/speech.ts`、`src/playback/voice_resume.ts` 与 `docs/interrupt-answer.md`，以及 xiaomusic 的语音/队列实现。
+
+- **后端监听 `core/SpeakerVoice.java`**：常驻守护线程（`ApiServer` 启动时调用 `SpeakerVoice.start()`；未登录米家时只空闲等待）。轮询设备对话记录：普通硬件 GET `https://userprofile.mina.mi.com/device_profile/v2/conversation?source=dialogu&hardware=<hardware>&timestamp=<ms>&limit=5`（Cookie 带 `userId` / `serviceToken` / `yetAnotherServiceToken` / `cUserId` / `deviceId`）；M01 走 UBus `nlp_result_get`。首轮只建立服务端时间戳基线，不重放历史对话；记录按时间升序、`time > lastTs` 去重；读取失败不更新基线；`401/403` 复用 `SpeakerXiaomi.invalidateAuth()` 清凭据并提示重新扫码。配置写入数据目录 `speaker-voice.json`（默认开启，可在设置页关闭；关闭时清空队列）。
+- **指令识别 `SpeakerVoice.parseCommand`**：支持 `播放X / 点播X / 我想听X / 来一首X / 放一首X`（含“X的歌”歌手意图）、`播放本地歌曲X`、`暂停 / 暂停播放`、`继续 / 继续播放 / 接着放`、`下一首 / 换一首 / 切歌`、`上一首`、`停止播放 / 别放了`、`猫窝在播放什么 / 这是什么歌 / 谁唱的`；普通聊天不拦截。暂停/继续不打断小爱原生处理（只排队让前端幂等同步状态，避免清掉已加载的流），其它命中指令会打断小爱回答。最多处理最近 3 条新记录。
+- **接管小爱回答**：命中指令后调用 `SpeakerXiaomi.interrupt(deviceId)`：两轮 `player_play_operation` `pause → stop`，两轮间隔 600ms（对齐 Songloft 的中断策略，忽略单条失败）。仅当两个条件同时满足才处理：前端心跳在 15 秒内（避免 App 未打开时打断小爱后无人接管）；非点歌指令还要求 Meow 当前输出正是这台 `xiaomi` 设备且有当前曲目（避免别处聊天误控本机/DLNA 播放）。
+- **前端桥 `stores/musicVoice.ts`（全局挂在 `App.vue`）**：每 3 秒上报播放状态心跳（当前输出 provider/deviceId、是否有曲目、播放状态、歌名歌手、队列长度、位置）；每 700ms 拉取待执行事件并 ack，`seenIds` 防重复执行。事件处理：`play` 先本地曲库搜索再在线多源搜索（标题精确匹配 > 包含 > 歌手/分词匹配，分数相同优先本地；`localOnly` 只搜本地；`artistOnly` 按歌手匹配），随后 `setOutput(device,{attachOnly:true})` 切到正在对话的这台小爱并 `playTrack`；`next/prev/stop` 复用现有队列操作；`status` 与播放失败通过 `/api/speaker/voice/speak` 调 `SpeakerXiaomi.speakWait`（先 `mibrain/text_to_speech`，失败回退 `mediaplayer/player_play_tts`，按文本长度保底等待后轮询状态确认播报结束），播完后重推当前曲目（小爱无精确 seek，从头开始）。
+- **事件与接口**：`/api/speaker/voice/status`（GET 状态/最近指令/上次错误）、`/api/speaker/voice/config`（POST `{enabled}`）、`/api/speaker/voice/state`（POST 前端心跳）、`/api/speaker/voice/events`（GET 待执行事件，超过 12 秒的积压事件自动过期不补发）、`/api/speaker/voice/ack`（POST `{id,ok,result}`）、`/api/speaker/voice/speak`（POST `{device,text}`）。
+- **前端防误切保护**：`musicPlayer.ts` 新增 `setVoiceHold()`；语音事件执行期间暂停远端状态轮询，避免小爱被后端打断时被误判为自然播放结束而自动切歌。
+- **UI**：设置页「小爱音箱」卡片内新增「小爱语音指令」区：显示监听状态、开启/关闭按钮、最近指令与结果、上次错误、前端心跳提示；示例口令写进卡片说明。
+- **验证**：`server/host` `build.bat` 通过；`client/apps/web` `pnpm build` 通过；`smoke/speaker_smoke.py` 增加语音状态/心跳/事件/开关/缺设备 TTS/ack 接口断言并通过；临时 Java 单测 `VoiceParseTest` 覆盖 19 条解析与“非当前设备指令忽略/事件队列 ack”通过；`smoke/cast_smoke.py` 通过。
+- **已知限制 / 待实机验**：对话记录接口、打断和 TTS 只在开源协议层面验证，尚未用真实账号/小爱实机验收；小爱不同型号对话记录字段/状态码、以及“暂停/继续”原生播控行为可能差异；TTS 后当前曲目从头重播（未实现 Songloft 式精确锚点续播）；未实现 AI 问答、自定义口令与群组语音；音量仍由小爱原生调节，猫窝通过状态轮询同步显示。
+
+### 16.14 音响能力插件化与缺口补齐（2026-12-31 第五轮）
+
+- **外置音响插件桥**：新增 `core/SpeakerPlugins.java`，对齐 Meow 现有 sidecar 插件体系（同 drpy 的 `policy.json` 注入方式）：读取 `policy.speakerRuntime` 或环境变量 `MEOW_SPEAKER_RUNTIME`，统一转发 `GET /health|/providers|/discover` 与 `POST /play|/control|/status`。插件设备在宿主统一标记 `provider=plugin:<provider>`，推流时宿主生成带 `ct` 的 LAN 流地址交给插件；内置 DLNA/小爱继续作为零配置 provider，两者并存。契约文档见 `site/docs/dev/speaker-plugin.md`。
+- **局域网地址覆盖与诊断**：`speaker-config.json` 支持 `lanIp`，`CastLan.pickIp` 优先使用；`/api/speaker/config` GET/POST 读写；`/api/speaker/diag` 输出 `lan`（含候选 IP、配置 IP、实际 IP）与 `speakerPlugins` 状态；DLNA 卡片可在 UI 里固定本机 IP 或恢复自动选择。
+- **本地曲目兼容转码 MP3**：`core/SpeakerAudio.java` 复用 `Transcode.ffmpegPath()`，按需把本地非 MP3 曲目转成 `cache/speaker-audio/<md5>.mp3`；`/api/speaker/audio?id=...` 以 Range 方式提供，加入 `CastLan.allowed` 只读白名单（仍需 `ct` 令牌）。`speaker-config.json: audioMode=mp3` 时 `SpeakerRoutes.play` 改推转码流（仅本地曲目；在线曲目保持原逻辑，后续再接代理流转码）。
+- **小爱 token 自动刷新**：`SpeakerXiaomi.tryRefreshAuth()` 用保存的 `passToken + userId + deviceId` 走 `serviceLogin?sid=micoapi` + `clientSign` 换新 `serviceToken` 并写回；`ubus` / `device_list` 首次 401/auth 失败先刷新再重试一次，失败才清凭据要求扫码；`SpeakerVoice` 对话接口 401 同样先尝试刷新。
+- **输出设备持久化**：`musicPlayer` 会话写入 `output`，重启恢复后保持远程输出选择（仍保持暂停，首次播放再推到音响）。
+- **验证**：`server/host` build OK；`client/apps/web` build OK；`smoke/speaker_smoke.py` 新增覆盖外置插件发现/推流/控制/状态、`plugin:` provider 前缀还原、LAN 地址覆盖、audioMode 开关，以及有 ffmpeg 时把 WAV 转 MP3 并经 `/api/speaker/audio` 拉取（校验 MP3 头）；`smoke/cast_smoke.py` 通过；临时 Java `VoiceParseTest` 通过。
+- **仍待**：真实小爱账号扫码/语音/打断/TTS 实机验收；真实 DLNA 音响/电视验收；在线流转码、Songloft 式精确断点恢复、自定义口令/AI 问答/设备分组；外置插件仅有协议与假插件验证，尚无真实天猫精灵等生态插件包。

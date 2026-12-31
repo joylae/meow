@@ -73,6 +73,7 @@ const devSidebar = [
       { text: '配置系统', link: '/dev/config-system' },
       { text: '源运行时矩阵与内置引擎', link: '/dev/source-runtimes' },
       { text: '插件系统', link: '/dev/plugin-system' },
+      { text: '音响插件协议', link: '/dev/speaker-plugin' },
       { text: '插件生态统一规范', link: '/dev/plugin-ecosystem' },
     ],
   },

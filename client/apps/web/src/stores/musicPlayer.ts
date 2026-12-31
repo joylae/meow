@@ -6,7 +6,11 @@ import {
   musicStreamUrl,
   onlineResolve,
   saveLyrics,
+  speakerControl,
+  speakerPlay,
+  speakerStatus,
   type MusicTrack,
+  type SpeakerDevice,
 } from '@/api/music'
 
 export interface PlayableTrack extends MusicTrack {
@@ -17,6 +21,8 @@ export interface PlayableTrack extends MusicTrack {
   lyricSource?: string
   online?: boolean
 }
+
+export type OutputState = 'idle' | 'connecting' | 'playing' | 'paused' | 'stopped' | 'error'
 
 export const musicPlayer = reactive({
   current: null as PlayableTrack | null,
@@ -33,12 +39,28 @@ export const musicPlayer = reactive({
   error: '',
   ready: false,
   lyricLoading: false,
+  /** null = 本机播放；否则把播放输出路由到所选音响 */
+  output: null as SpeakerDevice | null,
+  outputState: 'idle' as OutputState,
 })
 
 let audio: HTMLAudioElement | null = null
 let loadingToken = 0
 let lastHistoryAt = 0
 let lastPersist = 0
+let remotePollTimer: ReturnType<typeof setInterval> | null = null
+let remotePollBusy = false
+let remoteTickAt = 0
+let remotePlayStartedAt = 0
+let remoteEndNotifiedFor = ''
+let remoteObservedPlaying = false
+let remoteVolumeTimer: ReturnType<typeof setTimeout> | null = null
+/** 小爱语音指令执行期间暂停远端状态轮询，避免后端打断小爱时把 Meow 播放误判为已结束而自动切歌。 */
+let voiceHold = false
+
+export function setVoiceHold(on: boolean) {
+  voiceHold = !!on
+}
 
 function ensureAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null
@@ -47,13 +69,16 @@ function ensureAudio(): HTMLAudioElement | null {
   audio.preload = 'metadata'
   audio.volume = musicPlayer.volume
   audio.addEventListener('play', () => {
+    if (musicPlayer.output) return
     musicPlayer.playing = true
     musicPlayer.error = ''
   })
   audio.addEventListener('pause', () => {
+    if (musicPlayer.output) return
     musicPlayer.playing = false
   })
   audio.addEventListener('timeupdate', () => {
+    if (musicPlayer.output) return
     musicPlayer.positionMs = Math.round((audio?.currentTime || 0) * 1000)
     maybePersist()
     const cur = musicPlayer.current
@@ -63,10 +88,12 @@ function ensureAudio(): HTMLAudioElement | null {
     }
   })
   audio.addEventListener('durationchange', () => {
+    if (musicPlayer.output) return
     const d = audio?.duration
     musicPlayer.durationMs = Number.isFinite(d) && d && d > 0 ? Math.round(d * 1000) : 0
   })
   audio.addEventListener('ended', () => {
+    if (musicPlayer.output) return
     if (musicPlayer.repeat === 'one') {
       if (audio) {
         audio.currentTime = 0
@@ -77,6 +104,7 @@ function ensureAudio(): HTMLAudioElement | null {
     void nextTrack(true)
   })
   audio.addEventListener('error', () => {
+    if (musicPlayer.output) return
     musicPlayer.playing = false
     musicPlayer.loading = false
     musicPlayer.error = '音频播放失败：格式不支持、文件丢失或链接已过期'
@@ -99,6 +127,7 @@ function persist() {
         volume: musicPlayer.volume,
         repeat: musicPlayer.repeat,
         shuffle: musicPlayer.shuffle,
+        output: musicPlayer.output,
       }),
     )
   } catch {
@@ -127,6 +156,7 @@ export function restoreMusicSession() {
       volume?: number
       repeat?: 'off' | 'one' | 'all'
       shuffle?: boolean
+      output?: SpeakerDevice | null
     }
     if (!s || !s.current) return
     musicPlayer.queue = Array.isArray(s.queue) ? s.queue.slice(0, 200) : [s.current]
@@ -138,6 +168,14 @@ export function restoreMusicSession() {
     musicPlayer.volume = typeof s.volume === 'number' ? Math.min(1, Math.max(0, s.volume)) : 1
     musicPlayer.repeat = s.repeat === 'one' || s.repeat === 'all' ? s.repeat : 'off'
     musicPlayer.shuffle = !!s.shuffle
+    // 输出设备也恢复；恢复后保持暂停，首次点播放会继续推到该音响（设备离线时可在正在播放里切回本机）。
+    if (s.output && typeof s.output === 'object' && s.output.id) {
+      musicPlayer.output = s.output
+      musicPlayer.outputState = 'idle'
+    } else {
+      musicPlayer.output = null
+      musicPlayer.outputState = 'idle'
+    }
     // 恢复会话保持暂停、不自动抢播；首次点击播放时再加载地址
   } catch {
     /* 损坏会话忽略 */
@@ -215,6 +253,276 @@ async function loadLyricsFor(track: PlayableTrack): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------ 音响输出（DLNA / 小爱）
+
+function speakerTrackPayload(track: PlayableTrack): MusicTrack {
+  return {
+    ...track,
+    artist: (track.artists || []).join(' / '),
+    online: !!track.online,
+    resolvedUrl: track.resolvedUrl || '',
+    resolvedExt: track.resolvedExt || track.ext || '',
+  } as MusicTrack
+}
+
+function stopLocalAudio() {
+  const a = audio
+  if (!a) return
+  try {
+    a.pause()
+    a.removeAttribute('src')
+    a.load()
+  } catch {
+    /* ignore */
+  }
+}
+
+function startRemotePoll() {
+  if (remotePollTimer || typeof window === 'undefined') return
+  remotePollTimer = window.setInterval(() => {
+    void pollRemote()
+  }, 1500)
+}
+
+function stopRemotePoll() {
+  if (remotePollTimer) {
+    clearInterval(remotePollTimer)
+    remotePollTimer = null
+  }
+  remotePollBusy = false
+}
+
+async function pollRemote() {
+  if (remotePollBusy) return
+  if (voiceHold) return
+  const out = musicPlayer.output
+  if (!out) {
+    stopRemotePoll()
+    return
+  }
+  remotePollBusy = true
+  try {
+    const r = await speakerStatus(out)
+    if (!musicPlayer.output || musicPlayer.output.id !== out.id) return
+    if (!r.ok) return
+    const now = Date.now()
+    const prev = remoteTickAt || now
+    // 音量以音响为准（用户用遥控器/语音/本机旋钮改过时同步回 UI）；正在拖动音量条时不覆盖。
+    if (typeof r.volume === 'number' && !remoteVolumeTimer) {
+      const v = Math.max(0, Math.min(1, r.volume / 100))
+      if (Math.abs(v - musicPlayer.volume) > 0.01) musicPlayer.volume = v
+    }
+    const hasDevicePos =
+      out.provider === 'dlna' && typeof r.position === 'number' && r.position >= 0 && typeof r.duration === 'number' && r.duration > 0
+    if (hasDevicePos) {
+      musicPlayer.positionMs = Math.round((r.position as number) * 1000)
+      musicPlayer.durationMs = Math.round((r.duration as number) * 1000)
+    } else if (musicPlayer.playing) {
+      musicPlayer.positionMs += Math.max(0, now - prev)
+    }
+    remoteTickAt = now
+
+    const startedFor = now - remotePlayStartedAt
+    if (out.provider === 'dlna') {
+      if (r.state === 'playing') {
+        remoteObservedPlaying = true
+        musicPlayer.outputState = 'playing'
+      } else if (r.state === 'paused') {
+        musicPlayer.outputState = 'paused'
+      } else if (r.state === 'buffering') {
+        musicPlayer.outputState = 'connecting'
+      } else if (r.state === 'stopped' && musicPlayer.playing) {
+        if (remoteObservedPlaying && startedFor > 2500) {
+          void handleRemoteEnded()
+          return
+        }
+        if (!remoteObservedPlaying && startedFor > 10000) {
+          musicPlayer.playing = false
+          musicPlayer.outputState = 'error'
+          musicPlayer.error = 'DLNA 音响没有开始播放，请确认设备在线且与本机处于同一 Wi-Fi'
+          return
+        }
+      }
+      if (!remoteObservedPlaying && startedFor > 10000) {
+        musicPlayer.playing = false
+        musicPlayer.outputState = 'error'
+        musicPlayer.error = 'DLNA 音响没有响应播放请求，请重新扫描设备后再试'
+        return
+      }
+    } else {
+      if (r.state === 'playing') {
+        remoteObservedPlaying = true
+        if (!musicPlayer.playing) {
+          musicPlayer.playing = true
+          remoteTickAt = now
+          remotePlayStartedAt = now
+        }
+        musicPlayer.outputState = 'playing'
+      } else if (r.state === 'paused') {
+        // 小爱只有 0/1 两态：在确实起播过之后变为 0，可能是暂停或播完；暂停时同步 UI。
+        if (remoteObservedPlaying && musicPlayer.playing && musicPlayer.positionMs < Math.max(0, musicPlayer.durationMs - 1000)) {
+          musicPlayer.playing = false
+          musicPlayer.outputState = 'paused'
+        }
+      }
+      if (!remoteObservedPlaying && startedFor > 12000) {
+        musicPlayer.playing = false
+        musicPlayer.outputState = 'error'
+        musicPlayer.error = '小爱音箱没有开始播放，请确认设备在线且能访问本机局域网地址'
+        return
+      }
+    }
+    const dur = musicPlayer.durationMs
+    if (musicPlayer.playing && dur > 0 && musicPlayer.positionMs >= dur - 600) {
+      void handleRemoteEnded()
+    }
+  } catch {
+    /* 单次轮询失败忽略，下一次继续 */
+  } finally {
+    remotePollBusy = false
+  }
+}
+
+async function handleRemoteEnded() {
+  const cur = musicPlayer.current
+  if (!cur || !musicPlayer.output) return
+  if (remoteEndNotifiedFor === cur.id) return
+  remoteEndNotifiedFor = cur.id
+  if (musicPlayer.repeat === 'one') {
+    await playTrack(cur)
+    return
+  }
+  await nextTrack(true)
+}
+
+async function playOnRemote(out: SpeakerDevice, playable: PlayableTrack, token: number) {
+  musicPlayer.loading = true
+  musicPlayer.outputState = 'connecting'
+  const r = await speakerPlay(out, speakerTrackPayload(playable))
+  if (token !== loadingToken) return
+  if (!r.ok) throw new Error(r.msg || '音响播放失败')
+  musicPlayer.loading = false
+  musicPlayer.playing = true
+  musicPlayer.outputState = 'playing'
+  musicPlayer.positionMs = 0
+  remoteTickAt = Date.now()
+  remotePlayStartedAt = Date.now()
+  remoteEndNotifiedFor = ''
+  remoteObservedPlaying = false
+  startRemotePoll()
+}
+
+/**
+ * 切换播放输出：传 null 回本机；传音响设备则把当前曲目推过去。
+ * 只切设备不会打断当前正在进行的本地播放（停本机 → 推音响）。
+ */
+export async function setOutput(device: SpeakerDevice | null, opts: { attachOnly?: boolean } = {}) {
+  const attachOnly = !!opts.attachOnly
+  const prev = musicPlayer.output
+  const same = (prev?.provider || '') === (device?.provider || '') && (prev?.id || '') === (device?.id || '')
+  if (same) {
+    if (attachOnly) return
+    return
+  }
+  const cur = musicPlayer.current
+  const wasPlaying = musicPlayer.playing
+  const pos = musicPlayer.positionMs
+  musicPlayer.output = device
+  musicPlayer.outputState = device ? 'connecting' : 'idle'
+  musicPlayer.error = ''
+  remoteEndNotifiedFor = ''
+  remoteObservedPlaying = false
+  persist()
+  if (prev && (!device || prev.id !== device.id)) {
+    void speakerControl(prev, 'stop').catch(() => {})
+  }
+  if (remoteVolumeTimer) {
+    clearTimeout(remoteVolumeTimer)
+    remoteVolumeTimer = null
+  }
+  if (!device) {
+    stopRemotePoll()
+    musicPlayer.loading = false
+    const a = ensureAudio()
+    if (!cur || !a) {
+      musicPlayer.playing = false
+      return
+    }
+    const token = ++loadingToken
+    musicPlayer.loading = true
+    try {
+      const playable = await resolvePlayable(cur)
+      if (token !== loadingToken) return
+      musicPlayer.current = playable
+      a.src = playable.resolvedUrl || musicStreamUrl(playable)
+      a.load()
+      const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : (playable.durationMs || 0) / 1000
+      const sec = Math.max(0, Math.min(dur || pos / 1000, pos / 1000))
+      try {
+        a.currentTime = sec
+      } catch {
+        /* metadata 未就绪时忽略 */
+      }
+      musicPlayer.loading = false
+      musicPlayer.positionMs = Math.round(sec * 1000)
+      if (wasPlaying) {
+        await a.play()
+        musicPlayer.playing = true
+      } else {
+        musicPlayer.playing = false
+      }
+    } catch (e) {
+      musicPlayer.loading = false
+      musicPlayer.playing = false
+      musicPlayer.error = e instanceof Error ? e.message : String(e)
+    }
+    return
+  }
+
+  // 切到音响：停掉本机音频，避免双声道同时响
+  stopLocalAudio()
+  stopRemotePoll()
+  musicPlayer.playing = false
+  if (attachOnly) {
+    // 只把输出设备挂到目标音响，不重推当前曲目；调用方随后会 playTrack 新曲目（语音点歌）。
+    musicPlayer.loading = false
+    musicPlayer.outputState = 'idle'
+    return
+  }
+  if (!cur || !wasPlaying) {
+    musicPlayer.loading = false
+    musicPlayer.outputState = 'idle'
+    return
+  }
+  const token = ++loadingToken
+  musicPlayer.loading = true
+  try {
+    const playable = token === loadingToken ? await resolvePlayable(cur) : cur
+    if (token !== loadingToken) return
+    await playOnRemote(device, playable, token)
+    if (token !== loadingToken) return
+    musicPlayer.current = playable
+    musicPlayer.durationMs = playable.durationMs || musicPlayer.durationMs || 0
+    musicPlayer.positionMs = pos > 500 ? pos : 0
+    if (pos > 500 && device.provider === 'dlna') {
+      void speakerControl(device, 'seek', { seconds: Math.round(pos / 1000) }).catch(() => {})
+    } else if (pos > 500 && device.provider === 'xiaomi') {
+      musicPlayer.positionMs = 0
+    }
+    if (!playable.online) void addHistory(playable.id, 0).catch(() => {})
+    persist()
+    void loadLyricsFor(playable)
+  } catch (e) {
+    if (token !== loadingToken) return
+    musicPlayer.loading = false
+    musicPlayer.playing = false
+    musicPlayer.outputState = 'error'
+    musicPlayer.error = e instanceof Error ? e.message : String(e)
+  }
+}
+
+// ------------------------------------------------------------ 播放控制
+
 export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], index?: number) {
   const a = ensureAudio()
   if (!a) return
@@ -239,12 +547,24 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
     musicPlayer.current = playable
     musicPlayer.positionMs = 0
     musicPlayer.durationMs = playable.durationMs || 0
+    lastHistoryAt = Date.now()
+    if (musicPlayer.output) {
+      const out = musicPlayer.output
+      stopLocalAudio()
+      remoteEndNotifiedFor = ''
+      remoteObservedPlaying = false
+      await playOnRemote(out, playable, token)
+      if (token !== loadingToken) return
+      if (!playable.online) void addHistory(playable.id, 0).catch(() => {})
+      persist()
+      void loadLyricsFor(playable)
+      return
+    }
     a.src = playable.resolvedUrl || musicStreamUrl(playable)
     a.load()
     await a.play()
     musicPlayer.playing = true
     musicPlayer.loading = false
-    lastHistoryAt = Date.now()
     if (!playable.online) void addHistory(playable.id, 0).catch(() => {})
     persist()
     void loadLyricsFor(playable)
@@ -252,19 +572,63 @@ export async function playTrack(track: PlayableTrack, queue?: PlayableTrack[], i
     if (token !== loadingToken) return
     musicPlayer.loading = false
     musicPlayer.playing = false
+    if (musicPlayer.output) musicPlayer.outputState = 'error'
     musicPlayer.error = e instanceof Error ? e.message : String(e)
   }
 }
 
-export function togglePlay() {
+export async function togglePlay() {
   const a = ensureAudio()
   if (!a || !musicPlayer.current) return
+  const out = musicPlayer.output
+  if (out) {
+    if (musicPlayer.loading) return
+    if (musicPlayer.playing) {
+      const prevState = musicPlayer.outputState
+      musicPlayer.playing = false
+      musicPlayer.outputState = 'paused'
+      try {
+        const r = await speakerControl(out, 'pause')
+        if (!r.ok) {
+          musicPlayer.playing = true
+          musicPlayer.outputState = prevState
+          musicPlayer.error = r.msg || '暂停音响失败'
+        }
+      } catch (e) {
+        musicPlayer.playing = true
+        musicPlayer.outputState = prevState
+        musicPlayer.error = e instanceof Error ? e.message : String(e)
+      }
+      return
+    }
+    if (musicPlayer.outputState === 'paused' && musicPlayer.positionMs > 0) {
+      musicPlayer.playing = true
+      musicPlayer.outputState = 'playing'
+      remoteTickAt = Date.now()
+      remotePlayStartedAt = Date.now()
+      try {
+        const r = await speakerControl(out, 'resume')
+        if (!r.ok) {
+          musicPlayer.playing = false
+          musicPlayer.outputState = 'paused'
+          musicPlayer.error = r.msg || '继续播放音响失败'
+        }
+      } catch (e) {
+        musicPlayer.playing = false
+        musicPlayer.outputState = 'paused'
+        musicPlayer.error = e instanceof Error ? e.message : String(e)
+      }
+      return
+    }
+    await playTrack(musicPlayer.current)
+    return
+  }
   if (!a.src) {
-    void playTrack(musicPlayer.current)
+    await playTrack(musicPlayer.current)
     return
   }
   if (a.paused) {
-    void a.play().catch((e) => {
+    await a.play().catch((e) => {
       musicPlayer.error = e instanceof Error ? e.message : String(e)
     })
   } else {
@@ -291,6 +655,7 @@ export async function nextTrack(auto = false) {
   const idx = nextIndex(auto)
   if (idx < 0) {
     musicPlayer.playing = false
+    if (musicPlayer.output) musicPlayer.outputState = 'stopped'
     return
   }
   await playTrack(musicPlayer.queue[idx], musicPlayer.queue, idx)
@@ -305,6 +670,25 @@ export async function prevTrack() {
 }
 
 export function seekToMs(ms: number) {
+  const out = musicPlayer.output
+  if (out) {
+    if (out.provider === 'xiaomi') {
+      musicPlayer.error = '小爱音箱暂不支持拖动进度，可切歌或暂停/继续'
+      return
+    }
+    const dur = musicPlayer.durationMs / 1000
+    const sec = Math.max(0, Math.min(dur || Number.MAX_SAFE_INTEGER, ms / 1000))
+    musicPlayer.positionMs = Math.round(sec * 1000)
+    remoteTickAt = Date.now()
+    void speakerControl(out, 'seek', { seconds: Math.round(sec) })
+      .then((r) => {
+        if (!r.ok) musicPlayer.error = r.msg || '音响拖动进度失败'
+      })
+      .catch((e) => {
+        musicPlayer.error = e instanceof Error ? e.message : String(e)
+      })
+    return
+  }
   const a = ensureAudio()
   if (!a || !musicPlayer.current) return
   const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : musicPlayer.durationMs / 1000
@@ -320,8 +704,25 @@ export function seekToMs(ms: number) {
 export function setVolume(v: number) {
   const vol = Math.max(0, Math.min(1, v))
   musicPlayer.volume = vol
-  const a = ensureAudio()
-  if (a) a.volume = vol
+  const out = musicPlayer.output
+  if (out) {
+    if (remoteVolumeTimer) clearTimeout(remoteVolumeTimer)
+    remoteVolumeTimer = setTimeout(() => {
+      remoteVolumeTimer = null
+      const dev = musicPlayer.output
+      if (!dev) return
+      void speakerControl(dev, 'volume', { volume: Math.round(musicPlayer.volume * 100) })
+        .then((r) => {
+          if (!r.ok) musicPlayer.error = r.msg || '音响调音量失败'
+        })
+        .catch((e) => {
+          musicPlayer.error = e instanceof Error ? e.message : String(e)
+        })
+    }, 260)
+  } else {
+    const a = ensureAudio()
+    if (a) a.volume = vol
+  }
   persist()
 }
 
@@ -366,8 +767,14 @@ export function removeQueueItem(idx: number) {
     musicPlayer.index = Math.min(idx, musicPlayer.queue.length - 1)
     musicPlayer.current = musicPlayer.queue[musicPlayer.index]
     musicPlayer.playing = false
-    const a = ensureAudio()
-    if (a) a.pause()
+    if (musicPlayer.output) {
+      const out = musicPlayer.output
+      musicPlayer.outputState = 'stopped'
+      void speakerControl(out, 'stop').catch(() => {})
+    } else {
+      const a = ensureAudio()
+      if (a) a.pause()
+    }
   } else if (idx < musicPlayer.index) {
     musicPlayer.index -= 1
   }
@@ -375,6 +782,12 @@ export function removeQueueItem(idx: number) {
 }
 
 export function stopPlayer() {
+  const out = musicPlayer.output
+  if (out) {
+    void speakerControl(out, 'stop').catch(() => {})
+    stopRemotePoll()
+    musicPlayer.outputState = 'idle'
+  }
   const a = ensureAudio()
   if (a) {
     a.pause()

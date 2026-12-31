@@ -67,6 +67,8 @@ public final class Cast {
         public String controlUrl = "";
         /** ConnectionManager 控制地址（查 GetProtocolInfo；有些设备没有）。 */
         public String connControlUrl = "";
+        /** RenderingControl 控制地址（音响音量控制；有些设备没有）。 */
+        public String renderingControlUrl = "";
         /** 设备稳定标识；controlUrl 跨重启会变，UDN 不会。 */
         public String udn = "";
         public String type = "";
@@ -189,6 +191,7 @@ public final class Cast {
             d.udn = between(xml, "<UDN>", "</UDN>");
             d.controlUrl = serviceControlUrl(xml, d.location, "urn:schemas-upnp-org:service:AVTransport:");
             d.connControlUrl = serviceControlUrl(xml, d.location, "urn:schemas-upnp-org:service:ConnectionManager:");
+            d.renderingControlUrl = serviceControlUrl(xml, d.location, "urn:schemas-upnp-org:service:RenderingControl:");
             d.type = "AVTransport";
         } catch (Exception ignored) {
         }
@@ -229,7 +232,21 @@ public final class Cast {
      * 队列里原来那条（或什么都不播）。
      */
     public static JSONObject play(Device d, String mediaUrl, String title) throws Exception {
-        String meta = didl(mediaUrl, title);
+        return playWithMeta(d, mediaUrl, didl(mediaUrl, title));
+    }
+
+    /**
+     * 音频投送到 DLNA 音响：元数据用 {@code audioItem.musicTrack} 与真实音频 MIME。
+     *
+     * <p>不要复用视频的 {@code videoItem/video/*}：不少功放/音箱会按 class
+     * 和 protocolInfo 过滤，视频元数据会被当成"不可播放的源"直接忽略。
+     */
+    public static JSONObject playAudio(Device d, String mediaUrl, String title,
+                                        String artist, String mime) throws Exception {
+        return playWithMeta(d, mediaUrl, didlAudio(mediaUrl, title, artist, mime));
+    }
+
+    private static JSONObject playWithMeta(Device d, String mediaUrl, String meta) throws Exception {
         JSONObject r = new JSONObject();
         LAST_ERROR.remove();
         String setBody = soapEnvelope("AVTransport", "SetAVTransportURI",
@@ -311,6 +328,37 @@ public final class Cast {
         return out;
     }
 
+    /** 音响音量（RenderingControl.SetVolume，0-100）。设备没有该服务时返回明确失败。 */
+    public static JSONObject setVolume(Device d, int volume) throws Exception {
+        if (d.renderingControlUrl == null || d.renderingControlUrl.isEmpty()) {
+            return new JSONObject().put("ok", false).put("msg", "该设备没有 RenderingControl 服务，暂不支持远程调音量");
+        }
+        int v = Math.max(0, Math.min(100, volume));
+        String resp = soap(d, d.renderingControlUrl,
+                soapEnvelope("RenderingControl", "SetVolume",
+                        "<InstanceID>0</InstanceID><Channel>Master</Channel>"
+                                + "<DesiredVolume>" + v + "</DesiredVolume>"));
+        return new JSONObject().put("ok", resp != null).put("volume", v);
+    }
+
+    public static JSONObject getVolume(Device d) throws Exception {
+        if (d.renderingControlUrl == null || d.renderingControlUrl.isEmpty()) {
+            return new JSONObject().put("ok", false);
+        }
+        String resp = soap(d, d.renderingControlUrl,
+                soapEnvelope("RenderingControl", "GetVolume",
+                        "<InstanceID>0</InstanceID><Channel>Master</Channel>"));
+        JSONObject r = new JSONObject().put("ok", resp != null);
+        if (resp != null) {
+            String v = between(resp, "<CurrentVolume>", "</CurrentVolume>");
+            try {
+                r.put("volume", Integer.parseInt(v.trim()));
+            } catch (Exception ignored) {
+            }
+        }
+        return r;
+    }
+
     /** 查接收端支持的 MIME（ConnectionManager.GetProtocolInfo）。设备没有该服务时返回空表。 */
     public static JSONArray protocols(Device d) throws Exception {
         JSONArray out = new JSONArray();
@@ -346,6 +394,7 @@ public final class Cast {
             o.put("location", d.location);
             o.put("controlUrl", d.controlUrl);
             if (!d.connControlUrl.isEmpty()) o.put("connControlUrl", d.connControlUrl);
+            if (!d.renderingControlUrl.isEmpty()) o.put("renderingControlUrl", d.renderingControlUrl);
             if (!d.udn.isEmpty()) o.put("udn", d.udn);
             o.put("type", d.type);
             o.put("kind", d.kind);
@@ -364,6 +413,7 @@ public final class Cast {
         d.location = o.optString("location", "");
         d.controlUrl = o.optString("controlUrl", "");
         d.connControlUrl = o.optString("connControlUrl", "");
+        d.renderingControlUrl = o.optString("renderingControlUrl", "");
         d.udn = o.optString("udn", "");
         d.type = o.optString("type", "");
         d.kind = o.optString("kind", "dlna");
@@ -452,6 +502,24 @@ public final class Cast {
                 + "<dc:title>" + xmlEscape(t) + "</dc:title>"
                 + "<upnp:class>object.item.videoItem</upnp:class>"
                 + "<res protocolInfo=\"http-get:*:video/*:*\">" + xmlEscape(url) + "</res>"
+                + "</item></DIDL-Lite>";
+    }
+
+    /** 音频 DIDL-Lite：class / protocolInfo 都按音频描述，避免功放按视频元数据过滤。 */
+    private static String didlAudio(String url, String title, String artist, String mime) {
+        String t = title == null ? "" : title;
+        String a = artist == null ? "" : artist;
+        String m = (mime == null || mime.isEmpty()) ? "audio/mpeg" : mime;
+        return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
+                + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+                + "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
+                + "<item id=\"music-1\" parentID=\"-1\" restricted=\"1\">"
+                + "<dc:title>" + xmlEscape(t) + "</dc:title>"
+                + (a.isEmpty() ? "" : "<dc:creator>" + xmlEscape(a) + "</dc:creator>"
+                        + "<upnp:artist>" + xmlEscape(a) + "</upnp:artist>")
+                + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+                + "<res protocolInfo=\"http-get:*:" + xmlEscape(m) + ":*\">"
+                + xmlEscape(url) + "</res>"
                 + "</item></DIDL-Lite>";
     }
 

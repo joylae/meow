@@ -15,6 +15,7 @@ import DesktopTopChrome from '@/components/layout/DesktopTopChrome.vue'
 import ResizeHandles from '@/components/layout/ResizeHandles.vue'
 import MobileTabBar from '@/components/layout/MobileTabBar.vue'
 import MusicMiniBar from '@/components/music/MusicMiniBar.vue'
+import { startMusicVoiceBridge, stopMusicVoiceBridge } from '@/stores/musicVoice'
 import AiPanel from '@/components/ai/AiPanel.vue'
 import { isLightWallpaper } from '@/stores/wallpapers'
 import TvActionSheet from '@/components/common/TvActionSheet.vue'
@@ -216,6 +217,8 @@ function syncWallpaperAttr(on: boolean) {
 }
 
 onMounted(async () => {
+  // 小爱语音指令桥：全局轮询后端语音事件，这样在首页/其它页面也能用语音点歌。
+  startMusicVoiceBridge()
   // 内核网络进程被回收时（图片全碎 + 按钮无反应）弹恢复横幅
   window.addEventListener('meow:net-unhealthy', onNetUnhealthy)
   // 切后台回前台：给挂起恢复的请求失败一个宽限期，别误报「后端连接中断」
@@ -775,6 +778,7 @@ function uninstallTvBackHandler() {
 
 
 onBeforeUnmount(() => {
+  stopMusicVoiceBridge()
   window.removeEventListener('meow:net-unhealthy', onNetUnhealthy)
   document.removeEventListener('visibilitychange', onAppVisibility)
   if (netShowTimer !== undefined) window.clearTimeout(netShowTimer)

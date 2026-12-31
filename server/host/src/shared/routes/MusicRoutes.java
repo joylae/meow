@@ -2,6 +2,7 @@ package routes;
 
 import core.DataPaths;
 import core.GitAccel;
+import core.MusicAccounts;
 import core.MusicBuiltin;
 import core.MusicLibrary;
 import core.MusicLog;
@@ -33,6 +34,11 @@ public final class MusicRoutes {
     public static void handle(HttpExchange ex) throws Exception {
         String path = ex.getRequestURI().getPath();
         String method = ex.getRequestMethod();
+        // 音响端（尤其小爱 LX06）对没有文件扩展名的 URL 可能“接受成功但不发声”；
+        // 局域网推流地址用 /api/music/stream/<name>.mp3 形态，内部归一化回原端点。
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            if (path.startsWith("/api/music/stream/")) path = "/api/music/stream";
+        }
         if ("OPTIONS".equalsIgnoreCase(method)) {
             Api.cors(ex);
             ex.sendResponseHeaders(204, -1);
@@ -133,6 +139,36 @@ public final class MusicRoutes {
                 } else {
                     send(ex, 405, MusicLibrary.err("method", "method not allowed"));
                 }
+                return;
+            }
+            if ("/api/music/accounts".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    send(ex, MusicAccounts.status());
+                } else if ("POST".equalsIgnoreCase(method)) {
+                    send(ex, MusicAccounts.action(Api.readJson(ex)));
+                } else {
+                    send(ex, 405, MusicLibrary.err("method", "method not allowed"));
+                }
+                return;
+            }
+            if ("/api/music/accounts/playlists".equals(path)) {
+                String platform = Api.q(ex, "platform");
+                if ("POST".equalsIgnoreCase(method)) {
+                    try {
+                        JSONObject body = Api.readJson(ex);
+                        if (body.optString("platform", "").trim().length() > 0) platform = body.optString("platform", "");
+                    } catch (Exception ignored) {
+                    }
+                }
+                send(ex, MusicAccounts.userPlaylists(platform));
+                return;
+            }
+            if ("/api/music/accounts/sync".equals(path)) {
+                if (!"POST".equalsIgnoreCase(method)) {
+                    send(ex, 405, MusicLibrary.err("method", "use POST"));
+                    return;
+                }
+                send(ex, MusicAccounts.sync(Api.readJson(ex)));
                 return;
             }
             if ("/api/music/downloads".equals(path)) {
@@ -280,6 +316,18 @@ public final class MusicRoutes {
                     return;
                 }
                 send(ex, MusicOnline.searchAll(kw, true));
+                return;
+            }
+            if ("/api/music/online/charts".equals(path)) {
+                String type = Api.q(ex, "type");
+                if ("POST".equalsIgnoreCase(method)) {
+                    try {
+                        JSONObject body = Api.readJson(ex);
+                        if (body.optString("type", "").trim().length() > 0) type = body.optString("type", "");
+                    } catch (Exception ignored) {
+                    }
+                }
+                send(ex, MusicOnline.charts(type));
                 return;
             }
             if ("/api/music/online/resolve".equals(path)) {

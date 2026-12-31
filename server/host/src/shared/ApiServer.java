@@ -62,6 +62,16 @@ import java.util.concurrent.TimeUnit;
  */
 public class ApiServer {
 
+    static {
+        // 音响插件/音乐推流需要 LAN 旁路时，由 core.CastLan 按需回调启动监听。
+        core.CastLan.setStarter(new core.CastLan.Starter() {
+            @Override
+            public void start() throws Exception {
+                startCastLan();
+            }
+        });
+    }
+
     private static volatile int port = 9979;
 
     /**
@@ -1160,6 +1170,8 @@ public class ApiServer {
         // 回写实际端口：片库 SMB 转码要拼内部回环流地址（F2，2026-11-17），
         // TV 网关/PC 顺延端口时也必须跟着变。
         ApiServer.port = port;
+        // 小爱语音指令监听：后台线程只在已登录米家且开启语音接管时轮询，未登录时只空闲等待。
+        core.SpeakerVoice.start();
         core.Transcode.apiPort = port;
         // 上次进程可能把转码 ffmpeg 留成孤儿（继续占 VDEC/RGA、永远不写 .done）
         core.Transcode.killStaleTranscodes();
@@ -1787,6 +1799,7 @@ public class ApiServer {
                 || path.startsWith("/api/pan/")
                 || path.startsWith("/api/library")
                 || path.startsWith("/api/music")
+                || path.startsWith("/api/speaker")
                 || path.startsWith("/api/ktv")
                 || path.startsWith("/api/cache")
                 || path.startsWith("/api/health/")
@@ -3072,6 +3085,10 @@ public class ApiServer {
             // 音乐与 KTV：同样是显式端点，必须在站点分派前截住（否则会被当成 site=music/ktv）。
             if ("/api/music".equals(path) || path.startsWith("/api/music/")) {
                 routes.MusicRoutes.handle(ex);
+                return;
+            }
+            if ("/api/speaker".equals(path) || path.startsWith("/api/speaker/")) {
+                routes.SpeakerRoutes.handle(ex);
                 return;
             }
             if ("/api/ktv".equals(path) || path.startsWith("/api/ktv/")) {

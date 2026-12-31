@@ -53,6 +53,15 @@ export interface MusicPlaylist {
   name: string
   trackIds: string[]
   createdAt?: number
+  /** 导入歌单 / 歌单里在线曲目的完整元数据（本地曲库按 trackIds 解析，在线曲目靠这里离线保留）。 */
+  onlineTracks?: MusicTrack[]
+  source?: string
+  externalId?: string
+  coverUrl?: string
+  sourceUrl?: string
+  syncedAt?: number
+  remoteTotal?: number
+  truncated?: boolean
 }
 
 export interface LxSource {
@@ -215,6 +224,86 @@ export function addHistory(trackId: string, posMs = 0) {
   })
 }
 
+export interface MusicAccountInfo {
+  platform: string
+  connected: boolean
+  nickname?: string
+  uid?: string
+  avatarUrl?: string
+  boundAt?: number
+}
+
+export interface MusicAccountsState {
+  ok: boolean
+  accounts: Record<'wy' | 'tx', MusicAccountInfo>
+  supported?: string[]
+  msg?: string
+  code?: string
+}
+
+export interface UserPlaylistItem {
+  id: string
+  name: string
+  coverUrl?: string
+  trackCount: number
+  liked?: boolean
+  collected?: boolean
+  created?: boolean
+  synced?: boolean
+  localPlaylistId?: string
+}
+
+export function fetchMusicAccounts() {
+  return req<MusicAccountsState>('/api/music/accounts')
+}
+
+export function musicAccountAction(body: {
+  action: 'qrStart' | 'qrPoll' | 'bindCookie' | 'logout'
+  platform?: string
+  key?: string
+  cookie?: string
+  uid?: string
+}) {
+  return req<MusicAccountsState & {
+    platform?: string
+    status?: string
+    key?: string
+    loginUrl?: string
+    imageDataUrl?: string
+    account?: MusicAccountInfo
+  }>('/api/music/accounts', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchAccountPlaylists(platform: string) {
+  return req<{
+    ok: boolean
+    platform?: string
+    account?: MusicAccountInfo
+    playlists?: UserPlaylistItem[]
+    msg?: string
+    code?: string
+  }>(`/api/music/accounts/playlists?platform=${encodeURIComponent(platform)}`)
+}
+
+export function syncAccountPlaylist(platform: string, playlistId: string) {
+  return req<{
+    ok: boolean
+    playlist?: MusicPlaylist
+    playlists?: MusicPlaylist[]
+    created?: boolean
+    imported?: number
+    truncated?: boolean
+    msg?: string
+    code?: string
+  }>('/api/music/accounts/sync', {
+    method: 'POST',
+    body: JSON.stringify({ platform, playlistId }),
+  })
+}
+
 export function fetchPlaylists() {
   return req<{ ok: boolean; playlists: MusicPlaylist[] }>('/api/music/playlists')
 }
@@ -233,10 +322,27 @@ export function deletePlaylist(id: string) {
   })
 }
 
-export function addToPlaylist(id: string, trackId: string) {
-  return req<{ ok: boolean; playlist?: MusicPlaylist }>('/api/music/playlists', {
+export function addToPlaylist(id: string, track: MusicTrack) {
+  const online = track.online || !!track.platform
+  return req<{ ok: boolean; playlist?: MusicPlaylist; msg?: string }>('/api/music/playlists', {
     method: 'POST',
-    body: JSON.stringify({ action: 'add', id, trackId }),
+    body: JSON.stringify({ action: 'add', id, trackId: track.id, track: online ? { ...track, online: true } : undefined }),
+  })
+}
+
+/** 从 QQ 音乐 / 网易云公开歌单链接导入为本地歌单（不需要登录）。 */
+export function importMusicPlaylist(url: string, platform = 'auto') {
+  return req<{
+    ok: boolean
+    playlist?: MusicPlaylist
+    playlists?: MusicPlaylist[]
+    imported?: number
+    truncated?: boolean
+    msg?: string
+    code?: string
+  }>('/api/music/playlists', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'import', url, platform }),
   })
 }
 
@@ -346,6 +452,24 @@ export function onlineSearch(keyword: string) {
   })
 }
 
+export interface OnlineChartRef {
+  id: string
+  name: string
+}
+
+export function fetchOnlineCharts(type = 'hot') {
+  return req<{
+    ok: boolean
+    items: MusicTrack[]
+    type?: string
+    name?: string
+    topId?: number
+    charts?: OnlineChartRef[]
+    msg?: string
+    code?: string
+  }>(`/api/music/online/charts?type=${encodeURIComponent(type)}`)
+}
+
 export function onlineResolve(track: MusicTrack, lxSourceId = '', quality = '') {
   return req<{
     ok: boolean
@@ -441,4 +565,245 @@ export function fetchMusicDiagnostics() {
     dataRoot?: string
     [key: string]: unknown
   }>('/api/music/diagnostics')
+}
+
+// ------------------------------------------------------------ 音响插件（输出设备）
+
+export interface SpeakerDevice {
+  provider: string
+  providerName?: string
+  plugin?: boolean
+  lanHost?: string
+  id: string
+  name: string
+  host?: string
+  location?: string
+  controlUrl?: string
+  connControlUrl?: string
+  renderingControlUrl?: string
+  udn?: string
+  type?: string
+  kind?: string
+  deviceId?: string
+  hardware?: string
+  model?: string
+  miotDID?: string
+  online?: boolean
+  canVolume?: boolean
+}
+
+export interface SpeakerProviderInfo {
+  id: string
+  name: string
+  available: boolean
+  loggedIn?: boolean
+  plugin?: boolean
+  description?: string
+}
+
+export interface SpeakerConfigState {
+  ok: boolean
+  base?: string
+  port?: number
+  ips?: string[]
+  configuredIp?: string
+  effectiveIp?: string
+  audioMode?: 'auto' | 'mp3'
+  ffmpegAvailable?: boolean
+  msg?: string
+}
+
+export interface XiaomiLoginState {
+  status: 'idle' | 'waiting' | 'success' | 'error' | 'expired'
+  msg?: string
+  loginUrl?: string
+  startedAt?: number
+}
+
+export interface XiaomiSpeakerStatus {
+  ok?: boolean
+  loggedIn: boolean
+  configured?: boolean
+  account?: { userIdTail?: string; savedAt?: number }
+  login?: XiaomiLoginState
+}
+
+export function fetchSpeakerProviders() {
+  return req<{ ok: boolean; providers: SpeakerProviderInfo[]; xiaomi: XiaomiSpeakerStatus }>(
+    '/api/speaker/providers',
+  )
+}
+
+export function discoverSpeakers(timeout = 2600) {
+  return req<{
+    ok: boolean
+    devices: SpeakerDevice[]
+    errors?: string[]
+    xiaomiLoggedIn?: boolean
+    elapsedMs?: number
+  }>(`/api/speaker/discover?timeout=${encodeURIComponent(String(timeout))}`)
+}
+
+export function speakerPlay(device: SpeakerDevice, track: MusicTrack) {
+  return req<{
+    ok: boolean
+    msg?: string
+    code?: string
+    provider?: string
+    mime?: string
+    title?: string
+  }>('/api/speaker/play', {
+    method: 'POST',
+    body: JSON.stringify({ device, track }),
+  })
+}
+
+export function speakerControl(
+  device: SpeakerDevice,
+  action: 'pause' | 'resume' | 'play' | 'stop' | 'seek' | 'volume' | 'getVolume' | 'status',
+  extra: Record<string, unknown> = {},
+) {
+  return req<{
+    ok: boolean
+    msg?: string
+    code?: string
+    state?: string
+    position?: number
+    duration?: number
+    volume?: number
+  }>('/api/speaker/control', {
+    method: 'POST',
+    body: JSON.stringify({ device, action, ...extra }),
+  })
+}
+
+export function speakerStatus(device: SpeakerDevice) {
+  return req<{ ok: boolean; msg?: string; state?: string; position?: number; duration?: number; volume?: number }>(
+    '/api/speaker/status',
+    {
+      method: 'POST',
+      body: JSON.stringify({ device }),
+    },
+  )
+}
+
+export function fetchXiaomiStatus() {
+  return req<XiaomiSpeakerStatus>('/api/speaker/xiaomi/status')
+}
+
+export function startXiaomiQr() {
+  return req<{ ok: boolean; login: XiaomiLoginState }>('/api/speaker/xiaomi/qr', {
+    method: 'POST',
+    body: '{}',
+  })
+}
+
+export function logoutXiaomi() {
+  return req<XiaomiSpeakerStatus>('/api/speaker/xiaomi/logout', {
+    method: 'POST',
+    body: '{}',
+  })
+}
+
+export function fetchSpeakerConfig() {
+  return req<SpeakerConfigState>('/api/speaker/config')
+}
+
+export function setSpeakerConfig(body: { lanIp?: string; audioMode?: 'auto' | 'mp3' }) {
+  return req<SpeakerConfigState>('/api/speaker/config', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchXiaomiDevices() {
+  return req<{ ok: boolean; needLogin?: boolean; msg?: string; devices?: SpeakerDevice[] }>(
+    '/api/speaker/xiaomi/devices',
+  )
+}
+
+// ------------------------------------------------------------ 小爱语音指令
+
+export interface SpeakerVoiceCommandInfo {
+  id?: number
+  type?: string
+  query?: string
+  rawQuery?: string
+  result?: string
+  ok?: boolean
+  at?: number
+  ackedAt?: number
+  device?: { name?: string; provider?: string }
+}
+
+export interface SpeakerVoiceStatus {
+  ok?: boolean
+  enabled: boolean
+  running: boolean
+  loggedIn: boolean
+  frontendActive: boolean
+  pendingEvents: number
+  lastPollAt?: number
+  lastError?: string
+  deviceCount?: number
+  pollIntervalMs?: number
+  lastCommand?: SpeakerVoiceCommandInfo | null
+}
+
+export interface SpeakerVoiceEvent {
+  id: number
+  type: 'play' | 'next' | 'prev' | 'stop' | 'status' | 'pause' | 'resume'
+  query?: string
+  localOnly?: boolean
+  artistOnly?: boolean
+  rawQuery?: string
+  at?: number
+  device: SpeakerDevice
+  front?: {
+    outputProvider?: string
+    outputDeviceId?: string
+    outputName?: string
+    hasTrack?: boolean
+    playing?: boolean
+    title?: string
+    artist?: string
+    queueLen?: number
+    positionMs?: number
+  }
+}
+
+export function fetchSpeakerVoiceStatus() {
+  return req<SpeakerVoiceStatus>('/api/speaker/voice/status')
+}
+
+export function setSpeakerVoiceEnabled(enabled: boolean) {
+  return req<SpeakerVoiceStatus>('/api/speaker/voice/config', {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+  })
+}
+
+export function reportSpeakerVoiceState(body: Record<string, unknown>) {
+  return req<{ ok: boolean }>('/api/speaker/voice/state', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchSpeakerVoiceEvents() {
+  return req<{ ok: boolean; events: SpeakerVoiceEvent[]; now?: number }>('/api/speaker/voice/events')
+}
+
+export function ackSpeakerVoiceEvent(id: number, ok: boolean, result: string) {
+  return req<{ ok: boolean }>('/api/speaker/voice/ack', {
+    method: 'POST',
+    body: JSON.stringify({ id, ok, result }),
+  })
+}
+
+export function speakOnXiaomi(device: SpeakerDevice, text: string) {
+  return req<{ ok: boolean; msg?: string; waitedMs?: number }>('/api/speaker/voice/speak', {
+    method: 'POST',
+    body: JSON.stringify({ device, text }),
+  })
 }

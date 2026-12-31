@@ -42,11 +42,31 @@ public final class CastLan {
             "/api/proxy/danmaku",
             "/api/transcode",
             "/api/cache/",
+            // 音响/投屏拉到本机曲库音频：只放行只读流端点（仍须 ct 令牌）
+            "/api/music/stream",
             "/api/cast/session",
             "/api/cast/command",
             "/api/cast/progress",
             "/api/cast/transfer",
     };
+
+    /** 由默认包的 ApiServer 注册：首次需要 LAN 地址时按需启动旁路监听。 */
+    public interface Starter {
+        void start() throws Exception;
+    }
+
+    private static volatile Starter starter;
+
+    public static void setStarter(Starter s) {
+        starter = s;
+    }
+
+    /** 确保局域网旁路已起监听；没有注册启动器时保持 port=0。 */
+    public static void ensureStarted() throws Exception {
+        if (port > 0) return;
+        Starter s = starter;
+        if (s != null) s.start();
+    }
 
     public static String token() {
         return TOKEN;
@@ -65,10 +85,27 @@ public final class CastLan {
     public static boolean allowed(String path) {
         if (path == null) return false;
         if ("/api/cast/health".equals(path)) return true;
+        if ("/api/music/stream".equals(path)) return true;
+        if (path.startsWith("/api/music/stream/")) return true;
+        if ("/api/speaker/audio".equals(path)) return true;
         for (String p : ALLOW_PREFIX) {
             if (path.startsWith(p)) return true;
         }
         return false;
+    }
+
+    /**
+     * 生成音箱可直接拉取的局域网地址（自动补 ct 令牌）。
+     *
+     * @param peerHost 接收端 IP（多网卡时优先选同 /24 网卡；小爱等云端设备传空串）
+     * @param pathAndQuery 以 / 开头的路径
+     */
+    public static String lanUrl(String peerHost, String pathAndQuery) throws Exception {
+        ensureStarted();
+        String base = baseFor(peerHost);
+        if (base.isEmpty()) return "";
+        String sep = pathAndQuery.contains("?") ? "&" : "?";
+        return base + pathAndQuery + sep + "ct=" + TOKEN;
     }
 
     public static boolean tokenOk(String got) {
@@ -92,6 +129,8 @@ public final class CastLan {
      * 非虚拟的局域网网卡。选不出就返回空串，由调用方报"没有局域网地址"。
      */
     public static String pickIp(String peerHost) {
+        String forced = configuredIp();
+        if (!forced.isEmpty()) return forced;
         List<Nic> list = nics();
         if (list.isEmpty()) return "";
         String peerPrefix = prefix24(peerHost);
@@ -155,6 +194,51 @@ public final class CastLan {
         return "http://" + ip + ":" + p;
     }
 
+    // ------------------------------------------------------------ 手动局域网地址覆盖
+
+    /**
+     * 用户在「音响与输出」里手动指定的本机局域网地址（speaker-config.json: lanIp）。
+     * 用于多网卡 / 容器 / 端口转发场景下，自动挑错网卡时强制指定音箱能访问的地址。
+     */
+    public static String configuredIp() {
+        try {
+            String raw = DataPaths.read("speaker-config.json");
+            if (raw == null || raw.trim().isEmpty()) return "";
+            String ip = new JSONObject(raw).optString("lanIp", "").trim();
+            return validHost(ip) ? ip : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 保存手动地址（空串 = 恢复自动选择）；返回最新 info。 */
+    public static JSONObject setConfiguredIp(String ip) throws Exception {
+        String v = ip == null ? "" : ip.trim();
+        if (!v.isEmpty() && !validHost(v)) {
+            throw new Exception("局域网地址格式不正确，只填 IP 或主机名（不要带 http:// 和端口）");
+        }
+        JSONObject cfg = new JSONObject();
+        String raw = DataPaths.read("speaker-config.json");
+        if (raw != null && !raw.trim().isEmpty()) {
+            try {
+                cfg = new JSONObject(raw);
+            } catch (Exception ignored) {
+            }
+        }
+        if (v.isEmpty()) cfg.remove("lanIp");
+        else cfg.put("lanIp", v);
+        DataPaths.write("speaker-config.json", cfg.toString(2));
+        return info("");
+    }
+
+    private static boolean validHost(String s) {
+        if (s == null) return false;
+        String v = s.trim();
+        if (v.isEmpty() || v.length() > 64) return false;
+        if (v.contains("://") || v.contains("/") || v.contains("\\") || v.contains(" ") || v.contains(":")) return false;
+        return v.matches("^[A-Za-z0-9_.-]+$");
+    }
+
     /**
      * 把回环/相对媒体地址改写成局域网绝对地址。
      *
@@ -192,6 +276,8 @@ public final class CastLan {
         o.put("port", port);
         o.put("token", TOKEN);
         o.put("ips", ips);
+        o.put("configuredIp", configuredIp());
+        o.put("effectiveIp", pickIp(peerHost == null ? "" : peerHost));
         if (base.isEmpty()) {
             o.put("ok", false);
             o.put("msg", "没有局域网地址：请确认设备连在 Wi-Fi/网线上（仅回环不可投屏）");

@@ -11,36 +11,56 @@ import {
   deleteLxSource,
   deleteMusicSource,
   deletePlaylist,
+  discoverSpeakers,
   downloadFileUrl,
   fetchDownloads,
   fetchFavorites,
   fetchHistory,
   fetchLxFromUrl,
   fetchLxSources,
+  fetchAccountPlaylists,
+  fetchMusicAccounts,
   fetchMusicDiagnostics,
   fetchMusicResolvers,
   fetchMuseStatus,
+  fetchSpeakerConfig,
+  fetchXiaomiDevices,
+  fetchXiaomiStatus,
+  logoutXiaomi,
   saveLyrics,
   setMuseEnabled,
+  setSpeakerConfig,
+  startXiaomiQr,
   testLxSource,
   updateMusicResolvers,
   updateLxSource,
   fetchMusicSources,
+  fetchOnlineCharts,
   fetchPlaylists,
   fetchTrack,
   fetchTracks,
+  importMusicPlaylist,
+  musicAccountAction,
   onlineSearch,
   removeFavorite,
   removeFromPlaylist,
   scanMusic,
   startDownload,
+  syncAccountPlaylist,
   type LxSource,
+  type MusicAccountInfo,
   type MusicDownload,
   type MusicPlaylist,
   type MusicResolverStatus,
   type MusicRuntimeInfo,
   type MusicSource,
   type MusicTrack,
+  type OnlineChartRef,
+  type SpeakerConfigState,
+  type SpeakerDevice,
+  type UserPlaylistItem,
+  type XiaomiLoginState,
+  type XiaomiSpeakerStatus,
 } from '@/api/music'
 import {
   musicPlayer,
@@ -52,20 +72,28 @@ import {
   removeQueueItem,
   restoreMusicSession,
   seekToMs,
+  setOutput,
   setRepeat,
   setVolume,
   togglePlay,
   toggleShuffle,
   type PlayableTrack,
 } from '@/stores/musicPlayer'
+import {
+  refreshSpeakerVoiceBridgeStatus,
+  setMusicVoiceEnabled,
+  speakerVoiceUi,
+} from '@/stores/musicVoice'
 import { findActiveLineIndex, formatTime, parseLyrics } from '@/utils/lyrics'
+import { qrSvg as makeQrSvg } from '@/utils/qr'
 import KtvStage from '@/components/music/KtvStage.vue'
 import PillSelect from '@/components/common/PillSelect.vue'
 
-type Tab = 'library' | 'online' | 'playlists' | 'ktv' | 'settings'
+type Tab = 'library' | 'online' | 'charts' | 'playlists' | 'ktv' | 'settings'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'library', label: '曲库' },
   { id: 'online', label: '在线' },
+  { id: 'charts', label: '榜单' },
   { id: 'playlists', label: '歌单' },
   { id: 'ktv', label: 'KTV' },
   { id: 'settings', label: '来源与设置' },
@@ -78,8 +106,17 @@ const tab = ref<Tab>(normalizeTab(route.query.tab))
 
 function normalizeTab(v: unknown): Tab {
   const s = String(v || '')
-  if (s === 'online' || s === 'playlists' || s === 'ktv' || s === 'settings') return s
+  if (s === 'online' || s === 'charts' || s === 'playlists' || s === 'ktv' || s === 'settings') return s
   return 'library'
+}
+
+function scrollMusicTop() {
+  try {
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' })
+  } catch {
+    window.scrollTo(0, 0)
+  }
 }
 
 function setTab(t: Tab) {
@@ -88,6 +125,8 @@ function setTab(t: Tab) {
   if (t !== 'library') q.tab = t
   if (route.query.now === '1') q.now = '1'
   void router.replace({ path: '/music', query: q })
+  if (t === 'charts') void loadCharts()
+  scrollMusicTop()
 }
 
 function exitMusic() {
@@ -99,7 +138,10 @@ watch(
   () => route.query.tab,
   (v) => {
     const t = normalizeTab(v)
-    if (t !== tab.value) tab.value = t
+    if (t !== tab.value) {
+      tab.value = t
+      if (t === 'charts') void loadCharts()
+    }
   },
 )
 
@@ -299,24 +341,49 @@ function selectCollection(v: CollectionView) {
   if (v === 'playlist' && activePlaylistId.value) void loadActivePlaylist()
 }
 
-async function resolveTracks(ids: string[]): Promise<MusicTrack[]> {
-  const out: MusicTrack[] = []
+async function resolveTracks(ids: string[], onlineTracks: MusicTrack[] = []): Promise<MusicTrack[]> {
+  const onlineMap = new Map<string, MusicTrack>()
+  for (const t of onlineTracks) if (t && t.id) onlineMap.set(t.id, t)
+  const wanted: string[] = []
   const seen = new Set<string>()
   for (const id of ids.slice(0, 500)) {
     if (!id || seen.has(id)) continue
     seen.add(id)
-    let t = trackCache.get(id)
-    if (!t) {
+    wanted.push(id)
+  }
+  const resolved = new Map<string, MusicTrack>()
+  const missing: string[] = []
+  for (const id of wanted) {
+    const t = trackCache.get(id) || onlineMap.get(id)
+    if (t) {
+      trackCache.set(id, t)
+      resolved.set(id, t)
+    } else {
+      missing.push(id)
+    }
+  }
+  // 本地/历史里未被缓存的曲目并发解析（最多 6 路），避免大歌单串行等很久、切换卡顿。
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < missing.length) {
+      const id = missing[cursor++]
       try {
         const r = await fetchTrack(id)
         if (r.item) {
-          t = r.item
-          trackCache.set(id, t)
+          trackCache.set(id, r.item)
+          resolved.set(id, r.item)
         }
       } catch {
         /* 曲目可能已删除 */
       }
     }
+  }
+  const workers: Promise<void>[] = []
+  for (let i = 0; i < Math.min(6, missing.length); i++) workers.push(worker())
+  await Promise.all(workers)
+  const out: MusicTrack[] = []
+  for (const id of wanted) {
+    const t = resolved.get(id)
     if (t) out.push(t)
   }
   return out
@@ -343,7 +410,7 @@ async function loadActivePlaylist() {
     playlistTracks.value = []
     return
   }
-  playlistTracks.value = await resolveTracks(p.trackIds || [])
+  playlistTracks.value = await resolveTracks(p.trackIds || [], p.onlineTracks || [])
 }
 
 async function selectPlaylist(id: string) {
@@ -464,8 +531,8 @@ async function addTargetToPlaylist(id: string) {
   if (!t || addToPlaylistBusy.value) return
   addToPlaylistBusy.value = true
   try {
-    const r = await addToPlaylist(id, t.id)
-    if (!r.ok) throw new Error('加入失败')
+    const r = await addToPlaylist(id, t)
+    if (!r.ok) throw new Error(r.msg || '加入失败')
     playlists.value = playlists.value.map((p) => (p.id === id && r.playlist ? r.playlist : p))
     await loadActivePlaylist()
     toast(`已加入歌单「${playlists.value.find((p) => p.id === id)?.name || ''}」`)
@@ -487,6 +554,386 @@ async function removeTrackFromActive(track: MusicTrack) {
   } catch (e) {
     toast(e instanceof Error ? e.message : '移除失败')
   }
+}
+
+// 我的平台账号：绑定后读取用户自己的歌单并同步到本地歌单
+const accounts = reactive<Record<'wy' | 'tx', MusicAccountInfo>>({
+  wy: { platform: 'wy', connected: false },
+  tx: { platform: 'tx', connected: false },
+})
+const accountModalOpen = ref(false)
+const accountPlatform = ref<'wy' | 'tx'>('wy')
+const accountBusy = ref(false)
+const accountError = ref('')
+const accountCookieInput = ref('')
+const accountPlaylists = ref<UserPlaylistItem[]>([])
+const accountPlaylistsLoading = ref(false)
+const accountSelected = ref<string[]>([])
+const accountSyncing = ref('')
+const accountQrSvg = ref('')
+const accountQrImage = ref('')
+const accountQrKey = ref('')
+const accountQrStatus = ref('')
+const accountQrMsg = ref('')
+const resyncBusy = ref(false)
+let accountQrTimer: number | undefined
+
+function accountLabel(platform: string): string {
+  return platform === 'wy' ? '网易云音乐' : platform === 'tx' ? 'QQ 音乐' : platform
+}
+
+function applyAccountsState(r: { accounts?: Record<'wy' | 'tx', MusicAccountInfo> }) {
+  if (!r.accounts) return
+  accounts.wy = r.accounts.wy || { platform: 'wy', connected: false }
+  accounts.tx = r.accounts.tx || { platform: 'tx', connected: false }
+}
+
+async function refreshMusicAccounts(silent = true) {
+  try {
+    const r = await fetchMusicAccounts()
+    applyAccountsState(r)
+  } catch {
+    if (!silent) toast('读取平台账号状态失败')
+  }
+}
+
+function stopAccountQrTimer() {
+  if (accountQrTimer) {
+    window.clearInterval(accountQrTimer)
+    accountQrTimer = undefined
+  }
+}
+
+function resetAccountQr() {
+  stopAccountQrTimer()
+  accountQrSvg.value = ''
+  accountQrImage.value = ''
+  accountQrKey.value = ''
+  accountQrStatus.value = ''
+  accountQrMsg.value = ''
+}
+
+function openAccountSync(platform: 'wy' | 'tx' = 'wy') {
+  accountPlatform.value = platform
+  accountError.value = ''
+  accountCookieInput.value = ''
+  accountSyncing.value = ''
+  accountSelected.value = []
+  accountPlaylists.value = []
+  resetAccountQr()
+  accountModalOpen.value = true
+  void refreshMusicAccounts(false).then(() => {
+    if (accounts[accountPlatform.value].connected) void loadAccountPlaylists()
+  })
+}
+
+function closeAccountSync() {
+  resetAccountQr()
+  accountModalOpen.value = false
+}
+
+function switchAccountPlatform(platform: 'wy' | 'tx') {
+  if (accountPlatform.value === platform) return
+  accountPlatform.value = platform
+  accountError.value = ''
+  accountCookieInput.value = ''
+  accountSelected.value = []
+  accountPlaylists.value = []
+  resetAccountQr()
+  if (accounts[platform].connected) void loadAccountPlaylists()
+}
+
+async function pollAccountQr() {
+  if (!accountQrKey.value || !accountModalOpen.value) {
+    stopAccountQrTimer()
+    return
+  }
+  const platform = accountPlatform.value
+  try {
+    const r = await musicAccountAction({ action: 'qrPoll', platform, key: accountQrKey.value })
+    if (!r.ok) {
+      stopAccountQrTimer()
+      accountQrStatus.value = 'error'
+      accountQrMsg.value = r.msg || '扫码登录失败'
+      return
+    }
+    accountQrStatus.value = r.status || 'waiting'
+    accountQrMsg.value = r.msg || ''
+    if (r.status === 'confirmed') {
+      stopAccountQrTimer()
+      accountQrSvg.value = ''
+      accountQrImage.value = ''
+      accountQrKey.value = ''
+      applyAccountsState(r)
+      await loadAccountPlaylists()
+      toast(`${accountLabel(platform)}已连接`)
+    } else if (r.status === 'expired' || r.status === 'error') {
+      stopAccountQrTimer()
+    }
+  } catch (e) {
+    accountQrMsg.value = e instanceof Error ? e.message : '轮询扫码状态失败'
+  }
+}
+
+async function startAccountQr() {
+  if (accountBusy.value) return
+  accountError.value = ''
+  resetAccountQr()
+  accountBusy.value = true
+  try {
+    const platform = accountPlatform.value
+    const r = await musicAccountAction({ action: 'qrStart', platform })
+    if (!r.ok || !r.key || (!r.loginUrl && !r.imageDataUrl)) {
+      throw new Error(r.msg || `获取${accountLabel(platform)}二维码失败`)
+    }
+    accountQrKey.value = r.key
+    if (r.imageDataUrl) {
+      accountQrImage.value = r.imageDataUrl
+    } else {
+      accountQrSvg.value = makeQrSvg(r.loginUrl || '', 190, 'M')
+    }
+    accountQrStatus.value = 'waiting'
+    accountQrMsg.value = r.msg || '等待扫码…'
+    accountQrTimer = window.setInterval(() => {
+      void pollAccountQr()
+    }, 2000)
+  } catch (e) {
+    accountError.value = e instanceof Error ? e.message : '获取二维码失败'
+  } finally {
+    accountBusy.value = false
+  }
+}
+
+async function bindAccountCookie() {
+  const cookie = accountCookieInput.value.trim()
+  if (!cookie || accountBusy.value) return
+  accountBusy.value = true
+  accountError.value = ''
+  try {
+    const r = await musicAccountAction({ action: 'bindCookie', platform: accountPlatform.value, cookie })
+    if (!r.ok) throw new Error(r.msg || 'Cookie 校验失败')
+    applyAccountsState(r)
+    accountCookieInput.value = ''
+    resetAccountQr()
+    await loadAccountPlaylists()
+    toast(`${accountLabel(accountPlatform.value)}已连接`)
+  } catch (e) {
+    accountError.value = e instanceof Error ? e.message : '连接账号失败'
+  } finally {
+    accountBusy.value = false
+  }
+}
+
+async function logoutAccount(platform: 'wy' | 'tx') {
+  if (accountBusy.value || accountSyncing.value) return
+  accountBusy.value = true
+  accountError.value = ''
+  try {
+    const r = await musicAccountAction({ action: 'logout', platform })
+    if (!r.ok) throw new Error(r.msg || '退出失败')
+    applyAccountsState(r)
+    accountPlaylists.value = []
+    accountSelected.value = []
+    resetAccountQr()
+    toast(`${accountLabel(platform)}已退出登录`)
+  } catch (e) {
+    accountError.value = e instanceof Error ? e.message : '退出失败'
+  } finally {
+    accountBusy.value = false
+  }
+}
+
+async function loadAccountPlaylists() {
+  if (!accounts[accountPlatform.value].connected) {
+    accountPlaylists.value = []
+    return
+  }
+  accountPlaylistsLoading.value = true
+  accountError.value = ''
+  try {
+    const r = await fetchAccountPlaylists(accountPlatform.value)
+    if (!r.ok) throw new Error(r.msg || '读取歌单失败')
+    if (r.account) accounts[accountPlatform.value] = r.account
+    accountPlaylists.value = r.playlists || []
+    const ids = new Set(accountPlaylists.value.map((p) => p.id))
+    accountSelected.value = accountSelected.value.filter((id) => ids.has(id))
+  } catch (e) {
+    accountPlaylists.value = []
+    accountError.value = e instanceof Error ? e.message : '读取歌单失败'
+  } finally {
+    accountPlaylistsLoading.value = false
+  }
+}
+
+function toggleAccountSelect(id: string) {
+  if (accountSelected.value.includes(id)) accountSelected.value = accountSelected.value.filter((x) => x !== id)
+  else accountSelected.value = [...accountSelected.value, id]
+}
+
+function selectAllAccountPlaylists() {
+  if (accountSelected.value.length === accountPlaylists.value.length && accountPlaylists.value.length) {
+    accountSelected.value = []
+  } else {
+    accountSelected.value = accountPlaylists.value.map((p) => p.id)
+  }
+}
+
+async function syncSelectedAccountPlaylists() {
+  const ids = accountSelected.value.slice()
+  if (!ids.length || accountSyncing.value) return
+  accountError.value = ''
+  let done = 0
+  let failed = 0
+  let firstId = ''
+  let lastId = ''
+  let lastErr = ''
+  for (let i = 0; i < ids.length; i++) {
+    accountSyncing.value = `正在同步 ${i + 1}/${ids.length}…`
+    try {
+      const r = await syncAccountPlaylist(accountPlatform.value, ids[i])
+      if (!r.ok) throw new Error(r.msg || '同步失败')
+      if (r.playlists) playlists.value = r.playlists
+      if (r.playlist) {
+        if (!firstId) firstId = r.playlist.id
+        lastId = r.playlist.id
+      }
+      done++
+    } catch (e) {
+      failed++
+      lastErr = e instanceof Error ? e.message : '同步失败'
+    }
+  }
+  accountSyncing.value = ''
+  if (firstId) {
+    activePlaylistId.value = lastId || firstId
+    collectionView.value = 'playlist'
+    accountModalOpen.value = false
+    resetAccountQr()
+    tab.value = 'playlists'
+    await loadActivePlaylist()
+    void router.replace({ path: '/music', query: { tab: 'playlists' } })
+    toast(`已同步 ${done} 个歌单${failed ? `，${failed} 个失败` : ''}`)
+  } else if (lastErr) {
+    accountError.value = lastErr
+  }
+}
+
+async function resyncActivePlaylist() {
+  const p = activePlaylist.value
+  if (!p || !p.source || !p.externalId || resyncBusy.value) return
+  const platform = p.source === 'tx' ? 'tx' : 'wy'
+  if (!accounts[platform].connected) {
+    openAccountSync(platform)
+    toast(`请先连接${accountLabel(platform)}，再点歌单里的「同步更新」`)
+    return
+  }
+  resyncBusy.value = true
+  try {
+    const r = await syncAccountPlaylist(platform, p.externalId)
+    if (!r.ok) throw new Error(r.msg || '同步失败')
+    if (r.playlists) playlists.value = r.playlists
+    await loadActivePlaylist()
+    toast(r.truncated ? `已更新，歌单过长已截取前 ${r.imported ?? 0} 首` : `已同步更新「${p.name}」`)
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '同步失败')
+  } finally {
+    resyncBusy.value = false
+  }
+}
+
+// 外部歌单导入（QQ 音乐 / 网易云公开歌单链接）
+const importOpen = ref(false)
+const importUrl = ref('')
+const importPlatform = ref<'auto' | 'wy' | 'tx'>('auto')
+const importBusy = ref(false)
+const importError = ref('')
+
+function openImportPlaylist() {
+  importError.value = ''
+  importOpen.value = true
+}
+
+async function submitImportPlaylist() {
+  const url = importUrl.value.trim()
+  if (!url || importBusy.value) return
+  importBusy.value = true
+  importError.value = ''
+  try {
+    const r = await importMusicPlaylist(url, importPlatform.value)
+    if (!r.ok) throw new Error(r.msg || '导入失败')
+    if (r.playlists) playlists.value = r.playlists
+    else await loadPlaylists()
+    if (r.playlist) {
+      activePlaylistId.value = r.playlist.id
+      collectionView.value = 'playlist'
+      tab.value = 'playlists'
+      await loadActivePlaylist()
+      void router.replace({ path: '/music', query: { tab: 'playlists' } })
+    }
+    importOpen.value = false
+    importUrl.value = ''
+    const n = r.imported ?? r.playlist?.trackIds?.length ?? 0
+    toast(r.truncated ? `已导入 ${n} 首（歌单过长，已截取前 ${n} 首）` : `已导入歌单「${r.playlist?.name || ''}」共 ${n} 首`)
+  } catch (e) {
+    importError.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    importBusy.value = false
+  }
+}
+
+// ------------------------------------------------------------ 榜单
+
+const charts = ref<OnlineChartRef[]>([])
+const chartType = ref('hot')
+const chartName = ref('QQ 热歌榜')
+const chartItems = ref<MusicTrack[]>([])
+const chartsLoading = ref(false)
+const chartsError = ref('')
+const chartCache = new Map<string, { items: MusicTrack[]; name: string; charts: OnlineChartRef[] }>()
+
+async function loadCharts(type = chartType.value, force = false) {
+  const key = (type || 'hot').trim() || 'hot'
+  if (chartsLoading.value && !force) return
+  const cached = chartCache.get(key)
+  if (cached && !force) {
+    chartType.value = key
+    chartName.value = cached.name
+    chartItems.value = cached.items
+    charts.value = cached.charts
+    chartsError.value = ''
+    return
+  }
+  chartsLoading.value = true
+  chartsError.value = ''
+  try {
+    const r = await fetchOnlineCharts(key)
+    if (!r.ok) throw new Error(r.msg || '榜单加载失败')
+    const items = (r.items || []).map((t) => ({ ...t, online: true }) as MusicTrack)
+    const refs = r.charts || []
+    const name = r.name || key
+    chartType.value = key
+    chartName.value = name
+    chartItems.value = items
+    if (refs.length) charts.value = refs
+    chartCache.set(key, { items, name, charts: refs.length ? refs : charts.value })
+  } catch (e) {
+    chartsError.value = e instanceof Error ? e.message : '榜单加载失败'
+  } finally {
+    chartsLoading.value = false
+  }
+}
+
+function playChartAt(index: number) {
+  const t = chartItems.value[index]
+  if (!t) return
+  if (!canPlayOnline(t)) return
+  const list = chartItems.value.map((x) => ({ ...x, online: true }) as PlayableTrack)
+  nowOpen.value = true
+  void playTrack({ ...list[index] }, list, index)
+}
+
+function playChart() {
+  if (chartItems.value.length) playChartAt(0)
 }
 
 // ------------------------------------------------------------ 在线
@@ -568,8 +1015,12 @@ function onlineResolvable(track: MusicTrack): boolean {
   return false
 }
 
-function playOnline(track: MusicTrack) {
-  if (track.lxCapable && !track.previewUrl && !onlineResolvable(track)) {
+function hideBrokenImage(e: Event) {
+  const el = e.target as HTMLElement | null
+  if (el && el.style) el.style.display = 'none'
+}
+
+function canPlayOnline(track: MusicTrack): boolean {  if (track.lxCapable && !track.previewUrl && !onlineResolvable(track)) {
     if (resolverStatus.value.builtinEnabled === false && resolverStatus.value.lxEnabled !== false && !lxSources.value.some((s) => s.enabled)) {
       toast('内置源已关闭，且还没有导入可用的洛雪源（来源与设置）')
     } else if (resolverStatus.value.builtinEnabled === false && resolverStatus.value.lxEnabled === false) {
@@ -577,8 +1028,13 @@ function playOnline(track: MusicTrack) {
     } else {
       toast('当前没有可用的播放解析源，请检查 来源与设置 中的内置源/洛雪源开关')
     }
-    return
+    return false
   }
+  return true
+}
+
+function playOnline(track: MusicTrack) {
+  if (!canPlayOnline(track)) return
   nowOpen.value = true
   void playTrack({ ...track, online: true })
 }
@@ -762,6 +1218,8 @@ async function onDeleteLx(id: string, name: string) {
 // ------------------------------------------------------------ 正在播放
 
 const nowOpen = ref(route.query.now === '1')
+// 播放台右侧用「歌词 / 播放队列」两个页签，避免歌词和长队列上下堆叠把面板撑爆。
+const nowTab = ref<'lyrics' | 'queue'>('lyrics')
 const nowLyricOffsetMs = ref(0)
 const nowLyric = computed(() => parseLyrics(musicPlayer.current?.lyricText || ''))
 const nowActiveLine = computed(() => findActiveLineIndex(nowLyric.value.lines, musicPlayer.positionMs + nowLyricOffsetMs.value))
@@ -802,7 +1260,7 @@ function moveQueueBy(idx: number, delta: number) {
   moveQueueItem(idx, idx + delta)
 }
 
-const settingsPane = ref<'all' | 'sources' | 'lx' | 'offline' | 'diag'>('all')
+const settingsPane = ref<'all' | 'sources' | 'lx' | 'speaker' | 'offline' | 'diag'>('all')
 const resolverStatus = ref<MusicResolverStatus>({
   ok: true,
   builtinEnabled: true,
@@ -898,6 +1356,7 @@ function openNow() {
   nowOpen.value = true
 }
 function closeNow() {
+  outputOpen.value = false
   nowOpen.value = false
   if (route.query.now === '1') {
     const q = { ...route.query }
@@ -906,10 +1365,252 @@ function closeNow() {
   }
 }
 
+// ------------------------------------------------------------ 音响输出（DLNA / 小爱）
+
+const outputOpen = ref(false)
+const speakerScanning = ref(false)
+const speakerDevices = ref<SpeakerDevice[]>([])
+const speakerErrors = ref<string[]>([])
+const xiaomiStatus = ref<XiaomiSpeakerStatus>({ loggedIn: false, login: { status: 'idle' } })
+const xiaomiBusy = ref(false)
+const voiceBusy = ref(false)
+const xiaomiQrSvg = ref('')
+const speakerConfig = ref<SpeakerConfigState>({ ok: true, audioMode: 'auto', ips: [] })
+const lanIpDraft = ref('')
+const lanIpBusy = ref(false)
+const speakerAudioOptions = [
+  { value: 'auto', label: '原格式（自动）' },
+  { value: 'mp3', label: '兼容转码 MP3（本地曲目）' },
+]
+
+function speakerProviderLabel(d: { provider?: string; providerName?: string } | null | undefined): string {
+  if (!d) return '本机'
+  if (d.providerName) return d.providerName
+  if (d.provider === 'xiaomi') return '小爱音箱'
+  if (d.provider === 'dlna') return 'DLNA 音响'
+  if ((d.provider || '').startsWith('plugin:')) return '插件音响'
+  return d.provider || '音响'
+}
+
+async function loadSpeakerConfig() {
+  try {
+    const c = await fetchSpeakerConfig()
+    speakerConfig.value = c
+    lanIpDraft.value = c.configuredIp || ''
+  } catch {
+    /* 配置读取失败不影响播放 */
+  }
+}
+
+async function saveLanIp() {
+  if (lanIpBusy.value) return
+  lanIpBusy.value = true
+  try {
+    const c = await setSpeakerConfig({ lanIp: lanIpDraft.value.trim() })
+    speakerConfig.value = c
+    toast(c.configuredIp ? `已固定局域网地址 ${c.effectiveIp || c.configuredIp}` : '已恢复自动选择局域网地址')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存局域网地址失败')
+  } finally {
+    lanIpBusy.value = false
+  }
+}
+
+async function onSpeakerAudioModeChange(v: string | number) {
+  const mode = v === 'mp3' ? 'mp3' : 'auto'
+  try {
+    const c = await setSpeakerConfig({ audioMode: mode })
+    speakerConfig.value = c
+    if (mode === 'mp3' && !c.ffmpegAvailable) toast('已开启兼容转码，但当前后端没有 ffmpeg，转码会失败')
+    else toast(mode === 'mp3' ? '本地曲目输出将转成 MP3' : '本地曲目输出保持原格式')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存音频格式设置失败')
+  }
+}
+let xiaomiPollTimer: number | undefined
+let speakerInitTimer: number | undefined
+
+const dlnaDevices = computed(() => speakerDevices.value.filter((d) => d.provider === 'dlna'))
+const xiaomiDevices = computed(() => speakerDevices.value.filter((d) => d.provider === 'xiaomi'))
+const outputLabel = computed(() => (musicPlayer.output ? `输出：${musicPlayer.output.name}` : '输出：本机'))
+const outputStateLabel = computed(() => {
+  switch (musicPlayer.outputState) {
+    case 'connecting':
+      return '正在连接…'
+    case 'playing':
+      return '播放中'
+    case 'paused':
+      return '已暂停'
+    case 'stopped':
+      return '已停止'
+    case 'error':
+      return '连接失败'
+    default:
+      return '待播放'
+  }
+})
+
+function isCurrentSpeaker(d: SpeakerDevice): boolean {
+  return musicPlayer.output?.provider === d.provider && musicPlayer.output?.id === d.id
+}
+
+function stopXiaomiPoll() {
+  if (xiaomiPollTimer) {
+    clearInterval(xiaomiPollTimer)
+    xiaomiPollTimer = undefined
+  }
+}
+
+function applyXiaomiStatus(st: XiaomiSpeakerStatus) {
+  xiaomiStatus.value = st
+  const l: XiaomiLoginState | undefined = st.login
+  if (l?.status === 'waiting' && l.loginUrl) {
+    xiaomiQrSvg.value = makeQrSvg(l.loginUrl, 190, 'M')
+    startXiaomiPoll()
+  } else {
+    xiaomiQrSvg.value = ''
+    if (l?.status !== 'waiting') stopXiaomiPoll()
+  }
+}
+
+function startXiaomiPoll() {
+  if (xiaomiPollTimer) return
+  xiaomiPollTimer = window.setInterval(async () => {
+    try {
+      const st = await fetchXiaomiStatus()
+      xiaomiStatus.value = st
+      if (st.loggedIn) {
+        xiaomiQrSvg.value = ''
+        stopXiaomiPoll()
+        toast('米家账号已连接，可刷新设备并选择小爱音箱')
+        if (tab.value === 'settings' || outputOpen.value) void loadSpeakerDevices(true)
+        return
+      }
+      const l = st.login
+      if (l?.status === 'waiting') return
+      stopXiaomiPoll()
+      xiaomiQrSvg.value = ''
+      if (l?.status === 'expired' || l?.status === 'error') {
+        toast(l.msg || '二维码已失效，请重新获取')
+      }
+    } catch {
+      /* 单次轮询失败忽略 */
+    }
+  }, 1600)
+}
+
+async function refreshXiaomiStatus() {
+  try {
+    applyXiaomiStatus(await fetchXiaomiStatus())
+  } catch {
+    /* 小爱是可选插件，状态获取失败不影响本机/DLNA */
+  }
+}
+
+async function startXiaomiLogin() {
+  if (xiaomiBusy.value) return
+  xiaomiBusy.value = true
+  try {
+    const r = await startXiaomiQr()
+    const l = r.login || { status: 'error', msg: '获取二维码失败' }
+    xiaomiStatus.value = { ...xiaomiStatus.value, login: l }
+    if (l.status === 'waiting' && l.loginUrl) {
+      xiaomiQrSvg.value = makeQrSvg(l.loginUrl, 190, 'M')
+      startXiaomiPoll()
+    } else {
+      xiaomiQrSvg.value = ''
+      toast(l.msg || '获取米家登录二维码失败')
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '获取米家登录二维码失败')
+  } finally {
+    xiaomiBusy.value = false
+  }
+}
+
+async function doLogoutXiaomi() {
+  if (xiaomiBusy.value) return
+  xiaomiBusy.value = true
+  try {
+    stopXiaomiPoll()
+    xiaomiQrSvg.value = ''
+    const st = await logoutXiaomi()
+    xiaomiStatus.value = st
+    speakerDevices.value = speakerDevices.value.filter((d) => d.provider !== 'xiaomi')
+    if (musicPlayer.output?.provider === 'xiaomi') await chooseSpeaker(null)
+    toast('已退出米家账号')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '退出米家账号失败')
+  } finally {
+    xiaomiBusy.value = false
+  }
+}
+
+async function loadSpeakerDevices(silent = false) {
+  if (speakerScanning.value) return
+  speakerScanning.value = true
+  speakerErrors.value = []
+  try {
+    const [disc, xst] = await Promise.all([
+      discoverSpeakers(2600),
+      fetchXiaomiStatus().catch(() => null),
+    ])
+    speakerDevices.value = disc.devices || []
+    speakerErrors.value = disc.errors || []
+    if (xst) applyXiaomiStatus(xst)
+    if (!silent && !speakerDevices.value.length && speakerErrors.value.length) {
+      toast(speakerErrors.value[0])
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '扫描音响失败'
+    speakerErrors.value = [msg]
+    if (!silent) toast(msg)
+  } finally {
+    speakerScanning.value = false
+  }
+}
+
+function toggleOutputPanel() {
+  outputOpen.value = !outputOpen.value
+  if (outputOpen.value && !speakerDevices.value.length) void loadSpeakerDevices(true)
+}
+
+async function toggleVoiceBridge() {
+  if (voiceBusy.value) return
+  voiceBusy.value = true
+  try {
+    const next = !speakerVoiceUi.enabled
+    const st = await setMusicVoiceEnabled(next)
+    if (!st) {
+      toast('保存小爱语音设置失败')
+      return
+    }
+    toast(next ? (st.loggedIn ? '小爱语音接管已开启' : '已开启，登录米家账号后开始监听') : '小爱语音接管已关闭')
+  } finally {
+    voiceBusy.value = false
+  }
+}
+
+async function chooseSpeaker(dev: SpeakerDevice | null) {
+  outputOpen.value = false
+  const hadCurrent = !!musicPlayer.current && musicPlayer.playing
+  await setOutput(dev)
+  if (musicPlayer.error) {
+    toast(musicPlayer.error)
+    return
+  }
+  if (dev) toast(hadCurrent ? `输出已切换到 ${dev.name}` : `已选择 ${dev.name}，播放时将推送到音响`)
+  else toast('已切回本机播放')
+}
+
 const showRawDiag = ref(false)
 
 function onNowKey(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
+  if (outputOpen.value) {
+    outputOpen.value = false
+    return
+  }
   if (playlistTarget.value) {
     playlistTarget.value = null
     return
@@ -1017,12 +1718,21 @@ onMounted(async () => {
     loadResolvers(),
     loadLx(),
     loadDiagnostics(),
+    refreshMusicAccounts(true),
   ])
+  if (tab.value === 'charts') void loadCharts()
   refreshTimer = window.setInterval(() => {
     if (tab.value === 'settings' || tab.value === 'playlists') {
       void loadDownloads()
     }
   }, 3000)
+  // 音响插件：后台静默扫一次局域网并同步米家登录状态，不阻塞首屏
+  speakerInitTimer = window.setTimeout(() => {
+    void refreshXiaomiStatus()
+    void loadSpeakerDevices(true)
+    void loadSpeakerConfig()
+    void refreshSpeakerVoiceBridgeStatus()
+  }, 450)
 })
 
 onBeforeUnmount(() => {
@@ -1031,6 +1741,9 @@ onBeforeUnmount(() => {
   if (refreshTimer) window.clearInterval(refreshTimer)
   if (queryTimer) window.clearTimeout(queryTimer)
   if (toastTimer) window.clearTimeout(toastTimer)
+  stopAccountQrTimer()
+  if (speakerInitTimer) window.clearTimeout(speakerInitTimer)
+  stopXiaomiPoll()
 })
 </script>
 
@@ -1217,6 +1930,69 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
+    <!-- 榜单 -->
+    <section v-else-if="tab === 'charts'" class="music-section music-charts-page">
+      <div class="music-chart-hero card-panel">
+        <div class="music-chart-hero-text">
+          <div class="music-hero-kicker">QQ 音乐 · 公开榜单</div>
+          <h2 class="music-chart-hero-title">{{ chartName }}</h2>
+          <p class="music-note">热歌 / 新歌 / 飙升 / 流行指数 / 综艺新歌实时榜；缓存 10 分钟，点歌走现有内置源与洛雪源并发解析。</p>
+        </div>
+        <div class="music-hero-actions">
+          <button type="button" class="music-btn accent" :disabled="!chartItems.length || chartsLoading" @click="playChart()">
+            ▶ 播放榜单
+          </button>
+          <button type="button" class="music-btn small" :disabled="chartsLoading" @click="loadCharts(chartType, true)">
+            {{ chartsLoading ? '刷新中…' : '刷新' }}
+          </button>
+        </div>
+      </div>
+      <div class="music-chart-pills" role="tablist" aria-label="榜单类型">
+        <button
+          v-for="c in charts"
+          :key="c.id"
+          type="button"
+          class="music-chart-pill"
+          :class="{ on: chartType === c.id }"
+          role="tab"
+          :aria-selected="chartType === c.id"
+          @click="loadCharts(c.id)"
+        >
+          {{ c.name }}
+        </button>
+      </div>
+      <div v-if="chartsError" class="music-err">{{ chartsError }}</div>
+      <div v-if="chartsLoading && !chartItems.length" class="music-loading">正在拉取榜单…</div>
+      <div v-else-if="!chartItems.length && !chartsError" class="music-empty card-panel">
+        <div class="music-empty-title">榜单暂时没有数据</div>
+        <p class="music-empty-hint">点「刷新」重试，或切到其它榜单。</p>
+      </div>
+      <div v-else-if="chartItems.length" class="music-list card-panel music-chart-list">
+        <div
+          v-for="(t, i) in chartItems"
+          :key="t.id + '-' + i"
+          class="music-row music-chart-row"
+          :class="{ playing: musicPlayer.current?.id === t.id }"
+        >
+          <span class="music-chart-rank" :class="{ top: i < 3 }">{{ i + 1 }}</span>
+          <button type="button" class="music-row-play" title="播放" @click="playChartAt(i)">▶</button>
+          <div class="music-row-cover" :class="{ ph: !t.coverUrl }" aria-hidden="true">
+            <img v-if="t.coverUrl" :src="t.coverUrl" alt="" loading="lazy" />
+            <span v-else>♪</span>
+          </div>
+          <div class="music-row-main">
+            <div class="music-row-title">{{ t.title }}</div>
+            <div class="music-row-sub">
+              {{ (t.artists || []).join(' / ') || '未知歌手' }}
+              <template v-if="t.album"> · {{ t.album }}</template>
+            </div>
+          </div>
+          <span class="music-row-dur">{{ t.durationMs ? formatTime(t.durationMs) : '' }}</span>
+          <button type="button" class="music-icon-btn" title="加入歌单" aria-label="加入歌单" @click="playlistTarget = t">＋</button>
+        </div>
+      </div>
+    </section>
+
     <!-- 歌单 / 收藏 / 历史 -->
     <section v-else-if="tab === 'playlists'" class="music-section">
       <div class="music-lib">
@@ -1266,7 +2042,7 @@ onBeforeUnmount(() => {
                 <span class="grow music-rail-name">{{ p.name }}</span>
                 <span class="music-count">{{ p.trackIds?.length || 0 }}</span>
               </button>
-              <div v-if="!playlists.length" class="music-rail-empty">还没有歌单，在下面创建</div>
+              <div v-if="!playlists.length" class="music-rail-empty">还没有歌单，在下面创建或同步</div>
             </div>
             <div class="music-rail-create">
               <input
@@ -1279,6 +2055,12 @@ onBeforeUnmount(() => {
                 ＋ 新建
               </button>
             </div>
+            <button type="button" class="music-rail-import-btn primary" @click="openAccountSync('wy')">
+              <span aria-hidden="true">☁</span> 同步我的平台歌单
+            </button>
+            <button type="button" class="music-rail-import-btn" @click="openImportPlaylist()">
+              <span aria-hidden="true">⇣</span> 粘贴公开歌单链接
+            </button>
           </div>
         </aside>
 
@@ -1286,15 +2068,27 @@ onBeforeUnmount(() => {
           <template v-if="collectionView === 'playlist'">
             <template v-if="activePlaylist">
               <div class="music-lib-hero">
-                <div class="music-hero-ico">♪</div>
+                <div class="music-hero-ico" :class="{ 'has-cover': activePlaylist.coverUrl }">
+                  <span>♪</span>
+                  <img v-if="activePlaylist.coverUrl" :src="activePlaylist.coverUrl" alt="" @error="hideBrokenImage" />
+                </div>
                 <div class="music-hero-text">
-                  <div class="music-hero-kicker">歌单</div>
+                  <div class="music-hero-kicker">歌单<template v-if="activePlaylist.source === 'wy'"> · 网易云{{ activePlaylist.syncedAt ? '同步' : '导入' }}</template><template v-else-if="activePlaylist.source === 'tx'"> · QQ 音乐{{ activePlaylist.syncedAt ? '同步' : '导入' }}</template></div>
                   <h2 class="music-hero-title">{{ activePlaylist.name }}</h2>
-                  <div class="music-hero-sub">{{ playlistTracks.length }} 首歌曲 · 按歌单顺序播放</div>
+                  <div class="music-hero-sub">{{ playlistTracks.length }} 首歌曲<template v-if="activePlaylist.syncedAt"> · 已从平台同步{{ activePlaylist.truncated && activePlaylist.remoteTotal && activePlaylist.remoteTotal > playlistTracks.length ? `（原歌单 ${activePlaylist.remoteTotal} 首，已截取前 ${playlistTracks.length} 首）` : '' }}</template> · 按歌单顺序播放</div>
                 </div>
                 <div class="music-hero-actions">
                   <button type="button" class="music-btn accent" :disabled="!playlistTracks.length" @click="playPlaylist()">
                     ▶ 播放歌单
+                  </button>
+                  <button
+                    v-if="activePlaylist.source && activePlaylist.externalId"
+                    type="button"
+                    class="music-btn small"
+                    :disabled="resyncBusy"
+                    @click="resyncActivePlaylist()"
+                  >
+                    {{ resyncBusy ? '同步中…' : '同步更新' }}
                   </button>
                   <button type="button" class="music-btn small danger" @click="onDeletePlaylist(activePlaylist.id)">删除</button>
                 </div>
@@ -1318,9 +2112,12 @@ onBeforeUnmount(() => {
             </template>
             <div v-else class="music-lib-empty music-lib-empty-tall">
               <div class="music-lib-empty-ico">♪</div>
-              <div class="music-lib-empty-title">创建第一个歌单</div>
-              <p class="music-lib-empty-hint">在左侧输入名称新建歌单；之后从曲库或在线歌曲点「＋」即可加入。</p>
-              <button type="button" class="music-btn accent" @click="setTab('library')">去曲库听歌</button>
+              <div class="music-lib-empty-title">创建或同步你的第一个歌单</div>
+              <p class="music-lib-empty-hint">在左侧新建歌单，或连接网易云音乐 / QQ 音乐账号，把你自己的歌单一键同步迁移过来；也可以粘贴公开歌单链接导入。</p>
+              <div class="music-lib-empty-actions">
+                <button type="button" class="music-btn accent" @click="openAccountSync('wy')">☁ 同步我的平台歌单</button>
+                <button type="button" class="music-btn" @click="openImportPlaylist()">⇣ 粘贴公开歌单链接</button>
+              </div>
             </div>
           </template>
 
@@ -1399,11 +2196,94 @@ onBeforeUnmount(() => {
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'all' }" @click="settingsPane = 'all'">全部</button>
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'sources' }" @click="settingsPane = 'sources'">音乐目录</button>
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'lx' }" @click="settingsPane = 'lx'">洛雪与点歌机</button>
+        <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'speaker' }" @click="settingsPane = 'speaker'">音响与输出</button>
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'offline' }" @click="settingsPane = 'offline'">下载与离线</button>
         <button type="button" class="music-settings-tab" :class="{ on: settingsPane === 'diag' }" @click="settingsPane = 'diag'">诊断</button>
       </div>
-      <div v-show="settingsPane === 'all' || settingsPane === 'sources' || settingsPane === 'lx'" class="music-two-col" :class="{ single: settingsPane !== 'all' }">
-        <div v-show="settingsPane === 'all' || settingsPane === 'sources'" class="card-panel">
+
+      <!-- 全部：总览卡片；点卡片进入对应分组，避免把所有表单直接堆成两列空白高度不齐 -->
+      <div v-if="settingsPane === 'all'" class="music-settings-overview">
+        <button type="button" class="music-overview-card" @click="settingsPane = 'sources'">
+          <div class="music-overview-top">
+            <span class="music-overview-icon" aria-hidden="true">♫</span>
+            <span class="music-overview-title">音乐目录</span>
+            <span class="music-count-pill">{{ sources.length }} 个</span>
+          </div>
+          <p class="music-overview-desc">添加本机 / 外接存储里的音乐文件夹并扫描本地曲库，支持 MP3、FLAC、M4A、WAV 等格式。</p>
+          <div class="music-overview-foot">
+            <span class="music-overview-meta">{{ sources.length ? sources.slice(0, 2).map((s) => s.name).join('、') + (sources.length > 2 ? ` 等 ${sources.length} 个` : '') : '尚未配置音乐目录' }}</span>
+            <span class="music-overview-go">管理 →</span>
+          </div>
+        </button>
+
+        <button type="button" class="music-overview-card" @click="settingsPane = 'lx'">
+          <div class="music-overview-top">
+            <span class="music-overview-icon" aria-hidden="true">◎</span>
+            <span class="music-overview-title">洛雪与点歌机</span>
+            <span class="music-count-pill">{{ lxSources.filter((s) => s.enabled).length }} / {{ lxSources.length }} 洛雪</span>
+          </div>
+          <p class="music-overview-desc">导入和管理洛雪自定义源脚本，按顺序回退解析；可选启用麦动 Muse 点歌机曲库。</p>
+          <div class="music-overview-foot">
+            <span class="music-overview-meta">点歌机曲库：{{ museStatus?.enabled ? `已启用${museStatus?.count ? ` · ${museStatus.count} 首` : ''}` : '未启用' }}</span>
+            <span class="music-overview-go">管理 →</span>
+          </div>
+        </button>
+
+        <button type="button" class="music-overview-card" @click="settingsPane = 'lx'">
+          <div class="music-overview-top">
+            <span class="music-overview-icon" aria-hidden="true">⇄</span>
+            <span class="music-overview-title">播放解析源</span>
+            <span class="music-count-pill">{{ resolverOrder.filter((k) => resolverEnabled(k)).length }} / 2 启用</span>
+          </div>
+          <p class="music-overview-desc">内置源与洛雪源并发解析，谁先返回可用地址就用谁；可分别启停并调整优先顺序。</p>
+          <div class="music-overview-foot">
+            <span class="music-overview-meta">优先：{{ resolverOrder.filter((k) => resolverEnabled(k)).map((k) => resolverLabel(k)).join(' → ') || '全部关闭' }}</span>
+            <span class="music-overview-go">调整 →</span>
+          </div>
+        </button>
+
+        <button type="button" class="music-overview-card" @click="settingsPane = 'speaker'">
+          <div class="music-overview-top">
+            <span class="music-overview-icon" aria-hidden="true">♪</span>
+            <span class="music-overview-title">音响与输出</span>
+            <span class="music-count-pill">{{ musicPlayer.output ? musicPlayer.output.name : '本机播放' }}</span>
+          </div>
+          <p class="music-overview-desc">发现并连接 DLNA / UPnP 音响、扫码连接小爱音箱，设置网络与兼容输出、小爱语音点歌。</p>
+          <div class="music-overview-foot">
+            <span class="music-overview-meta">小爱：{{ xiaomiStatus.loggedIn ? '已连接' : '未连接' }} · 语音接管：{{ speakerVoiceUi.enabled ? (speakerVoiceUi.running ? '监听中' : '已开启') : '已关闭' }}</span>
+            <span class="music-overview-go">设置 →</span>
+          </div>
+        </button>
+
+        <button type="button" class="music-overview-card" @click="settingsPane = 'offline'">
+          <div class="music-overview-top">
+            <span class="music-overview-icon" aria-hidden="true">↓</span>
+            <span class="music-overview-title">下载与离线</span>
+            <span class="music-count-pill">{{ downloads.length }} 个任务</span>
+          </div>
+          <p class="music-overview-desc">查看在线歌曲的离线下载进度、已完成的文件，以及删除不需要的下载任务。</p>
+          <div class="music-overview-foot">
+            <span class="music-overview-meta">{{ downloads.length ? `进行中 ${downloads.filter((d) => d.status !== 'done' && d.status !== 'error').length} · 已完成 ${downloads.filter((d) => d.status === 'done').length}` : '暂无下载任务' }}</span>
+            <span class="music-overview-go">查看 →</span>
+          </div>
+        </button>
+
+        <button type="button" class="music-overview-card" @click="settingsPane = 'diag'">
+          <div class="music-overview-top">
+            <span class="music-overview-icon" aria-hidden="true">◈</span>
+            <span class="music-overview-title">音乐诊断</span>
+            <span class="music-count-pill">Node {{ runtime?.nodeRuntime ? '就绪' : '未就绪' }}</span>
+          </div>
+          <p class="music-overview-desc">查看音乐运行时就绪状态、可用平台、搜索 / 解析指标与最近日志，便于定位源问题。</p>
+          <div class="music-overview-foot">
+            <span class="music-overview-meta">可用平台：{{ diagPlatforms.join(' / ') || '—' }}</span>
+            <span class="music-overview-go">查看 →</span>
+          </div>
+        </button>
+      </div>
+
+      <div v-show="settingsPane === 'sources' || settingsPane === 'lx'" class="music-two-col single">
+        <div v-show="settingsPane === 'sources'" class="card-panel">
           <div class="music-section-head">
             <div>
               <div class="music-section-title">音乐目录</div>
@@ -1439,7 +2319,7 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <div v-show="settingsPane === 'all' || settingsPane === 'lx'" class="card-panel">
+        <div v-show="settingsPane === 'lx'" class="card-panel">
           <div class="music-section-head">
             <div>
               <div class="music-section-title">洛雪（LX）音乐源</div>
@@ -1527,7 +2407,7 @@ onBeforeUnmount(() => {
           <div v-else class="music-empty-inline">尚未导入洛雪源（可选；内置源已可直接解析主流平台）</div>
         </div>
 
-        <div v-show="settingsPane === 'all' || settingsPane === 'lx'" class="card-panel music-resolver-card">
+        <div v-show="settingsPane === 'lx'" class="card-panel music-resolver-card">
           <div class="music-section-head">
             <div>
               <div class="music-section-title">播放解析源</div>
@@ -1562,8 +2442,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-show="settingsPane === 'all' || settingsPane === 'offline' || settingsPane === 'diag'" class="music-two-col" :class="{ single: settingsPane !== 'all' }">
-        <div v-show="settingsPane === 'all' || settingsPane === 'offline'" class="card-panel">
+      <div v-show="settingsPane === 'offline' || settingsPane === 'diag'" class="music-two-col single">
+        <div v-show="settingsPane === 'offline'" class="card-panel">
           <div class="music-section-head">
             <div class="music-section-title">离线下载</div>
             <button type="button" class="music-btn small" @click="loadDownloads()">刷新</button>
@@ -1583,7 +2463,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-show="settingsPane === 'all' || settingsPane === 'diag'" class="card-panel">
+        <div v-show="settingsPane === 'diag'" class="card-panel">
           <div class="music-section-head">
             <div class="music-section-title">音乐诊断</div>
             <div class="music-section-actions">
@@ -1624,7 +2504,278 @@ onBeforeUnmount(() => {
           <pre v-if="showRawDiag" class="music-diag">{{ diag ? JSON.stringify(diag, null, 2) : '加载中…' }}</pre>
         </div>
       </div>
+
+      <!-- 音响与输出 -->
+      <div v-show="settingsPane === 'speaker'" class="music-two-col single">
+        <div class="card-panel music-speaker-card">
+          <div class="music-section-head">
+            <div>
+              <div class="music-section-title">DLNA / UPnP 音响</div>
+              <p class="music-note music-card-hint">
+                同一 Wi-Fi 下自动发现支持 DLNA/UPnP 的电视、功放、回音壁和网络音响；免登录，直接由本机推送音频流。设备需与本机处于同一局域网；FLAC 等格式能否解码取决于音响自身能力。
+              </p>
+            </div>
+            <span class="music-count-pill">{{ dlnaDevices.length }} 台</span>
+          </div>
+          <div class="music-section-actions">
+            <button type="button" class="music-btn accent" :disabled="speakerScanning" @click="loadSpeakerDevices()">
+              {{ speakerScanning ? '扫描中…' : '扫描 DLNA 音响' }}
+            </button>
+            <span v-if="musicPlayer.output?.provider === 'dlna'" class="music-badge ok">当前输出：{{ musicPlayer.output.name }}</span>
+          </div>
+          <div v-if="speakerScanning && !dlnaDevices.length" class="music-loading">正在搜索同一 Wi-Fi 下的 DLNA 音响…</div>
+          <div v-else-if="!dlnaDevices.length" class="music-empty-inline">未发现 DLNA 音响。确认音响已通电并连到同一 Wi-Fi 后点「扫描」。</div>
+          <div v-else class="music-source-list">
+            <div v-for="d in dlnaDevices" :key="'dlna-' + d.id" class="music-source-item">
+              <div class="grow">
+                <div class="music-source-name">{{ d.name }}</div>
+                <div class="music-source-path">DLNA · {{ d.host }}<template v-if="d.canVolume"> · 支持音量控制</template></div>
+              </div>
+              <button type="button" class="music-btn small" :class="{ accent: !isCurrentSpeaker(d) }" :disabled="isCurrentSpeaker(d)" @click="chooseSpeaker(d)">
+                {{ isCurrentSpeaker(d) ? '当前输出' : '设为输出' }}
+              </button>
+            </div>
+          </div>
+          <div v-for="(err, i) in speakerErrors.filter((e) => !e.includes('小爱'))" :key="i" class="music-err">{{ err }}</div>
+
+          <div class="speaker-config-box">
+            <div class="music-section-title">网络与输出兼容</div>
+            <p class="music-note music-card-hint">
+              本机局域网地址：<b>{{ speakerConfig.effectiveIp || '未识别' }}</b>
+              <template v-if="speakerConfig.configuredIp">（手动固定）</template>
+              <template v-else>（自动选择）</template>
+              <template v-if="speakerConfig.ips?.length"> · 候选：{{ speakerConfig.ips.join('、') }}</template>
+            </p>
+            <div class="music-section-actions">
+              <input v-model="lanIpDraft" class="music-input" placeholder="留空自动选择，或填写音箱可访问的本机 IP" />
+              <button type="button" class="music-btn small" :disabled="lanIpBusy" @click="saveLanIp()">{{ lanIpBusy ? '保存中…' : '保存地址' }}</button>
+            </div>
+            <div class="music-section-actions speaker-audio-mode-row">
+              <span class="music-note">本地曲目输出格式</span>
+              <PillSelect :model-value="speakerConfig.audioMode || 'auto'" :options="speakerAudioOptions" aria-label="音响音频格式" @update:model-value="onSpeakerAudioModeChange" />
+              <span v-if="speakerConfig.audioMode === 'mp3' && !speakerConfig.ffmpegAvailable" class="music-err">当前后端没有 ffmpeg，转码会失败</span>
+            </div>
+            <p class="music-note music-card-hint">多网卡 / 容器 / 端口转发时音箱可能访问不到自动选出的地址，可手动固定；部分小爱或老 DLNA 音响不能解码 FLAC/WAV/APE，可切到「兼容转码 MP3」（仅本地曲目）。</p>
+          </div>
+        </div>
+
+        <div class="card-panel music-speaker-card">
+          <div class="music-section-head">
+            <div>
+              <div class="music-section-title">小爱音箱（米家扫码）</div>
+              <p class="music-note music-card-hint">
+                用米家 App 扫码连接账号后，可把当前歌曲推送到小爱音箱并控制暂停/继续/音量。账号凭据仅保存在本机数据目录；云端接口变化时可能失效。
+              </p>
+            </div>
+            <span class="music-count-pill">{{ xiaomiStatus.loggedIn ? `已连接${xiaomiStatus.account?.userIdTail ? ' · ' + xiaomiStatus.account.userIdTail : ''}` : '未连接' }}</span>
+          </div>
+          <template v-if="!xiaomiStatus.loggedIn">
+            <div class="music-section-actions">
+              <button type="button" class="music-btn accent" :disabled="xiaomiBusy" @click="startXiaomiLogin()">
+                {{ xiaomiBusy ? '获取中…' : xiaomiQrSvg ? '刷新二维码' : '获取米家登录二维码' }}
+              </button>
+            </div>
+            <div v-if="xiaomiQrSvg" class="speaker-qr-box">
+              <div class="speaker-qr" v-html="xiaomiQrSvg" />
+              <p class="music-note">{{ xiaomiStatus.login?.msg || '请使用米家 App 扫描二维码并确认登录' }}</p>
+            </div>
+            <p v-else-if="xiaomiStatus.login?.msg" class="music-note">{{ xiaomiStatus.login.msg }}</p>
+            <p v-else class="music-note music-card-hint">不连接小爱不影响本机与 DLNA 音响的使用。</p>
+          </template>
+          <template v-else>
+            <div class="music-section-actions">
+              <button type="button" class="music-btn small accent" :disabled="speakerScanning" @click="loadSpeakerDevices()">
+                {{ speakerScanning ? '刷新中…' : '刷新设备' }}
+              </button>
+              <button type="button" class="music-btn small danger" :disabled="xiaomiBusy" @click="doLogoutXiaomi()">退出登录</button>
+            </div>
+            <div v-if="!xiaomiDevices.length" class="music-empty-inline">未发现在线小爱音箱；确认设备已联网后点「刷新设备」。</div>
+            <div v-else class="music-source-list">
+              <div v-for="d in xiaomiDevices" :key="'xiaomi-' + d.id" class="music-source-item">
+                <div class="grow">
+                  <div class="music-source-name">{{ d.name }}</div>
+                  <div class="music-source-path">小爱音箱 · {{ d.hardware || d.model || 'MiNA' }}</div>
+                </div>
+                <button type="button" class="music-btn small" :class="{ accent: !isCurrentSpeaker(d) }" :disabled="isCurrentSpeaker(d)" @click="chooseSpeaker(d)">
+                  {{ isCurrentSpeaker(d) ? '当前输出' : '设为输出' }}
+                </button>
+              </div>
+            </div>
+
+            <div class="speaker-voice-box">
+              <div class="music-section-head">
+                <div>
+                  <div class="music-section-title">小爱语音指令</div>
+                  <p class="music-note music-card-hint">
+                    开启后对小爱说「播放晴天」「下一首」「换一首」「停止播放」「猫窝在播放什么」，会打断小爱自带回答，改用猫窝曲库/在线搜索并推送到正在对话的这台小爱；暂停/继续由小爱原生处理并同步回猫窝。
+                  </p>
+                </div>
+                <span class="music-count-pill">{{ speakerVoiceUi.enabled ? (speakerVoiceUi.running ? '监听中' : '已开启') : '已关闭' }}</span>
+              </div>
+              <div class="music-section-actions">
+                <button type="button" class="music-btn small" :class="{ accent: !speakerVoiceUi.enabled }" :disabled="voiceBusy" @click="toggleVoiceBridge()">
+                  {{ voiceBusy ? '切换中…' : speakerVoiceUi.enabled ? '关闭语音接管' : '开启语音接管' }}
+                </button>
+                <button type="button" class="music-btn small" @click="refreshSpeakerVoiceBridgeStatus()">刷新状态</button>
+              </div>
+              <p class="music-note">
+                最近指令：
+                <template v-if="speakerVoiceUi.lastCommand">
+                  “{{ speakerVoiceUi.lastCommand.rawQuery || speakerVoiceUi.lastCommand.query }}” → {{ speakerVoiceUi.lastCommand.result || '等待前端执行' }}
+                </template>
+                <template v-else>暂无</template>
+                <template v-if="!speakerVoiceUi.frontendActive">（等待 App 前端心跳）</template>
+              </p>
+              <div v-if="speakerVoiceUi.lastError" class="music-err">{{ speakerVoiceUi.lastError }}</div>
+            </div>
+          </template>
+          <div v-for="(err, i) in speakerErrors.filter((e) => e.includes('小爱'))" :key="'xe-' + i" class="music-err">{{ err }}</div>
+        </div>
+      </div>
     </section>
+
+    <!-- 同步我的平台歌单 -->
+    <Teleport to="body">
+      <div v-if="accountModalOpen" class="music-modal-mask" data-tv-scope data-tv-keep-open @click.self="closeAccountSync()">
+        <div class="music-modal music-account-modal" role="dialog" aria-modal="true" aria-label="同步我的平台歌单">
+          <div class="music-modal-head">
+            <div class="music-section-title">同步我的平台歌单</div>
+            <button type="button" class="music-icon-btn" data-tv-first aria-label="关闭" @click="closeAccountSync()">✕</button>
+          </div>
+          <div class="music-account-tabs">
+            <div class="music-mode-tabs" role="tablist" aria-label="平台账号">
+              <button type="button" class="music-mode-tab" :class="{ on: accountPlatform === 'wy' }" @click="switchAccountPlatform('wy')">网易云音乐</button>
+              <button type="button" class="music-mode-tab" :class="{ on: accountPlatform === 'tx' }" @click="switchAccountPlatform('tx')">QQ 音乐</button>
+            </div>
+            <span class="music-account-state-pill" :class="{ on: accounts[accountPlatform].connected }">{{ accounts[accountPlatform].connected ? '已连接' : '未连接' }}</span>
+          </div>
+          <p class="music-note music-account-hint">
+            连接你自己的平台账号后，读取「我喜欢的音乐 / 创建的歌单 / 收藏的歌单」，勾选后一键迁移到猫窝歌单；再次同步会覆盖更新同一个歌单，不会重复创建。凭据只保存在本机数据目录。
+          </p>
+          <div v-if="accountError" class="music-err music-account-err">{{ accountError }}</div>
+
+          <template v-if="!accounts[accountPlatform].connected">
+            <div class="music-account-login">
+              <div class="music-account-qr-row">
+                <div v-if="accountQrImage" class="music-account-qr"><img :src="accountQrImage" alt="QQ 登录二维码" /></div>
+                <div v-else-if="accountQrSvg" class="music-account-qr" v-html="accountQrSvg" />
+                <div class="music-account-qr-copy">
+                  <div class="music-account-title">扫码登录 {{ accountPlatform === 'wy' ? '网易云音乐' : 'QQ 音乐' }}</div>
+                  <p v-if="accountPlatform === 'wy'" class="music-note">打开网易云音乐 App → 右上角扫码 → 在手机上确认登录；二维码过期后点「刷新二维码」。</p>
+                  <p v-else class="music-note">打开手机 QQ → 扫一扫 → 在手机上确认授权登录 QQ 音乐（走 QQ 互联授权）；二维码过期后点「刷新二维码」。</p>
+                  <p v-if="accountQrMsg" class="music-account-qr-status" :class="accountQrStatus">{{ accountQrMsg }}</p>
+                  <button type="button" class="music-btn accent" :disabled="accountBusy" @click="startAccountQr()">
+                    {{ accountBusy ? '获取中…' : (accountQrSvg || accountQrImage) ? '刷新二维码' : (accountPlatform === 'wy' ? '获取登录二维码' : '获取 QQ 登录二维码') }}
+                  </button>
+                </div>
+              </div>
+              <div class="music-account-divider"><span>或者粘贴 Cookie</span></div>
+            </div>
+            <div class="music-account-cookie">
+              <div class="music-account-title">{{ accountPlatform === 'wy' ? '粘贴网易云 Cookie' : '粘贴 QQ 音乐 Cookie' }}</div>
+              <p class="music-note">
+                <template v-if="accountPlatform === 'wy'">电脑浏览器登录 music.163.com 后，从开发者工具复制包含 <b>MUSIC_U</b> 的 Cookie。</template>
+                <template v-else>电脑浏览器登录 y.qq.com 后，复制完整 Cookie（需要包含 <b>uin</b> 以及 <b>qm_keyst</b> / <b>qqmusic_key</b>）。</template>
+              </p>
+              <textarea v-model="accountCookieInput" class="music-textarea" rows="2" :placeholder="accountPlatform === 'wy' ? 'Cookie: MUSIC_U=…; __csrf=…' : 'Cookie: uin=…; qm_keyst=…'" />
+              <div class="music-section-actions music-account-cookie-actions">
+                <button type="button" class="music-btn accent" :disabled="accountBusy || !accountCookieInput.trim()" @click="bindAccountCookie()">
+                  {{ accountBusy ? '校验中…' : '连接账号' }}
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="music-account-current">
+              <div class="music-account-avatar">
+                <img v-if="accounts[accountPlatform].avatarUrl" :src="accounts[accountPlatform].avatarUrl" alt="" @error="hideBrokenImage" />
+                <span v-else>♪</span>
+              </div>
+              <div class="grow music-account-current-text">
+                <div class="music-account-name">{{ accounts[accountPlatform].nickname || accountLabel(accountPlatform) }}</div>
+                <div class="music-note">UID {{ accounts[accountPlatform].uid }} · 凭据只保存在本机</div>
+              </div>
+              <button type="button" class="music-btn small" :disabled="accountPlaylistsLoading || !!accountSyncing" @click="loadAccountPlaylists()">
+                {{ accountPlaylistsLoading ? '读取中…' : '刷新歌单' }}
+              </button>
+              <button type="button" class="music-btn small danger" :disabled="accountBusy || !!accountSyncing" @click="logoutAccount(accountPlatform)">退出登录</button>
+            </div>
+            <div class="music-account-toolbar">
+              <span class="music-note">共 {{ accountPlaylists.length }} 个歌单，已选 {{ accountSelected.length }} 个</span>
+              <button type="button" class="music-btn small" :disabled="!accountPlaylists.length || accountPlaylistsLoading" @click="selectAllAccountPlaylists()">
+                {{ accountPlaylists.length && accountSelected.length === accountPlaylists.length ? '取消全选' : '全选' }}
+              </button>
+            </div>
+            <div v-if="accountPlaylistsLoading" class="music-loading">正在读取我的歌单…</div>
+            <div v-else-if="!accountPlaylists.length" class="music-empty-inline">这个账号下没有读取到歌单</div>
+            <div v-else class="music-account-playlists">
+              <button
+                v-for="p in accountPlaylists"
+                :key="p.id"
+                type="button"
+                class="music-account-pl"
+                :class="{ on: accountSelected.includes(p.id) }"
+                @click="toggleAccountSelect(p.id)"
+              >
+                <span class="music-account-check" aria-hidden="true">{{ accountSelected.includes(p.id) ? '✓' : '' }}</span>
+                <span class="music-account-pl-cover">
+                  <img v-if="p.coverUrl" :src="p.coverUrl" alt="" @error="hideBrokenImage" />
+                  <span v-else>♪</span>
+                </span>
+                <span class="music-account-pl-main">
+                  <span class="music-account-pl-name">{{ p.name }}</span>
+                  <span class="music-account-pl-sub">{{ p.trackCount || 0 }} 首<template v-if="p.liked"> · 我喜欢的音乐</template><template v-else-if="p.collected"> · 收藏</template><template v-else> · 创建</template></span>
+                </span>
+                <span v-if="p.synced" class="music-badge ok">已同步</span>
+              </button>
+            </div>
+            <div class="music-account-footer">
+              <button type="button" class="music-btn accent" :disabled="!accountSelected.length || !!accountSyncing" @click="syncSelectedAccountPlaylists()">
+                {{ accountSyncing || `同步选中歌单（${accountSelected.length}）` }}
+              </button>
+              <span class="music-note">单歌单最多同步前 1000 首；重复同步会更新已有歌单。</span>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 导入外部歌单 -->
+    <Teleport to="body">
+      <div v-if="importOpen" class="music-modal-mask" data-tv-scope data-tv-keep-open @click.self="importOpen = false">
+        <div class="music-modal music-import-modal" role="dialog" aria-modal="true" aria-label="导入外部歌单">
+          <div class="music-modal-head">
+            <div class="music-section-title">导入外部歌单</div>
+            <button type="button" class="music-icon-btn" data-tv-first aria-label="关闭" @click="importOpen = false">✕</button>
+          </div>
+          <p class="music-note music-import-hint">
+            粘贴 <b>QQ 音乐</b> 或 <b>网易云音乐</b> 的公开歌单分享链接即可导入为本地歌单：不需要登录，也不保存 Cookie；导入后歌曲沿用现有的内置源 / 洛雪源解析播放。
+          </p>
+          <div class="music-import-platforms music-mode-tabs" role="tablist" aria-label="歌单平台">
+            <button type="button" class="music-mode-tab" :class="{ on: importPlatform === 'auto' }" @click="importPlatform = 'auto'">自动识别</button>
+            <button type="button" class="music-mode-tab" :class="{ on: importPlatform === 'wy' }" @click="importPlatform = 'wy'">网易云音乐</button>
+            <button type="button" class="music-mode-tab" :class="{ on: importPlatform === 'tx' }" @click="importPlatform = 'tx'">QQ 音乐</button>
+          </div>
+          <input
+            v-model="importUrl"
+            class="music-input music-import-input"
+            placeholder="粘贴歌单链接，例如 https://music.163.com/playlist?id=… 或 https://y.qq.com/n/ryqq/playlist/…"
+            @keydown.enter="submitImportPlaylist()"
+          />
+          <div class="music-import-examples">
+            <span class="music-note">分享文案里带链接也可以直接粘贴，会自动提取链接；超长歌单截取前 300 首。</span>
+          </div>
+          <div v-if="importError" class="music-err">{{ importError }}</div>
+          <div class="music-section-actions music-import-actions">
+            <button type="button" class="music-btn accent" :disabled="importBusy || !importUrl.trim()" @click="submitImportPlaylist()">
+              {{ importBusy ? '正在读取歌单…' : '导入歌单' }}
+            </button>
+            <button type="button" class="music-btn" :disabled="importBusy" @click="importOpen = false">取消</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 加入歌单弹框 -->
     <Teleport to="body">
@@ -1658,7 +2809,7 @@ onBeforeUnmount(() => {
           <div v-if="musicPlayer.current.coverUrl" class="now-backdrop" :style="{ backgroundImage: `url(${musicPlayer.current.coverUrl})` }" aria-hidden="true"></div>
           <div class="now-head">
             <div class="now-head-title">正在播放</div>
-            <button type="button" class="music-btn" data-tv-first @click="closeNow">收起</button>
+            <button type="button" class="music-btn now-close" data-tv-first @click="closeNow">收起</button>
           </div>
           <div class="now-body">
             <div class="now-left">
@@ -1666,89 +2817,174 @@ onBeforeUnmount(() => {
                 <img v-if="musicPlayer.current.coverUrl" :src="musicPlayer.current.coverUrl" alt="" />
                 <span v-else class="now-cover-icon">♪</span>
               </div>
-              <div class="now-title">{{ musicPlayer.current.title }}</div>
-              <div class="now-artist">{{ (musicPlayer.current.artists || []).join(' / ') || '未知歌手' }}</div>
-              <div class="now-source">{{ viaText }}{{ musicPlayer.current.ext ? ` · ${musicPlayer.current.ext.toUpperCase()}` : '' }}</div>
+              <div class="now-meta">
+                <div class="now-title">{{ musicPlayer.current.title }}</div>
+                <div class="now-artist">{{ (musicPlayer.current.artists || []).join(' / ') || '未知歌手' }}</div>
+                <div class="now-source">{{ viaText }}{{ musicPlayer.current.ext ? ` · ${musicPlayer.current.ext.toUpperCase()}` : '' }}</div>
+              </div>
             </div>
-            <div class="now-lyrics">
-              <div class="now-lyrics-head">
-                <div class="now-lyrics-title">歌词</div>
-                <div class="now-lyrics-tools">
+            <div class="now-right">
+              <div class="now-tabs" role="tablist" aria-label="播放台面板">
+                <button type="button" class="now-tab" :class="{ on: nowTab === 'lyrics' }" role="tab" :aria-selected="nowTab === 'lyrics'" @click="nowTab = 'lyrics'">歌词</button>
+                <button type="button" class="now-tab" :class="{ on: nowTab === 'queue' }" role="tab" :aria-selected="nowTab === 'queue'" @click="nowTab = 'queue'">
+                  播放队列<em>{{ musicPlayer.queue.length }}</em>
+                </button>
+                <span class="grow" />
+                <div v-if="nowTab === 'lyrics'" class="now-lyrics-tools">
                   <button type="button" class="music-btn small" title="歌词提前 0.5 秒" @click="shiftNowLyricOffset(-500)">词 -0.5</button>
                   <span class="now-lyric-offset">{{ nowLyricOffsetMs > 0 ? '+' : '' }}{{ (nowLyricOffsetMs / 1000).toFixed(1) }}s</span>
                   <button type="button" class="music-btn small" title="歌词延后 0.5 秒" @click="shiftNowLyricOffset(500)">词 +0.5</button>
                   <button type="button" class="music-btn small" @click="openLyricEditor()">编辑</button>
                 </div>
               </div>
-              <div v-if="lyricEditing" class="now-lyric-editor">
-                <textarea v-model="lyricDraft" class="music-textarea" rows="6" placeholder="粘贴 LRC 歌词，例如：[00:12.00]歌词内容" />
-                <div class="music-section-actions">
-                  <button type="button" class="music-btn small accent" :disabled="lyricSaving" @click="onSaveLyric()">{{ lyricSaving ? '保存中…' : '保存歌词' }}</button>
-                  <button type="button" class="music-btn small" @click="lyricEditing = false">取消</button>
+              <div v-show="nowTab === 'lyrics'" class="now-lyrics">
+                <div v-if="lyricEditing" class="now-lyric-editor">
+                  <textarea v-model="lyricDraft" class="music-textarea" rows="6" placeholder="粘贴 LRC 歌词，例如：[00:12.00]歌词内容" />
+                  <div class="music-section-actions">
+                    <button type="button" class="music-btn small accent" :disabled="lyricSaving" @click="onSaveLyric()">{{ lyricSaving ? '保存中…' : '保存歌词' }}</button>
+                    <button type="button" class="music-btn small" @click="lyricEditing = false">取消</button>
+                  </div>
+                </div>
+                <template v-else>
+                  <div v-if="musicPlayer.lyricLoading && !nowLyric.lines.length" class="music-empty-inline">正在获取歌词与封面…</div>
+                  <div v-else-if="!nowLyric.lines.length" class="music-empty-inline">
+                    {{ musicPlayer.current.online ? '在线曲目暂无歌词（可点「编辑」粘贴歌词）' : '暂无歌词，可点「编辑」粘贴歌词或放同名 .lrc 后重新扫描' }}
+                  </div>
+                  <div v-for="ln in nowLyricWindow" :key="ln.timeMs + ln.text" class="now-lyric-line" :class="{ active: ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs }">
+                    {{ ln.text }}
+                  </div>
+                </template>
+              </div>
+              <div v-show="nowTab === 'queue'" class="now-queue">
+                <div class="now-queue-head">
+                  <span class="music-note">{{ musicPlayer.queue.length ? `共 ${musicPlayer.queue.length} 首，当前第 ${musicPlayer.index + 1} 首` : '' }}</span>
+                  <button type="button" class="music-btn small" :disabled="!musicPlayer.queue.length" @click="playQueueItem(0)">从头播放</button>
+                </div>
+                <div v-if="!musicPlayer.queue.length" class="music-empty-inline">队列为空</div>
+                <div v-else class="now-queue-list">
+                  <div v-for="(q, qi) in musicPlayer.queue" :key="q.id + '-' + qi" class="music-row now-queue-row" :class="{ playing: qi === musicPlayer.index }" draggable="true" @dragstart="queueDragFrom = qi" @dragover.prevent @drop="onQueueDrop(qi)">
+                    <button type="button" class="music-row-play" @click="playQueueItem(qi)">▶</button>
+                    <div class="music-row-main">
+                      <div class="music-row-title">{{ q.title }}</div>
+                      <div class="music-row-sub">{{ (q.artists || []).join(' / ') }}</div>
+                    </div>
+                    <button type="button" class="music-icon-btn" title="上移" :disabled="qi === 0" @click="moveQueueBy(qi, -1)">↑</button>
+                    <button type="button" class="music-icon-btn" title="下移" :disabled="qi === musicPlayer.queue.length - 1" @click="moveQueueBy(qi, 1)">↓</button>
+                    <button type="button" class="music-icon-btn" title="移出队列" @click="removeQueueItem(qi)">✕</button>
+                  </div>
                 </div>
               </div>
-              <template v-else>
-                <div v-if="musicPlayer.lyricLoading && !nowLyric.lines.length" class="music-empty-inline">正在获取歌词与封面…</div>
-                <div v-else-if="!nowLyric.lines.length" class="music-empty-inline">
-                  {{ musicPlayer.current.online ? '在线曲目暂无歌词（可点「编辑」粘贴歌词）' : '暂无歌词，可点「编辑」粘贴歌词或放同名 .lrc 后重新扫描' }}
-                </div>
-                <div v-for="ln in nowLyricWindow" :key="ln.timeMs + ln.text" class="now-lyric-line" :class="{ active: ln.timeMs === nowLyric.lines[nowActiveLine]?.timeMs }">
-                  {{ ln.text }}
-                </div>
-              </template>
             </div>
           </div>
-          <div class="now-progress-row">
-            <span>{{ formatTime(musicPlayer.positionMs) }}</span>
-            <div class="now-progress">
-              <i :style="{ width: nowProgressPct + '%' }" />
-              <input
-                type="range"
-                min="0"
-                :max="Math.max(1000, musicPlayer.durationMs || 1000)"
-                :value="musicPlayer.positionMs"
-                aria-label="播放进度"
-                @change="onSeekInput"
-              />
-            </div>
-            <span>{{ formatTime(musicPlayer.durationMs) }}</span>
-          </div>
-          <div v-if="musicPlayer.error" class="music-err">{{ musicPlayer.error }}</div>
-          <div class="now-controls">
-            <button type="button" class="music-btn" :class="{ on: musicPlayer.shuffle }" title="随机播放" @click="toggleShuffle()">随机</button>
-            <button type="button" class="music-btn" @click="prevTrack()">上一首</button>
-            <button type="button" class="music-btn accent big" :disabled="musicPlayer.loading" @click="togglePlay()">
-              {{ musicPlayer.loading ? '加载中…' : musicPlayer.playing ? '暂停' : '播放' }}
-            </button>
-            <button type="button" class="music-btn" @click="nextTrack()">下一首</button>
-            <button type="button" class="music-btn" @click="toggleRepeatMode()">{{ repeatLabel() }}</button>
-            <span class="grow" />
-            <button type="button" class="music-btn" :class="{ on: isFav(musicPlayer.current.id) }" @click="toggleFav(musicPlayer.current)">
-              {{ isFav(musicPlayer.current.id) ? '★ 已收藏' : '☆ 收藏' }}
-            </button>
-            <button v-if="musicPlayer.current.online" type="button" class="music-btn" @click="downloadCurrent()">下载</button>
-          </div>
-          <div class="now-volume">
-            <span>音量</span>
-            <input type="range" min="0" max="100" :value="Math.round(musicPlayer.volume * 100)" aria-label="音量" @input="onVolumeInput" />
-          </div>
-          <div class="now-queue">
-            <div class="music-section-head">
-              <div class="music-section-title">播放队列（{{ musicPlayer.queue.length }}）</div>
-              <button type="button" class="music-btn small" :disabled="!musicPlayer.queue.length" @click="playQueueItem(0)">从头播放</button>
-            </div>
-            <div v-if="!musicPlayer.queue.length" class="music-empty-inline">队列为空</div>
-            <div v-for="(q, qi) in musicPlayer.queue" :key="q.id + '-' + qi" class="music-row now-queue-row" :class="{ playing: qi === musicPlayer.index }" draggable="true" @dragstart="queueDragFrom = qi" @dragover.prevent @drop="onQueueDrop(qi)">
-              <button type="button" class="music-row-play" @click="playQueueItem(qi)">▶</button>
-              <div class="music-row-main">
-                <div class="music-row-title">{{ q.title }}</div>
-                <div class="music-row-sub">{{ (q.artists || []).join(' / ') }}</div>
+          <div class="now-dock">
+            <div class="now-progress-row">
+              <span>{{ formatTime(musicPlayer.positionMs) }}</span>
+              <div class="now-progress">
+                <i :style="{ width: nowProgressPct + '%' }" />
+                <input
+                  type="range"
+                  min="0"
+                  :max="Math.max(1000, musicPlayer.durationMs || 1000)"
+                  :value="musicPlayer.positionMs"
+                  aria-label="播放进度"
+                  @change="onSeekInput"
+                />
               </div>
-              <button type="button" class="music-icon-btn" title="上移" :disabled="qi === 0" @click="moveQueueBy(qi, -1)">↑</button>
-              <button type="button" class="music-icon-btn" title="下移" :disabled="qi === musicPlayer.queue.length - 1" @click="moveQueueBy(qi, 1)">↓</button>
-              <button type="button" class="music-icon-btn" title="移出队列" @click="removeQueueItem(qi)">✕</button>
+              <span>{{ formatTime(musicPlayer.durationMs) }}</span>
+            </div>
+            <div v-if="musicPlayer.error" class="music-err">{{ musicPlayer.error }}</div>
+            <div class="now-controls">
+              <div class="now-controls-side">
+                <button type="button" class="music-btn ghost" :class="{ on: musicPlayer.shuffle }" title="随机播放" @click="toggleShuffle()">随机</button>
+                <button type="button" class="music-btn ghost" title="切换播放模式" @click="toggleRepeatMode()">{{ repeatLabel() }}</button>
+              </div>
+              <div class="now-transport">
+                <button type="button" class="now-transport-btn" aria-label="上一首" title="上一首" @click="prevTrack()">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2.2v12H6zm3.4 6L18 6v12z" /></svg>
+                </button>
+                <button type="button" class="now-transport-btn primary" :disabled="musicPlayer.loading" :aria-label="musicPlayer.loading ? '加载中' : musicPlayer.playing ? '暂停' : '播放'" :title="musicPlayer.loading ? '加载中' : musicPlayer.playing ? '暂停' : '播放'" @click="togglePlay()">
+                  <span v-if="musicPlayer.loading" class="now-transport-loading">…</span>
+                  <svg v-else-if="musicPlayer.playing" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.6v14H7zm6.4 0H17v14h-3.6z" /></svg>
+                  <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+                </button>
+                <button type="button" class="now-transport-btn" aria-label="下一首" title="下一首" @click="nextTrack()">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.8 6H18v12h-2.2zM6 6l8.6 6L6 18z" /></svg>
+                </button>
+              </div>
+              <div class="now-controls-side end">
+                <button type="button" class="music-btn ghost" :class="{ on: isFav(musicPlayer.current.id) }" @click="toggleFav(musicPlayer.current)">
+                  {{ isFav(musicPlayer.current.id) ? '★ 已收藏' : '☆ 收藏' }}
+                </button>
+                <button v-if="musicPlayer.current.online" type="button" class="music-btn ghost" @click="downloadCurrent()">下载</button>
+              </div>
+            </div>
+            <div class="now-dock-bottom">
+              <div class="now-output-status">
+                <template v-if="musicPlayer.output">
+                  <span class="now-output-dot" aria-hidden="true" />
+                  <span>{{ speakerProviderLabel(musicPlayer.output) }} · {{ musicPlayer.output.name }} · {{ outputStateLabel }}</span>
+                </template>
+                <template v-else>
+                  <span class="now-output-dot" aria-hidden="true" />
+                  <span>本机播放</span>
+                </template>
+                <button type="button" class="music-btn small" @click="toggleOutputPanel()">更换输出</button>
+                <button v-if="musicPlayer.output" type="button" class="music-btn small" @click="chooseSpeaker(null)">切回本机</button>
+              </div>
+              <div class="now-volume">
+                <span>音量</span>
+                <input type="range" min="0" max="100" :value="Math.round(musicPlayer.volume * 100)" aria-label="音量" @input="onVolumeInput" />
+              </div>
             </div>
           </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 播放输出选择 -->
+    <Teleport to="body">
+      <div v-if="outputOpen" class="music-modal-mask speaker-modal-mask" data-tv-scope data-tv-keep-open @click.self="outputOpen = false">
+        <div class="music-modal speaker-modal" role="dialog" aria-modal="true" aria-label="播放输出">
+          <div class="music-modal-head">
+            <div class="music-section-title">播放输出</div>
+            <button type="button" class="music-icon-btn" aria-label="关闭" @click="outputOpen = false">✕</button>
+          </div>
+          <button type="button" class="speaker-device-row" :class="{ on: !musicPlayer.output }" @click="chooseSpeaker(null)">
+            <div class="grow">
+              <div class="speaker-device-name">本机播放</div>
+              <div class="speaker-device-meta">当前设备的扬声器 / 耳机</div>
+            </div>
+            <span class="speaker-device-pick">{{ !musicPlayer.output ? '当前' : '切换' }}</span>
+          </button>
+          <div class="speaker-modal-head">
+            <span>发现音响</span>
+            <button type="button" class="music-btn small" :disabled="speakerScanning" @click="loadSpeakerDevices()">
+              {{ speakerScanning ? '扫描中…' : '刷新设备' }}
+            </button>
+          </div>
+          <div v-if="speakerScanning && !speakerDevices.length" class="music-loading">正在搜索同一 Wi-Fi 下的 DLNA 音响…</div>
+          <template v-else>
+            <div v-for="(err, i) in speakerErrors" :key="i" class="music-err">{{ err }}</div>
+            <div v-if="!speakerDevices.length" class="music-empty-inline">
+              还没发现音响。确认 DLNA 音响与本机在同一局域网；小爱音箱需先到「来源与设置 → 音响与输出」扫码连接米家账号。
+            </div>
+            <button
+              v-for="d in speakerDevices"
+              :key="'pick-' + d.provider + '-' + d.id"
+              type="button"
+              class="speaker-device-row"
+              :class="{ on: isCurrentSpeaker(d) }"
+              @click="chooseSpeaker(d)"
+            >
+              <div class="grow">
+                <div class="speaker-device-name">{{ d.name }}</div>
+                <div class="speaker-device-meta">
+                  {{ d.provider === 'xiaomi' ? `小爱音箱 · ${d.hardware || d.model || 'MiNA'}` : (d.plugin ? `${d.providerName || '插件音响'} · 外置插件` : `DLNA · ${d.host || ''}`) }}
+                </div>
+              </div>
+              <span class="speaker-device-pick">{{ isCurrentSpeaker(d) ? '当前' : '连接' }}</span>
+            </button>
+          </template>
         </div>
       </div>
     </Teleport>
@@ -1763,16 +2999,21 @@ onBeforeUnmount(() => {
 .music-page {
   max-width: 90rem;
   margin: 0 auto;
-  padding: 0.9rem 1rem 6.5rem;
+  padding: 0 1rem 6.5rem;
 }
 .music-head {
+  position: sticky;
+  top: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 0.8rem;
   flex-wrap: wrap;
-  margin-bottom: 0.75rem;
-  padding-bottom: 0.65rem;
+  margin: 0 -1rem 0.75rem;
+  padding: 0.7rem 1rem 0.55rem;
+  background: var(--color-base);
   border-bottom: 1px solid var(--color-line);
+  box-shadow: 0 14px 24px -24px rgba(0, 0, 0, 0.95);
 }
 .music-head-title {
   display: flex;
@@ -2218,6 +3459,101 @@ onBeforeUnmount(() => {
   background: var(--color-accent);
   border-color: transparent;
   font-weight: 700;
+}
+.music-settings-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr));
+  gap: 0.75rem;
+  align-items: stretch;
+}
+.music-overview-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  box-sizing: border-box;
+  gap: 0.55rem;
+  min-height: 10.25rem;
+  padding: 0.9rem 1rem 0.8rem;
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  background: var(--color-card);
+  color: var(--color-ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+.music-overview-card:hover {
+  border-color: var(--color-accent);
+  background: var(--color-card-hover);
+}
+.music-overview-card:active {
+  transform: scale(0.99);
+}
+.music-overview-top {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.music-overview-icon {
+  flex: 0 0 auto;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.7rem;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-line);
+  background: var(--color-field);
+  color: var(--color-accent);
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.music-overview-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.music-overview-desc {
+  margin: 0;
+  font-size: var(--fs-mini);
+  line-height: 1.65;
+  color: var(--color-ink-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.music-overview-foot {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-top: auto;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--color-line);
+  font-size: var(--fs-mini);
+}
+.music-overview-meta {
+  min-width: 0;
+  color: var(--color-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.music-overview-go {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--color-accent);
+  font-weight: 600;
 }
 .music-muse-row {
   display: flex;
@@ -2757,15 +4093,18 @@ onBeforeUnmount(() => {
 }
 .now-panel {
   position: relative;
-  width: 58rem;
+  width: 76rem;
   max-width: 100%;
-  max-height: 88vh;
-  overflow: auto;
-  background: var(--color-surface);
+  height: 46rem;
+  max-height: 90vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), transparent 32%), var(--color-surface);
   border: 1px solid var(--color-line);
-  border-radius: 1.2rem;
-  padding: 1rem 1.1rem 1.2rem;
-  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.9);
+  border-radius: 1.4rem;
+  padding: 0;
+  box-shadow: 0 32px 90px -28px rgba(0, 0, 0, 0.95);
 }
 /* 用当前曲目封面给「正在播放」铺一层模糊海报氛围，缺封面时不渲染 */
 .now-backdrop {
@@ -2774,9 +4113,16 @@ onBeforeUnmount(() => {
   z-index: 0;
   background-size: cover;
   background-position: center;
-  filter: blur(56px) saturate(1.15);
-  opacity: 0.26;
+  filter: blur(72px) saturate(1.6);
+  transform: scale(1.18);
+  opacity: 0.34;
   pointer-events: none;
+}
+.now-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(8, 10, 14, 0.42), rgba(8, 10, 14, 0.78) 55%, rgba(8, 10, 14, 0.93));
 }
 .now-panel > *:not(.now-backdrop) {
   position: relative;
@@ -2801,98 +4147,251 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .now-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 0.7rem;
+  padding: 1rem 1.5rem 0.15rem;
+  margin: 0;
 }
 .now-head-title {
-  font-size: var(--fs-base);
-  font-weight: 700;
-  color: var(--color-ink);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--fs-mini);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--color-ink-3);
+}
+.now-head-title::before {
+  content: '';
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 50%;
+  background: var(--color-accent);
+  box-shadow: 0 0 0.65rem var(--color-accent);
+}
+.now-close {
+  min-height: 2.1rem;
+  padding: 0 0.9rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--color-line);
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
 }
 .now-body {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr);
-  gap: 1rem;
-  align-items: center;
-}
-@media (max-width: 720px) {
-  .now-body {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: 35% minmax(0, 1fr);
+  gap: 1.8rem;
+  align-items: stretch;
+  padding: 0.35rem 1.5rem 0.7rem;
+  overflow: hidden;
 }
 .now-left {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
 }
+.now-meta {
+  width: 100%;
+  min-width: 0;
+  margin-top: 0.95rem;
+}
 .now-cover {
-  width: 11rem;
-  height: 11rem;
-  margin: 0 auto 0.7rem;
-  border-radius: 1.2rem;
+  flex: 0 0 auto;
+  width: 16.5rem;
+  height: 16.5rem;
+  max-width: 100%;
+  margin: 0 auto;
+  border-radius: 1.25rem;
   background: radial-gradient(circle at 35% 30%, var(--color-accent), var(--color-surface) 75%);
   display: grid;
   place-items: center;
   overflow: hidden;
-  border: 1px solid var(--color-line);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 26px 60px -26px rgba(0, 0, 0, 0.95), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  transition: box-shadow 0.25s ease;
+}
+.now-cover.playing {
+  box-shadow: 0 0 0 1px var(--color-accent), 0 24px 64px -22px var(--color-accent);
 }
 .now-cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
 }
 .now-cover-icon {
-  font-size: 4rem;
+  font-size: 4.5rem;
   color: var(--color-on-accent);
   font-weight: 800;
 }
 .now-title {
   font-size: var(--fs-title);
-  font-weight: 700;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
   color: var(--color-ink);
   word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .now-artist {
   font-size: var(--fs-base);
   color: var(--color-ink-2);
-  margin-top: 0.25rem;
+  margin-top: 0.35rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .now-source {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin-top: 0.5rem;
+  padding: 0.16rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.04);
   font-size: var(--fs-mini);
   color: var(--color-ink-3);
-  margin-top: 0.25rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
 }
-.now-lyrics {
-  min-height: 10rem;
-  max-height: 16rem;
-  overflow: auto;
-  padding: 0.4rem 0.2rem;
+.now-right {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 1rem;
+  padding: 0.7rem 0.95rem 0.55rem;
+  overflow: hidden;
+  box-sizing: border-box;
 }
-.now-lyrics-title {
-  font-size: var(--fs-mini);
-  color: var(--color-ink-3);
-  margin-bottom: 0.3rem;
-}
-.now-lyrics-head {
+.now-tabs {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--color-line);
+  flex-wrap: nowrap;
+}
+.now-tab {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-3);
+  padding: 0.38rem 0.8rem;
+  border-radius: 999px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+.now-tab:hover {
+  color: var(--color-ink);
+}
+.now-tab.on {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-ink);
+  font-weight: 700;
+}
+.now-tab em {
+  font-style: normal;
+  margin-left: 0.32rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
+  font-weight: 500;
 }
 .now-lyrics-tools {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
-  margin-bottom: 0.3rem;
+  gap: 0.28rem;
+  margin-left: auto;
+  min-width: 0;
+}
+.now-lyrics-tools .music-btn {
+  min-height: 1.85rem;
+  padding: 0 0.5rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-ink-3);
+  font-size: var(--fs-mini);
+}
+.now-lyrics-tools .music-btn:hover {
+  color: var(--color-ink);
+  background: rgba(255, 255, 255, 0.06);
 }
 .now-lyric-offset {
-  min-width: 2.6rem;
+  min-width: 2.3rem;
   text-align: center;
   font-size: 0.68rem;
   color: var(--color-ink-3);
   font-variant-numeric: tabular-nums;
 }
+.now-lyrics {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.9rem 0.35rem 1.4rem;
+  scrollbar-width: thin;
+}
+.now-lyric-line {
+  font-size: var(--fs-base);
+  color: var(--color-ink-3);
+  line-height: 2.05;
+  text-align: center;
+  transition: color 0.2s ease, font-size 0.2s ease;
+}
+.now-lyric-line.active {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  color: var(--color-accent);
+}
+.now-queue {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 0.55rem;
+  overflow: hidden;
+}
+.now-queue-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.now-queue-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 0.2rem;
+  scrollbar-width: thin;
+}
+.now-queue-list .music-row {
+  padding: 0.45rem 0.4rem;
+  border-radius: 0.65rem;
+}
+.now-queue-row[draggable='true'] { cursor: grab; }
 .now-lyric-editor { display: flex; flex-direction: column; gap: 0.45rem; }
 .music-textarea {
   width: 100%;
@@ -2906,23 +4405,20 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   resize: vertical;
 }
-.now-queue-row[draggable='true'] { cursor: grab; }
-.now-lyric-line {
-  font-size: var(--fs-base);
-  color: var(--color-ink-3);
-  line-height: 2;
-  text-align: center;
-}
-.now-lyric-line.active {
-  font-size: var(--fs-lg);
-  font-weight: 700;
-  color: var(--color-accent);
+.now-dock {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 1.5rem 0.95rem;
+  border-top: 1px solid var(--color-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent);
 }
 .now-progress-row {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  margin-top: 0.8rem;
+  gap: 0.65rem;
+  margin: 0;
   font-size: var(--fs-mini);
   color: var(--color-ink-3);
   font-variant-numeric: tabular-nums;
@@ -2930,7 +4426,7 @@ onBeforeUnmount(() => {
 .now-progress {
   position: relative;
   flex: 1;
-  height: 1.4rem;
+  height: 1.35rem;
   display: flex;
   align-items: center;
 }
@@ -2939,17 +4435,18 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 0;
   right: 0;
-  height: 0.35rem;
-  background: var(--color-line);
+  height: 0.3rem;
+  background: rgba(255, 255, 255, 0.12);
   border-radius: 999px;
 }
 .now-progress > i {
   position: relative;
   display: block;
-  height: 0.35rem;
+  height: 0.3rem;
   background: var(--color-accent);
   border-radius: 999px;
   pointer-events: none;
+  box-shadow: 0 0 0.6rem var(--color-accent);
 }
 .now-progress > input {
   position: absolute;
@@ -2961,29 +4458,240 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .now-controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  min-height: 3.4rem;
+}
+.now-controls-side {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.25rem;
+  min-width: 0;
   flex-wrap: wrap;
-  margin-top: 0.6rem;
+  justify-content: flex-start;
+}
+.now-controls-side.end {
+  justify-content: flex-end;
+}
+.now-controls .music-btn.ghost {
+  min-height: 2.1rem;
+  padding: 0 0.6rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
+}
+.now-controls .music-btn.ghost:hover {
+  color: var(--color-ink);
+  background: rgba(255, 255, 255, 0.06);
+}
+.now-controls .music-btn.ghost.on {
+  color: var(--color-accent);
+}
+.now-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+}
+.now-transport-btn {
+  width: 2.7rem;
+  height: 2.7rem;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 0.16s ease, opacity 0.16s ease, transform 0.12s ease;
+}
+.now-transport-btn svg {
+  width: 1.35rem;
+  height: 1.35rem;
+  fill: currentColor;
+  display: block;
+}
+.now-transport-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.now-transport-btn:active {
+  transform: scale(0.94);
+}
+.now-transport-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.now-transport-btn.primary {
+  width: 3.5rem;
+  height: 3.5rem;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: 0 16px 34px -16px var(--color-accent);
+}
+.now-transport-btn.primary:hover {
+  background: var(--color-accent);
+  opacity: 0.93;
+}
+.now-transport-btn.primary svg {
+  width: 1.6rem;
+  height: 1.6rem;
+}
+.now-transport-loading {
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  line-height: 1;
+}
+.now-dock-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  flex-wrap: wrap;
+  min-height: 1.9rem;
+}
+.now-output-status {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: var(--fs-mini);
+  color: var(--color-ink-2);
+  min-width: 0;
+}
+.now-output-dot {
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 50%;
+  background: var(--color-accent);
+  box-shadow: 0 0 0.55rem var(--color-accent);
+  flex: 0 0 auto;
+}
+.now-output-status .music-btn.small {
+  min-height: 1.75rem;
+  padding: 0 0.55rem;
+  font-size: var(--fs-mini);
+  border-radius: 999px;
 }
 .now-volume {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
+  gap: 0.45rem;
+  margin: 0 0 0 auto;
   font-size: var(--fs-mini);
   color: var(--color-ink-3);
 }
 .now-volume input {
-  flex: 1;
-  max-width: 14rem;
+  flex: 0 0 auto;
+  width: 8rem;
+  max-width: 28vw;
   accent-color: var(--color-accent);
 }
-.now-queue {
+.speaker-modal-mask {
+  z-index: 80;
+}
+.speaker-modal {
+  width: 34rem;
+}
+.speaker-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
   margin-top: 0.9rem;
-  border-top: 1px solid var(--color-line);
-  padding-top: 0.7rem;
+  font-size: var(--fs-mini);
+  color: var(--color-ink-3);
+}
+.speaker-device-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.8rem;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.speaker-device-row:hover,
+.speaker-device-row.on {
+  border-color: var(--color-accent);
+  background: rgba(255, 255, 255, 0.07);
+}
+.speaker-device-name {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.speaker-device-meta {
+  margin-top: 0.15rem;
+  font-size: var(--fs-mini);
+  color: var(--color-ink-3);
+  overflow-wrap: anywhere;
+}
+.speaker-device-pick {
+  flex: 0 0 auto;
+  font-size: var(--fs-mini);
+  font-weight: 600;
+  color: var(--color-accent);
+}
+.speaker-voice-box,
+.speaker-config-box {
+  margin-top: 0.9rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+}
+
+.speaker-config-box .music-section-actions {
+  margin-top: 0.45rem;
+}
+
+.speaker-audio-mode-row {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.speaker-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+  padding: 0.9rem;
+  border: 1px dashed var(--color-line);
+  border-radius: 0.8rem;
+  text-align: center;
+}
+.speaker-qr {
+  width: 12.5rem;
+  height: 12.5rem;
+  max-width: 100%;
+  padding: 0.5rem;
+  box-sizing: border-box;
+  border-radius: 0.5rem;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.speaker-qr :deep(svg) {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.music-speaker-card .music-section-actions {
+  flex-wrap: wrap;
 }
 .music-online-bar {
   display: flex;
@@ -3165,14 +4873,507 @@ onBeforeUnmount(() => {
 .music-diag-toggle {
   margin-top: 0.55rem;
 }
+/* ------------------------------------------------------------ 榜单 / 外部歌单导入 / 交互动效 */
+.music-hero-ico.has-cover {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-field);
+}
+.music-hero-ico.has-cover img {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.music-rail-import-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 2.35rem;
+  margin-top: 0.45rem;
+  padding: 0 0.75rem;
+  border: 1px dashed var(--color-line);
+  border-radius: 0.7rem;
+  background: transparent;
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+.music-rail-import-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-card);
+}
+.music-charts-page {
+  gap: 0.7rem;
+}
+.music-chart-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem 1rem;
+  flex-wrap: wrap;
+  overflow: hidden;
+  padding: 1.05rem 1.15rem;
+  background: linear-gradient(120deg, var(--color-card), var(--color-surface));
+}
+.music-chart-hero::before {
+  content: '';
+  position: absolute;
+  right: -2.5rem;
+  top: -4rem;
+  width: 11rem;
+  height: 11rem;
+  border-radius: 50%;
+  background: var(--color-accent);
+  opacity: 0.12;
+  pointer-events: none;
+}
+.music-chart-hero-text {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 12rem;
+}
+.music-chart-hero-title {
+  margin: 0.12rem 0 0.3rem;
+  font-size: var(--fs-title);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--color-ink);
+  line-height: 1.25;
+}
+.music-chart-hero .music-hero-actions {
+  z-index: 1;
+}
+.music-chart-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.music-chart-pill {
+  height: 2.15rem;
+  padding: 0 0.95rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-card);
+  color: var(--color-ink-2);
+  font-size: var(--fs-mini);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+.music-chart-pill:hover {
+  border-color: var(--color-accent);
+  color: var(--color-ink);
+}
+.music-chart-pill.on {
+  border-color: transparent;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 700;
+}
+.music-chart-list {
+  padding: 0.25rem 0.85rem;
+}
+.music-chart-rank {
+  flex: 0 0 auto;
+  width: 1.9rem;
+  text-align: center;
+  font-size: var(--fs-sm);
+  font-weight: 800;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.music-chart-rank.top {
+  color: var(--color-accent);
+  font-size: var(--fs-lg);
+}
+.music-lib-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.music-rail-import-btn.primary {
+  border-style: solid;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-card);
+  font-weight: 700;
+}
+.music-rail-import-btn.primary:hover {
+  background: var(--color-card-hover);
+  color: var(--color-accent);
+}
+.music-account-modal {
+  width: 46rem;
+  max-height: 88vh;
+  overflow: auto;
+}
+.music-account-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.4rem;
+}
+.music-account-state-pill {
+  font-size: var(--fs-mini);
+  padding: 0.18rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  color: var(--color-ink-3);
+  white-space: nowrap;
+}
+.music-account-state-pill.on {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.music-account-hint {
+  margin: 0 0 0.25rem;
+  line-height: 1.65;
+}
+.music-account-err {
+  margin: 0.1rem 0 0.25rem;
+}
+.music-account-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--color-ink);
+}
+.music-account-login {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.music-account-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.65rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.9rem;
+  background: var(--color-surface);
+}
+.music-account-qr {
+  flex: 0 0 auto;
+  width: 10.5rem;
+  height: 10.5rem;
+  padding: 0.45rem;
+  box-sizing: border-box;
+  border-radius: 0.85rem;
+  background: #fff;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.music-account-qr :deep(svg),
+.music-account-qr img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+.music-account-qr img {
+  image-rendering: pixelated;
+}
+.music-account-qr-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+}
+.music-account-qr-copy .music-note {
+  margin: 0;
+  line-height: 1.6;
+}
+.music-account-qr-status {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: var(--fs-mini);
+  color: var(--color-accent);
+}
+.music-account-qr-status.expired,
+.music-account-qr-status.error {
+  color: #ff7b7b;
+}
+.music-account-qr-status.scanned {
+  color: var(--color-ink-2);
+}
+.music-account-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--color-ink-3);
+  font-size: var(--fs-mini);
+}
+.music-account-divider::before,
+.music-account-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--color-line);
+}
+.music-account-cookie {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.music-account-cookie .music-note {
+  margin: 0;
+  line-height: 1.6;
+}
+.music-account-cookie .music-textarea {
+  min-height: 3.4rem;
+}
+.music-account-cookie-actions {
+  justify-content: flex-end;
+}
+.music-account-current {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.85rem;
+  background: var(--color-surface);
+}
+.music-account-avatar {
+  flex: 0 0 auto;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 800;
+}
+.music-account-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.music-account-current-text {
+  min-width: 8rem;
+}
+.music-account-name {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--color-ink);
+  word-break: break-word;
+}
+.music-account-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.music-account-playlists {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 22rem;
+  overflow: auto;
+  padding-right: 0.15rem;
+}
+.music-account-pl {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.music-account-pl:hover {
+  border-color: var(--color-accent);
+}
+.music-account-pl.on {
+  border-color: var(--color-accent);
+  background: var(--color-card-hover);
+}
+.music-account-check {
+  flex: 0 0 auto;
+  width: 1.25rem;
+  height: 1.25rem;
+  display: grid;
+  place-items: center;
+  border-radius: 0.35rem;
+  border: 1px solid var(--color-line);
+  color: var(--color-on-accent);
+  font-size: 0.8rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.music-account-pl.on .music-account-check {
+  background: var(--color-accent);
+  border-color: transparent;
+}
+.music-account-pl-cover {
+  flex: 0 0 auto;
+  width: 2.45rem;
+  height: 2.45rem;
+  border-radius: 0.55rem;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--color-field);
+  color: var(--color-ink-3);
+}
+.music-account-pl-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.music-account-pl-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+.music-account-pl-name {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.music-account-pl-sub {
+  font-size: var(--fs-mini);
+  color: var(--color-ink-3);
+}
+.music-account-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.2rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--color-line);
+}
+.music-account-footer .music-note {
+  flex: 1;
+  min-width: 10rem;
+  margin: 0;
+  line-height: 1.5;
+}
+.music-import-modal {
+  width: 35rem;
+}
+.music-import-hint {
+  margin: 0.15rem 0 0.8rem;
+  line-height: 1.7;
+}
+.music-import-hint b {
+  color: var(--color-ink-2);
+}
+.music-import-platforms {
+  margin-bottom: 0.7rem;
+}
+.music-import-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.music-import-examples {
+  margin: 0.45rem 0 0.15rem;
+  line-height: 1.6;
+}
+.music-import-actions {
+  margin-top: 0.85rem;
+  justify-content: flex-end;
+}
+@keyframes music-fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes music-pop-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes music-mask-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes music-toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+.music-section {
+  animation: music-fade-up 0.22s ease both;
+}
+.music-modal-mask,
+.now-mask {
+  animation: music-mask-in 0.16s ease both;
+}
+.music-modal,
 .now-panel {
-  background: linear-gradient(180deg, var(--color-surface), var(--color-base));
+  animation: music-pop-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
-.now-cover {
-  box-shadow: 0 22px 55px -28px var(--color-accent), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+.music-toast {
+  animation: music-toast-in 0.2s ease both;
 }
-.now-cover.playing {
-  box-shadow: 0 0 0 1px var(--color-accent), 0 20px 55px -18px var(--color-accent);
+.music-row {
+  transition: background-color 0.16s ease;
+}
+.music-row:hover {
+  background-color: var(--color-card-hover);
+}
+.music-row-play,
+.music-icon-btn,
+.music-btn,
+.music-tab {
+  transition-property: background-color, border-color, color, opacity, transform, box-shadow;
+  transition-duration: 0.16s;
+  transition-timing-function: ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-section,
+  .music-modal-mask,
+  .now-mask,
+  .music-modal,
+  .now-panel,
+  .music-toast {
+    animation: none !important;
+  }
+  .music-row,
+  .music-row-play,
+  .music-icon-btn,
+  .music-btn,
+  .music-tab,
+  .music-overview-card,
+  .music-chart-pill {
+    transition: none !important;
+  }
 }
 .music-toast {
   position: fixed;
@@ -3203,16 +5404,17 @@ onBeforeUnmount(() => {
   }
   /* 竖屏：头部分两行且 tabs 横向滚动；列表触控目标放大、隐藏次要序号 */
   .music-page {
-    padding: 0.55rem 0.75rem calc(11.8rem + env(safe-area-inset-bottom));
+    padding: 0 0.75rem calc(11.8rem + env(safe-area-inset-bottom));
   }
   .music-head {
     position: sticky;
     top: 0;
     z-index: 20;
     margin: 0 -0.75rem 0.6rem;
-    padding: 0.5rem 0.75rem 0.55rem;
+    padding: 0.45rem 0.75rem 0.55rem;
     background: var(--color-base);
     border-bottom: 1px solid var(--color-line);
+    box-shadow: none;
     flex-wrap: wrap;
     gap: 0.45rem;
   }
@@ -3316,64 +5518,133 @@ onBeforeUnmount(() => {
   .now-panel {
     width: 100%;
     max-width: none;
+    height: 92vh;
     max-height: 92vh;
-    border-radius: 1.1rem 1.1rem 0 0;
-    padding: 0.85rem 0.9rem calc(1rem + env(safe-area-inset-bottom));
+    border-radius: 1.2rem 1.2rem 0 0;
+    padding: 0;
   }
   .now-head {
-    margin-bottom: 0.5rem;
+    padding: 0.85rem 1rem 0.2rem;
   }
-  .now-head .music-btn {
-    min-height: 2.5rem;
+  .now-close {
+    min-height: 2.3rem;
   }
   .now-body {
+    display: flex;
+    flex-direction: column;
     gap: 0.55rem;
+    padding: 0.25rem 0.9rem 0.5rem;
+  }
+  .now-left {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    text-align: left;
+    gap: 0.75rem;
   }
   .now-cover {
-    width: 7.5rem;
-    height: 7.5rem;
-    margin-bottom: 0.45rem;
-    border-radius: 1rem;
+    width: 5.2rem;
+    height: 5.2rem;
+    margin: 0;
+    border-radius: 0.9rem;
+  }
+  .now-cover-icon {
+    font-size: 2.3rem;
+  }
+  .now-meta {
+    margin-top: 0;
+    flex: 1;
+    min-width: 0;
   }
   .now-title {
     font-size: var(--fs-lg);
+    -webkit-line-clamp: 2;
   }
   .now-artist {
     font-size: var(--fs-sm);
+    margin-top: 0.2rem;
+  }
+  .now-source {
+    margin-top: 0.3rem;
+    font-size: 0.65rem;
+  }
+  .now-right {
+    flex: 1;
+    padding: 0.55rem 0.7rem 0.45rem;
+  }
+  .now-tabs {
+    gap: 0.2rem;
+    flex-wrap: wrap;
+  }
+  .now-tab {
+    padding: 0.34rem 0.65rem;
+    font-size: var(--fs-mini);
+  }
+  .now-lyrics-tools {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
   .now-lyrics {
-    min-height: 5.5rem;
-    max-height: 8.5rem;
+    padding: 0.65rem 0.2rem 0.9rem;
   }
   .now-lyric-line {
-    line-height: 1.75;
+    line-height: 1.8;
+  }
+  .now-queue-list .music-row {
+    padding: 0.4rem 0.25rem;
+  }
+  .now-dock {
+    padding: 0.45rem 0.9rem calc(0.75rem + env(safe-area-inset-bottom));
   }
   .now-progress-row {
-    margin-top: 0.55rem;
+    margin: 0;
   }
   .now-controls {
-    gap: 0.4rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    min-height: 3rem;
   }
-  .now-controls .music-btn {
-    min-height: 2.55rem;
-    padding: 0 0.7rem;
+  .now-controls-side {
+    flex: 1 1 0;
+    gap: 0.1rem;
   }
-  .now-controls .grow {
-    display: none;
+  .now-controls .music-btn.ghost {
+    padding: 0 0.4rem;
+    font-size: 0.68rem;
   }
-  .now-controls .music-btn.big {
-    order: -1;
-    flex: 1 1 100%;
+  .now-transport {
+    gap: 0.3rem;
+  }
+  .now-transport-btn {
+    width: 2.3rem;
+    height: 2.3rem;
+  }
+  .now-transport-btn.primary {
+    width: 3rem;
+    height: 3rem;
+  }
+  .now-dock-bottom {
+    gap: 0.35rem;
+  }
+  .now-output-status {
+    font-size: 0.68rem;
+  }
+  .now-volume input {
+    width: 5.2rem;
   }
 }
 
 /* 大屏 / TV：10-foot 可读性与遥控焦点目标 */
 html[data-tv='1'] .music-page {
-  padding: 0.55rem 1rem 5.8rem;
+  padding: 0 1rem 5.8rem;
 }
 html[data-tv='1'] .music-head {
   margin-bottom: 0.5rem;
-  padding-bottom: 0.45rem;
+  padding: 0.55rem 1rem 0.42rem;
 }
 html[data-tv='1'] .music-logo {
   width: 2.35rem;
@@ -3457,32 +5728,159 @@ html[data-tv='1'] .music-lx-actions {
 html[data-tv='1'] .music-diag-logs {
   max-height: 5.4rem;
 }
+html[data-tv='1'] .music-overview-card {
+  min-height: 11rem;
+  padding: 1rem 1.1rem 0.9rem;
+}
+html[data-tv='1'] .music-overview-title {
+  font-size: var(--fs-lg);
+}
 html[data-tv='1'] .now-panel {
-  width: 74rem;
+  width: 82rem;
   max-width: 100%;
-  max-height: 92vh;
-  padding: 0.85rem 1rem 1rem;
+  height: 86vh;
+  max-height: 90vh;
+  padding: 0;
+}
+html[data-tv='1'] .now-head {
+  padding: 0.9rem 1.5rem 0.15rem;
 }
 html[data-tv='1'] .now-body {
-  grid-template-columns: 11.5rem minmax(0, 1fr);
-  gap: 1rem;
+  grid-template-columns: 36% minmax(0, 1fr);
+  gap: 1.5rem;
+  padding: 0.35rem 1.5rem 0.65rem;
 }
 html[data-tv='1'] .now-cover {
-  width: 8.8rem;
-  height: 8.8rem;
+  width: 15rem;
+  height: 15rem;
 }
 html[data-tv='1'] .now-cover-icon {
-  font-size: 3.2rem;
+  font-size: 4rem;
+}
+html[data-tv='1'] .now-title {
+  font-size: var(--fs-title);
 }
 html[data-tv='1'] .now-lyrics {
-  min-height: 8rem;
-  max-height: 10.5rem;
+  padding: 0.9rem 0.35rem 1.3rem;
+}
+html[data-tv='1'] .now-dock {
+  padding: 0.5rem 1.5rem 0.85rem;
 }
 html[data-tv='1'] .now-controls {
-  gap: 0.5rem;
+  gap: 0.6rem;
+  min-height: 3.3rem;
 }
-html[data-tv='1'] .now-queue {
-  max-height: 9rem;
-  overflow: auto;
+html[data-tv='1'] .now-transport-btn {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+html[data-tv='1'] .now-transport-btn.primary {
+  width: 3.5rem;
+  height: 3.5rem;
+}
+html[data-tv='1'] .music-chart-pill {
+  min-height: 2.55rem;
+  padding: 0 1.05rem;
+  font-size: var(--fs-sm);
+}
+html[data-tv='1'] .music-chart-hero {
+  padding: 1.1rem 1.25rem;
+}
+html[data-tv='1'] .music-chart-rank {
+  width: 2.25rem;
+  font-size: var(--fs-base);
+}
+html[data-tv='1'] .music-chart-rank.top {
+  font-size: var(--fs-title);
+}
+html[data-tv='1'] .music-rail-import-btn {
+  min-height: 2.65rem;
+  font-size: var(--fs-sm);
+}
+html[data-tv='1'] .music-import-modal {
+  width: 40rem;
+}
+html[data-tv='1'] .music-account-modal {
+  width: 48rem;
+}
+html[data-tv='1'] .music-account-pl,
+html[data-tv='1'] .music-account-current .music-btn {
+  min-height: 2.6rem;
+}
+@media (max-width: 720px) {
+  .music-account-modal {
+    width: 100%;
+    max-height: 92vh;
+  }
+  .music-account-qr-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .music-account-qr {
+    align-self: center;
+  }
+  .music-account-current .music-btn {
+    min-height: 2.4rem;
+  }
+  .music-account-footer .music-btn {
+    flex: 1 1 100%;
+    min-height: 2.7rem;
+  }
+  .music-account-playlists {
+    max-height: 38vh;
+  }
+}
+@media (max-width: 720px) {
+  .music-rail-import-btn {
+    min-height: 2.75rem;
+    font-size: var(--fs-sm);
+  }
+  .music-chart-hero {
+    padding: 0.9rem 0.95rem;
+  }
+  .music-chart-hero-title {
+    font-size: var(--fs-lg);
+  }
+  .music-chart-hero .music-hero-actions {
+    width: 100%;
+  }
+  .music-chart-hero .music-hero-actions .music-btn {
+    flex: 1 1 auto;
+  }
+  .music-chart-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 0.15rem;
+  }
+  .music-chart-pills::-webkit-scrollbar {
+    display: none;
+  }
+  .music-chart-pill {
+    flex: 0 0 auto;
+    height: 2.4rem;
+  }
+  .music-chart-list {
+    padding: 0.15rem 0.55rem;
+  }
+  .music-chart-rank {
+    width: 1.55rem;
+    font-size: var(--fs-mini);
+  }
+  .music-chart-rank.top {
+    font-size: var(--fs-base);
+  }
+  .music-import-modal {
+    width: 100%;
+  }
+  .music-import-platforms {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .music-import-actions .music-btn {
+    flex: 1 1 auto;
+    min-height: 2.7rem;
+  }
 }
 </style>

@@ -622,6 +622,36 @@ public final class MusicLibrary {
                 saveState(state);
                 return ok("playlists", pls);
             }
+            if ("import".equals(action)) {
+                JSONObject r = MusicPlaylistImport.fetch(jsonStr(body, "url", ""), jsonStr(body, "platform", ""));
+                if (!r.optBoolean("ok", false)) return r;
+                JSONArray items = r.optJSONArray("items");
+                if (items == null) items = new JSONArray();
+                JSONArray ids = new JSONArray();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it == null) continue;
+                    String tid = it.optString("id", "");
+                    if (!tid.isEmpty()) ids.put(tid);
+                }
+                JSONObject pl = new JSONObject();
+                pl.put("id", randomId("pl-"));
+                pl.put("name", r.optString("name", "导入的歌单"));
+                pl.put("trackIds", ids);
+                pl.put("onlineTracks", items);
+                pl.put("source", r.optString("platform", ""));
+                pl.put("externalId", r.optString("externalId", ""));
+                if (!r.optString("coverUrl", "").isEmpty()) pl.put("coverUrl", r.optString("coverUrl", ""));
+                if (!r.optString("sourceUrl", "").isEmpty()) pl.put("sourceUrl", r.optString("sourceUrl", ""));
+                pl.put("createdAt", System.currentTimeMillis());
+                pls.put(pl);
+                saveState(state);
+                JSONObject out = ok("playlist", pl);
+                out.put("playlists", pls);
+                out.put("imported", items.length());
+                out.put("truncated", r.optBoolean("truncated", false));
+                return out;
+            }
             if ("delete".equals(action)) {
                 String id = jsonStr(body, "id", "");
                 JSONArray next = new JSONArray();
@@ -651,12 +681,101 @@ public final class MusicLibrary {
                     }
                     if ("add".equals(action) && !exists && !trackId.isEmpty()) next.put(trackId);
                     p.put("trackIds", next);
+                    // 在线曲目无法从本地曲库按 ID 解析，把完整元数据随歌单一起保存。
+                    // 旧歌单没有 onlineTracks 字段，按需创建即可。
+                    JSONObject track = body.optJSONObject("track");
+                    JSONArray oldOnline = p.optJSONArray("onlineTracks");
+                    if (track != null || oldOnline != null) {
+                        JSONArray nextOnline = new JSONArray();
+                        boolean replaced = false;
+                        if (oldOnline != null) {
+                            for (int j = 0; j < oldOnline.length(); j++) {
+                                JSONObject o = oldOnline.optJSONObject(j);
+                                if (o == null) continue;
+                                String oid = o.optString("id", "");
+                                if (oid.equals(trackId)) {
+                                    if ("remove".equals(action)) continue;
+                                    if (track == null) {
+                                        nextOnline.put(o);
+                                    } else {
+                                        nextOnline.put(track);
+                                    }
+                                    replaced = true;
+                                    continue;
+                                }
+                                nextOnline.put(o);
+                            }
+                        }
+                        if ("add".equals(action) && track != null && !replaced && track.optBoolean("online", false)
+                                && trackId.equals(track.optString("id", ""))) {
+                            nextOnline.put(track);
+                        }
+                        if (nextOnline.length() > 0 || "remove".equals(action)) p.put("onlineTracks", nextOnline);
+                    }
                     saveState(state);
                     return ok("playlist", p);
                 }
                 return err("playlist_not_found", "歌单不存在");
             }
             return ok("playlists", pls);
+        }
+    }
+
+    /**
+     * 把已绑定账号同步到的远端歌单写入本地：同一平台 + 同一 externalId 视为同一个歌单，
+     * 再次同步时覆盖曲目（保留本地歌单 id/创建时间），否则新建一个歌单。
+     */
+    public static JSONObject upsertRemotePlaylist(JSONObject detail) throws Exception {
+        String platform = jsonStr(detail, "platform", "");
+        String externalId = jsonStr(detail, "externalId", "");
+        String name = jsonStr(detail, "name", "同步的歌单");
+        JSONArray items = detail.optJSONArray("items");
+        if (items == null) items = new JSONArray();
+        JSONArray ids = new JSONArray();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            String tid = it.optString("id", "");
+            if (!tid.isEmpty()) ids.put(tid);
+        }
+        synchronized (LOCK) {
+            JSONObject state = loadState();
+            JSONArray pls = arr(state, "playlists");
+            JSONObject found = null;
+            for (int i = 0; i < pls.length(); i++) {
+                JSONObject p = pls.optJSONObject(i);
+                if (p == null) continue;
+                if (platform.equals(p.optString("source", "")) && externalId.equals(p.optString("externalId", ""))) {
+                    found = p;
+                    break;
+                }
+            }
+            boolean created = false;
+            if (found == null) {
+                found = new JSONObject();
+                found.put("id", randomId("pl-"));
+                found.put("createdAt", System.currentTimeMillis());
+                pls.put(found);
+                created = true;
+            }
+            found.put("name", name);
+            found.put("trackIds", ids);
+            found.put("onlineTracks", items);
+            found.put("source", platform);
+            found.put("externalId", externalId);
+            found.put("coverUrl", jsonStr(detail, "coverUrl", ""));
+            found.put("sourceUrl", jsonStr(detail, "sourceUrl", ""));
+            found.put("syncedAt", System.currentTimeMillis());
+            found.put("remoteTotal", detail.optInt("total", items.length()));
+            found.put("truncated", detail.optBoolean("truncated", false));
+            state.put("playlists", pls);
+            saveState(state);
+            JSONObject out = ok("playlist", found);
+            out.put("playlists", pls);
+            out.put("created", created);
+            out.put("imported", items.length());
+            out.put("truncated", detail.optBoolean("truncated", false));
+            return out;
         }
     }
 

@@ -22,6 +22,7 @@
 | [配置系统](./config-system.md) | 导入、落盘、jar 加载、站点分派 |
 | [源运行时矩阵与内置引擎](./source-runtimes.md) | jar/drpy/Park/HGhubX/HPP/pyrt/QuickJS/红果/猫源/B 站覆盖矩阵、缺口清单与实现记录 |
 | [插件系统](./plugin-system.md) | manifest、插件源、校验 |
+| [音响插件协议](./speaker-plugin.md) | 外置音响 sidecar 契约、policy/env 注入、跨端接入 |
 | [插件生态统一规范](./plugin-ecosystem.md) | 三端清单/状态/生命周期、迁移路线 |
 | [TV 接入与 Fongmi](./tv-integration.md) | `/config.json`、加载器、签名与分发 |
 | [iOS 端接入（IPA）](./ios-integration.md) | 与 TV 壳的形态对照、能力边界、IPA 发版 CI 与签名（**1.2.22 起已发布未签名 IPA**） |
