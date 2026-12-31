@@ -30,6 +30,9 @@ from .payload import msg_idx, reference
 
 log = logging.getLogger("meowbot.autoanswer")
 
+# 处理中排队的消息最多等这么久；当前候选耗时过长时旧消息不再重放，避免答非所问。
+DEFERRED_MAX_AGE = 60.0
+
 QUESTION_WORDS = (
     "怎么", "如何", "为什么", "为啥", "哪", "能不能", "可以吗", "有没有", "是不是",
     "求助", "请问", "大佬", "有人知道", "求问", "咋办", "咋整", "怎么办",
@@ -259,6 +262,7 @@ class Candidate:
     followup: bool = False
     processing: bool = False
     sending: bool = False
+    rate_token: int | None = None
 
 
 class AutoDecisionStore:
@@ -746,6 +750,11 @@ class AutoAnswerer:
         self.context_provider = None
         self._gate_times: dict[str, list[float]] = {}
         self._pending: dict[str, Candidate] = {}
+        # 同群处理中到达的最新一条消息，当前候选结束后再重放一次 consider。
+        self._deferred: dict[str, tuple[float, dict]] = {}
+        # 跨群全局每分钟限流的 in-flight 占位：从准入到本轮结束始终计入，避免多群并发突破上限。
+        self._rate_seq = 0
+        self._rate_slots: dict[int, float] = {}
         self._lock = threading.RLock()
 
     # -- 观察与取消 ---------------------------------------------------------
@@ -944,6 +953,8 @@ class AutoAnswerer:
                 log.info("自动答发送中，忽略取消 group=%s reason=%s", group, reason)
                 return
             candidate = self._pending.pop(group, None)
+            # 人工接管/取消本轮时，不再重放处理期间排队的旧消息，避免抢话。
+            self._deferred.pop(group, None)
         if not candidate:
             return
         if candidate.task:
@@ -1222,8 +1233,19 @@ class AutoAnswerer:
             if self.decisions.has_recent(group, norm, time.time() - 86400):
                 return
         with self._lock:
-            if self._pending.get(group):
-                return  # 一个群同时只排一个，避免连续插话
+            pending = self._pending.get(group)
+            if pending is not None and pending.processing:
+                # 处理中的群不并发新候选，但保留最新一条消息待本轮结束后重放，避免静默吞掉补充/追问。
+                self._deferred[group] = (time.time(), dict(data or {}))
+        if pending is not None:
+            if pending.processing:
+                self.decisions.record(
+                    group=group, user=author, question=text,
+                    action="deferred", reason="pending_busy",
+                    delay=pending.delay, admin=admin_mentioned,
+                )
+                log.info("自动答处理中，消息排队 group=%s user=%s", group, author)
+            return  # 一个群同时只排一个，避免连续插话
 
         delay = int(
             self.settings.value("auto_admin_delay" if admin_mentioned else "auto_delay", group)
@@ -1358,8 +1380,9 @@ class AutoAnswerer:
         """门卫不确定但像在追问机器人上一条消息时，发一句引导而不是静默。"""
         group = candidate.group
         if mode == "on":
-            reason = self._cap_reason(group, candidate.user)
+            reason, candidate.rate_token = self._reserve_cap(group, candidate.user)
             if reason:
+                candidate.rate_token = None
                 self.decisions.record(
                     group=group, user=candidate.user, question=candidate.content,
                     action="blocked", reason=reason, delay=candidate.delay,
@@ -1440,6 +1463,10 @@ class AutoAnswerer:
             cancelled = True
             raise
         finally:
+            if candidate.rate_token is not None:
+                self._release_rate_slot(candidate.rate_token)
+                candidate.rate_token = None
+            deferred = None
             # 正常结束/异常结束时释放候选；被取消时 _cancel 已负责清理，
             # 进程关闭导致的 CancelledError 则保留落盘行供重启恢复。
             if not cancelled:
@@ -1447,6 +1474,24 @@ class AutoAnswerer:
                     if self._pending.get(candidate.group) is candidate:
                         self._pending.pop(candidate.group, None)
                         self._drop_pending(candidate)
+                        deferred = self._deferred.pop(candidate.group, None)
+                if deferred is not None:
+                    self._replay_deferred(candidate.group, deferred)
+
+    def _replay_deferred(self, group: str, item: tuple[float, dict]) -> None:
+        created, data = item
+        age = max(0.0, time.time() - created)
+        if age > DEFERRED_MAX_AGE:
+            author = str(((data or {}).get("author") or {}).get("member_openid") or "")
+            text = _clean((data or {}).get("content"))
+            self.decisions.record(
+                group=group, user=author, question=text,
+                action="filtered", reason="deferred_expired",
+            )
+            log.info("自动答处理中排队的消息已过期 group=%s age=%.0fs", group, age)
+            return
+        log.info("自动答重放处理中排队的消息 group=%s age=%.1fs", group, age)
+        self.consider(group, data)
 
     async def _process_candidate(self, candidate: Candidate) -> None:
         candidate.processing = True
@@ -1502,8 +1547,9 @@ class AutoAnswerer:
             top=str(gate.get("model") or ""),
         )
         if mode == "on" and not candidate.followup:
-            reason = self._cap_reason(group, candidate.user)
+            reason, candidate.rate_token = self._reserve_cap(group, candidate.user)
             if reason:
+                candidate.rate_token = None
                 self.decisions.record(
                     group=group, user=candidate.user, question=candidate.content,
                     action="blocked", reason=reason, delay=candidate.delay,
@@ -1714,29 +1760,47 @@ class AutoAnswerer:
             action="skipped", reason=reason, delay=candidate.delay, admin=candidate.admin,
         )
 
-    def _cap_reason(self, group: str, user: str) -> str:
+    def _reserve_cap(self, group: str, user: str) -> tuple[str, int | None]:
+        """检查限额；全局每分钟通过时登记 in-flight 占位，返回 (原因, 占位 token)。"""
         now = time.time()
         start = _day_start()
         limit_group = int(self.settings.value("auto_daily_group", group))
         if limit_group and self.decisions.count_sent(group=group, since=start) >= limit_group:
-            return "daily_group"
+            return "daily_group", None
         limit_user = int(self.settings.value("auto_daily_user", group))
         if limit_user and self.decisions.count_sent(
             group=group, user=user, since=start
         ) >= limit_user:
-            return "daily_user"
+            return "daily_user", None
         cooldown = int(self.settings.value("auto_user_cooldown", group))
         last = self.decisions.last_sent(group=group, user=user)
         if cooldown and last and now - last < cooldown:
-            return "user_cooldown"
+            return "user_cooldown", None
         gap = int(self.settings.value("auto_group_gap", group))
         last_group = self.decisions.last_sent(group=group)
         if gap and last_group and now - last_group < gap:
-            return "group_gap"
+            return "group_gap", None
         per_minute = int(self.settings.value("auto_per_minute", group))
-        if per_minute and self.decisions.count_sent(since=now - 60) >= per_minute:
-            return "global_rate"
-        return ""
+        if not per_minute:
+            return "", None
+        cutoff = now - 60.0
+        with self._lock:
+            for token, ts in list(self._rate_slots.items()):
+                if ts < cutoff:
+                    self._rate_slots.pop(token, None)
+            sent = self.decisions.count_sent(since=cutoff)
+            if sent + len(self._rate_slots) >= per_minute:
+                return "global_rate", None
+            self._rate_seq += 1
+            token = self._rate_seq
+            self._rate_slots[token] = now
+            return "", token
+
+    def _release_rate_slot(self, token: int | None) -> None:
+        if token is None:
+            return
+        with self._lock:
+            self._rate_slots.pop(token, None)
 
     # -- 入群欢迎（蹭 Q群管家） ---------------------------------------------
 

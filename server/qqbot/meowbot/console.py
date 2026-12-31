@@ -47,6 +47,7 @@ STATUS_LABEL = {
 
 AUTO_ACTION_LABEL = {
     "candidate": ("候选", "blue"),
+    "deferred": ("处理中排队", "muted"),
     "sent": ("已发", "ok"),
     "shadow": ("影子会答", "warn"),
     "cancelled": ("取消", "muted"),
@@ -79,6 +80,8 @@ AUTO_REASON_LABEL = {
     "image_cached": "图片已缓存",
     "send_failed": "发送失败",
     "error": "生成失败",
+    "pending_busy": "处理中已排队",
+    "deferred_expired": "排队超时",
     "would_answer": "影子判定会答",
     "would_send": "影子会发",
     "sent": "已发送",

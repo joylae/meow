@@ -337,6 +337,117 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[0]["raw"]["id"], "m1")
         self.assertNotIn("g1", auto._pending)
         self.assertEqual(self.decisions.load_pending(max_age=600), [])
+        deferred = [x for x in self.decisions.recent(20) if x["action"] == "deferred"]
+        self.assertEqual(len(deferred), 1)
+        self.assertEqual(deferred[0]["reason"], "pending_busy")
+        # 重放后仍受同群间隔限制，但不再静默丢弃，会记录 blocked。
+        blocked = [x for x in self.decisions.recent(20) if x["action"] == "blocked"]
+        self.assertTrue(any(x["question"] == "PC端导入源包失败怎么办" and x["reason"] == "group_gap" for x in blocked))
+
+    async def test_processing_message_deferred_and_replayed_after_first_finishes(self):
+        self.settings.set("auto_per_minute", 0, "g1")
+        self.settings.set("auto_group_gap", 0, "g1")
+        self.settings.set("auto_user_cooldown", 0, "g1")
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class BlockingEngine(FakeEngine):
+            def answer(self, group, user, question, images=None, **kwargs):
+                calls.append(question)
+                if len(calls) == 1:
+                    started.set()
+                    release.wait(2)
+                return super().answer(group, user, question, images=images, **kwargs)
+
+        auto = self.make(engine=BlockingEngine())
+        auto.consider("g1", msg("m1", "导入源包失败怎么办", user="u1"))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(started.is_set())
+        auto.consider("g1", msg("m2", "片库怎么添加？", user="u2"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(calls), 1)
+        try:
+            release.set()
+            for _ in range(100):
+                if len(self.sent) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            release.set()
+        self.assertEqual([x["raw"]["id"] for x in self.sent], ["m1", "m2"])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("g1", auto._pending)
+        self.assertEqual(auto._deferred, {})
+
+    async def test_deferred_message_expired_is_dropped(self):
+        auto = self.make()
+        item = (time.time() - 61.0, msg("m1", "导入源包失败怎么办"))
+        auto._replay_deferred("g1", item)
+        self.assertNotIn("g1", auto._pending)
+        self.assertEqual(self.sent, [])
+        expired = [x for x in self.decisions.recent(10) if x["reason"] == "deferred_expired"]
+        self.assertEqual(len(expired), 1)
+
+    async def test_global_rate_reserves_inflight_across_groups(self):
+        self.settings.set("auto_groups", "g1,g2")
+        self.settings.set("auto_answer", "on", "g2")
+        self.settings.set("auto_delay", 0, "g2")
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class BlockingEngine(FakeEngine):
+            def answer(self, group, user, question, images=None, **kwargs):
+                calls.append(group)
+                if group == "g1":
+                    started.set()
+                    release.wait(2)
+                return super().answer(group, user, question, images=images, **kwargs)
+
+        auto = self.make(engine=BlockingEngine())
+        auto.consider("g1", msg("m1", "导入源包失败怎么办", user="u1"))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(started.is_set())
+        data2 = msg("m2", "片库怎么添加？", user="u2")
+        data2["group_openid"] = "g2"
+        try:
+            auto.consider("g2", data2)
+            await asyncio.sleep(0.05)
+            blocked = [
+                x for x in self.decisions.recent(20)
+                if x["action"] == "blocked" and x["group"] == "g2"
+            ]
+            self.assertEqual([(x["reason"], x["question"]) for x in blocked], [("global_rate", "片库怎么添加？")])
+            self.assertEqual(calls, ["g1"])
+        finally:
+            release.set()
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["raw"]["id"], "m1")
+        self.assertEqual(auto._rate_slots, {})
+
+    async def test_global_rate_slot_released_after_skipped_answer(self):
+        self.settings.set("auto_group_gap", 0, "g1")
+        self.settings.set("auto_user_cooldown", 0, "g1")
+        engine = FakeEngine(status="no_hit")
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(auto._rate_slots, {})
+        engine.status = "llm"
+        auto.consider("g1", msg("m2", "片库怎么添加？", user="u2"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["raw"]["id"], "m2")
+        self.assertEqual(auto._rate_slots, {})
 
     async def test_observe_can_cancel_processing_candidate_before_send(self):
         started = threading.Event()
