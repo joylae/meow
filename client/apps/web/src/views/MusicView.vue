@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRemoteControls } from '@/stores/webRemote'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -1534,12 +1535,28 @@ function playOnline(track: MusicTrack, deferOpen = false) {
   void playTrack({ ...track, online: true })
 }
 
-function playAllOnline() {
+useRemoteControls({
+  searchSong(text) {
+    nowOpen.value = false
+    runOnlineKeyword(text)
+  },
+  choices() {
+    if (tab.value !== 'online' || nowOpen.value || !onlineSearched.value) return
+    return {
+      list: onlineLoading.value ? '正在搜索音乐…' : '音乐搜索结果',
+      items: onlineLoading.value ? [] : filteredOnlineItems.value.slice(0, 32).map((t, i) => ({
+        key: t.id, label: [t.title, t.artists?.join(' / '), t.sourceLabel].filter(Boolean).join(' · '),
+        pick: () => playAllOnline(i),
+      })),
+    }
+  },
+})
+
+function playAllOnline(start = 0) {
   const list = filteredOnlineItems.value
-  if (!list.length) return
-  if (!canPlayOnline(list[0])) return
+  if (!list[start] || !canPlayOnline(list[start])) return
   nowOpen.value = true
-  void playTrack({ ...list[0], online: true }, list.map((t) => ({ ...t, online: true })), 0)
+  void playTrack({ ...list[start], online: true }, list.map((t) => ({ ...t, online: true })), start)
 }
 function downloadAllOnline() {
   void onBatchDownloadTracks(filteredOnlineItems.value)

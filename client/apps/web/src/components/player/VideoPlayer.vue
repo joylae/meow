@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRemoteControls } from '@/stores/webRemote'
 import { useWebVod } from './webVod'
 import { isBigScreenLandscape, isLandscapeViewport, showPlayerBackButton } from '@/compat/deviceForm'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -4391,12 +4392,25 @@ function goBackFromPlayer() {
   router.back()
 }
 
+if (!props.feedMode) useRemoteControls({
+  media: () => ({
+    kind: 'video', title: props.title || '点播', playing: playing.value,
+    position: currentTime.value, duration: duration.value,
+    volume: muted.value ? 0 : Math.round(volume.value * 100),
+  }),
+})
+
 /** 手机遥控页的播放/暂停与快进快退（由 main.ts 的全局处理器派发） */
 function onRemoteMedia(ev: Event): void {
   const cmd = String((ev as CustomEvent<string>).detail || '')
   if (cmd === 'play_pause') toggle()
   else if (cmd === 'seek_back') seekBy(-10)
   else if (cmd === 'seek_forward') seekBy(10)
+  else if (cmd === 'prev') goPrev()
+  else if (cmd === 'next') goNext()
+  else if (cmd === 'volume_up' || cmd === 'volume_down') {
+    applyVolumePct((muted.value ? 0 : Math.round(volume.value * 100)) + (cmd === 'volume_up' ? 5 : -5))
+  }
 }
 
 function toggle() {

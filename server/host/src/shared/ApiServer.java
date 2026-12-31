@@ -1801,6 +1801,7 @@ public class ApiServer {
                 || path.startsWith("/api/music")
                 || path.startsWith("/api/speaker")
                 || path.startsWith("/api/ktv")
+                || path.equals("/api/remote/open")
                 || path.startsWith("/api/cache")
                 || path.startsWith("/api/health/")
                 || path.startsWith("/api/transcode")
@@ -3089,6 +3090,10 @@ public class ApiServer {
             }
             if ("/api/speaker".equals(path) || path.startsWith("/api/speaker/")) {
                 routes.SpeakerRoutes.handle(ex);
+                return;
+            }
+            if (path.startsWith("/api/remote/")) {
+                routes.RemoteRoutes.handle(ex, path);
                 return;
             }
             if ("/api/ktv".equals(path) || path.startsWith("/api/ktv/")) {

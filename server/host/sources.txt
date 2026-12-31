@@ -132,6 +132,7 @@ server/host/src/shared/routes/LlmRelay.java
 server/host/src/shared/routes/LogRoutes.java
 server/host/src/shared/routes/OpenListStream.java
 server/host/src/shared/routes/PanRoutes.java
+server/host/src/shared/routes/RemoteRoutes.java
 server/host/src/shared/routes/StateRoutes.java
 server/host/src/shared/routes/TraceRoutes.java
 server/host/src/shared/sources/CmsSource.java

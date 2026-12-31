@@ -1391,8 +1391,8 @@ html[data-tv='1'] .set-hint {
  * 全局压成 none：电视是纯方向键操作，指针没有任何信息量。
  * 放在层外同样是为了压过模板里写的 Tailwind `cursor-pointer`。
  */
-html[data-tv='1'],
-html[data-tv='1'] * {
+html[data-tv='1']:not([data-shell='web']),
+html[data-tv='1']:not([data-shell='web']) * {
   cursor: none !important;
 }
 

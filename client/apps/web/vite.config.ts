@@ -29,7 +29,7 @@ const updateSource = (process.env.MEOW_UPDATE_SOURCE || '').trim()
 /**
  * 开发期把 TV 壳的 `tv-nav.js` 暴露成 `/dev/tv-nav.js`。
  *
- * 只 `apply: 'serve'`：生产构建不会带这个文件，Web 包也不该有 TV 导航。
+ * 只 `apply: 'serve'`：正式版在手机遥控连接后按需加载导航。
  * 用于「模拟身份 = TV」时在浏览器里用方向键验证焦点，而不是只能看布局。
  */
 const devTvNav = {
@@ -87,6 +87,7 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    rollupOptions: { input: ['index.html', 'remote.html'] },
     emptyOutDir: true,
     // 目标降到 ES2017（Chrome 58+）。
     //

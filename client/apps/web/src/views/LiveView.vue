@@ -95,6 +95,7 @@ async function loadMpegts(): Promise<MpegtsCtor | null> {
 </script>
 
 <script setup lang="ts">
+import { useRemoteControls } from '@/stores/webRemote'
 import { isBigScreenLandscape, isMobileForm, showPlayerBackButton } from '@/compat/deviceForm'
 import { currentShell, isDesktopShell } from '@/compat/shell'
 /**
@@ -3374,10 +3375,24 @@ function onKeydown(e: KeyboardEvent) {
   wake()
 }
 
+useRemoteControls({
+  media: () => ({
+    kind: 'live', title: current.value?.name || '直播', playing: !!video.value && !video.value.paused,
+    volume: video.value?.muted ? 0 : Math.round((video.value?.volume ?? 1) * 100),
+  }),
+})
+
 /** 手机遥控页的播放/暂停（直播流不做快进快退） */
 function onRemoteMedia(ev: Event): void {
   const cmd = String((ev as CustomEvent<string>).detail || '')
   if (cmd === 'play_pause') togglePlay()
+  else if (cmd === 'prev' || cmd === 'next') void zap(cmd === 'next' ? 1 : -1)
+  else if ((cmd === 'volume_up' || cmd === 'volume_down') && video.value) {
+    const v = video.value
+    const pct = (v.muted ? 0 : Math.round(v.volume * 100)) + (cmd === 'volume_up' ? 5 : -5)
+    applySwipe('volume', Math.max(0, Math.min(100, pct)))
+    saveVolumePref(v)
+  }
 }
 
 function togglePlay() {

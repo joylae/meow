@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { remoteDialog, remotePaired } from '@/stores/webRemote'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { focusCurrentOption } from '@/utils/dropdownFocus'
 import { useRouter, useRoute } from 'vue-router'
@@ -12,7 +13,7 @@ import { getPrefs, getWebdav, normalizeHomeSourceOrder, type HomeSourceKey, type
 import { getSyncStatus, onSyncStatus, type SyncStatus } from '@/stores/sync'
 import { fetchCacheTasks } from '@/api/library'
 import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWindowDrag'
-import { isDesktopShell, isTvShell } from '@/compat/shell'
+import { currentShell, isDesktopShell, isTvShell } from '@/compat/shell'
 import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
 import WindowControls from './WindowControls.vue'
 import ShellStatusBar from './ShellStatusBar.vue'
@@ -745,6 +746,22 @@ function pickSite(key: string) {
           <path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
         <span class="nav-label">{{ downloadLabel }}</span>
+      </button>
+
+      <button
+        v-if="currentShell() === 'web'"
+        type="button"
+        class="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-card-hover md:flex"
+        :class="remotePaired ? 'bg-accent/15 text-accent' : 'text-ink-2'"
+        :title="remotePaired ? '手机遥控 · 已配对' : '手机遥控'"
+        aria-label="手机遥控"
+        @click="remoteDialog = true"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <rect x="6" y="2" width="12" height="20" rx="4" />
+          <circle cx="12" cy="9" r="3" />
+          <path d="M10 16h.1m3.9 0h.1" />
+        </svg>
       </button>
 
       <RouterLink

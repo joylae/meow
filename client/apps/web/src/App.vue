@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WebRemote from '@/components/layout/WebRemote.vue'
 import { onMounted, onBeforeUnmount, computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -547,6 +548,7 @@ function onTvBack(): boolean {
 
   // 不在首页就不接管：交给播放页/直播页，或让壳自己 goBack/退出
   if (!isHomeRoute()) return false
+  if (!isTvShell()) return false
 
   const now = Date.now()
   if (now - lastBackAt < EXIT_WINDOW_MS) {
@@ -1182,6 +1184,7 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
     <!-- 播放/直播/沉浸刷剧/音乐模式没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
     <DesktopTopChrome v-if="desktop && (isPlay || isLive || isShortPlay || isMusic)" />
 
+    <WebRemote v-if="currentShell() === 'web'" :back="onTvBack" />
     <AppHeader v-if="showHeader" class="relative z-20" />
 
     <!--

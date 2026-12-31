@@ -51,6 +51,7 @@ function snapSet(key: string, data: SearchSnap): void {
 </script>
 
 <script setup lang="ts">
+import { useRemoteControls } from '@/stores/webRemote'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -1513,6 +1514,21 @@ function releaseTvPageBack() {
     window.dispatchEvent(new Event('meow:tv-pageback'))
   }
 }
+
+useRemoteControls({
+  choices: () => ({
+    list: loading.value ? '正在搜索影片…' : '影片搜索结果',
+    items: scope.value === 'all'
+      ? shownHits.value.slice(0, 32).map(h => ({
+          key: h.key, label: [h.vod_name, h.site_name, h.vod_remarks].filter(Boolean).join(' · '),
+          pick: () => openHit(h),
+        }))
+      : list.value.slice(0, 32).map(t => ({
+          key: String(t.vod_id), label: t.vod_name,
+          pick: () => { void router.push({ name: 'detail', params: { site: store.current, id: String(t.vod_id) } }) },
+        })),
+  }),
+})
 
 function openHit(h: Hit) {
   releaseTvPageBack()

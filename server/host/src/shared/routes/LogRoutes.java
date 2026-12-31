@@ -43,6 +43,7 @@ public final class LogRoutes {
         return hit(path, "/api/health")
                 || hit(path, "/api/logs")
                 || hit(path, "/api/_hb")
+                || hit(path, "/api/remote")
                 || hit(path, "/api/_clientlog")
                 // 分片与清单：一集几百个请求，必然淹没日志
                 || hit(path, "/api/cache")

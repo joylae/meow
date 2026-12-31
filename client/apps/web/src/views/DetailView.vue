@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRemoteControls } from '@/stores/webRemote'
 import { useRating } from '@/utils/rating'
 import { isScoreRemarks } from '@/utils/remarks'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -1614,6 +1615,15 @@ function play(ep: { name: string; url: string }) {
     },
   })
 }
+
+useRemoteControls({
+  choices: () => ({
+    list: item.value?.vod_name || '选集',
+    items: (lines.value[activeLine.value]?.episodes || []).slice(0, 32).map(ep => ({
+      key: ep.url, label: ep.name, pick: () => play(ep),
+    })),
+  }),
+})
 
 /** 找到第一集，用于"立即播放" */
 function playFirst() {

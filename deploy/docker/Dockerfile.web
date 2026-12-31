@@ -51,6 +51,7 @@ ENV CI=true
 RUN corepack enable && pnpm install --no-frozen-lockfile --prod=false
 
 COPY client/apps/web ./apps/web
+COPY client/apps/tv/app/src/main/assets/tv-nav.js ./apps/tv/app/src/main/assets/tv-nav.js
 RUN pnpm --filter @meow/web build
 
 # ---------- 公共运行层（不含前端文件） ----------

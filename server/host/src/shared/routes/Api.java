@@ -93,10 +93,17 @@ public final class Api {
 
     /** 读整个请求体为 UTF-8 字符串。 */
     public static String read(InputStream in) throws IOException {
+        return read(in, Integer.MAX_VALUE);
+    }
+
+    static String read(InputStream in, int max) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
-        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        while ((n = in.read(buf)) != -1) {
+            if (n > max - out.size()) throw new IOException("too large");
+            out.write(buf, 0, n);
+        }
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
