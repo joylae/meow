@@ -41,6 +41,7 @@ class OutboxStore:
                 status        TEXT NOT NULL DEFAULT '',
                 prefer_image  INTEGER NOT NULL DEFAULT 1,
                 start_seq     INTEGER NOT NULL DEFAULT 1,
+                tips_done     INTEGER NOT NULL DEFAULT 0,
                 attempts      INTEGER NOT NULL DEFAULT 0,
                 next_retry_ts REAL NOT NULL DEFAULT 0,
                 last_error    TEXT NOT NULL DEFAULT '',
@@ -57,6 +58,9 @@ class OutboxStore:
             cols = {row[1] for row in self._db.execute("PRAGMA table_info(outbox)").fetchall()}
             if "start_seq" not in cols:
                 self._db.execute("ALTER TABLE outbox ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 1")
+                self._db.commit()
+            if "tips_done" not in cols:
+                self._db.execute("ALTER TABLE outbox ADD COLUMN tips_done INTEGER NOT NULL DEFAULT 0")
                 self._db.commit()
         except sqlite3.Error:
             pass
@@ -115,7 +119,7 @@ class OutboxStore:
             self._db.commit()
             rows = self._db.execute(
                 "SELECT id, created_ts, group_openid, member_openid, msg_id, text,"
-                " question, status, prefer_image, start_seq, attempts"
+                " question, status, prefer_image, start_seq, attempts, tips_done"
                 " FROM outbox WHERE delivered_ts=0 AND created_ts>=?"
                 " AND attempts<? AND next_retry_ts<=?"
                 " ORDER BY created_ts ASC, id ASC LIMIT ?",
@@ -134,9 +138,36 @@ class OutboxStore:
                 "prefer_image": bool(r[8]),
                 "start_seq": int(r[9] or 1),
                 "attempts": int(r[10] or 0),
+                "tips_done": bool(r[11]),
             }
             for r in rows
         ]
+
+    def update_remaining(
+        self,
+        row_id: int,
+        text: str,
+        start_seq: int,
+        *,
+        prefer_image: bool = False,
+        tips_done: bool = True,
+    ) -> None:
+        """部分分段已发出时，把待补发内容改写为剩余分段，避免重发已送达的前半段。"""
+        if not text:
+            return
+        with self._lock:
+            self._db.execute(
+                "UPDATE outbox SET text=?, start_seq=?, prefer_image=?, tips_done=?"
+                " WHERE id=? AND delivered_ts=0",
+                (
+                    text,
+                    max(1, int(start_seq or 1)),
+                    1 if prefer_image else 0,
+                    1 if tips_done else 0,
+                    int(row_id),
+                ),
+            )
+            self._db.commit()
 
     def mark_delivered(self, row_id: int, delivery: str, now: float | None = None) -> None:
         ts = time.time() if now is None else float(now)

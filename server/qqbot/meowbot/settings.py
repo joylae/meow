@@ -102,10 +102,6 @@ def build_specs(config) -> dict[str, Spec]:
         Spec("auto_gate_per_minute", "语义门卫每分钟上限", "int",
              getattr(config, "auto_gate_per_minute", 6), "auto",
              minimum=0, maximum=60, help="每群每分钟最多调用模型门卫次数，防刷额度；0=不限"),
-        Spec("auto_proactive_prob", "随机接话概率", "float", 0.0, "auto",
-             minimum=0, maximum=1, help="0=只接明确问题；如 0.15 表示有兴趣词时 15% 概率接话"),
-        Spec("auto_proactive_keywords", "主动接话兴趣词", "str", "", "auto",
-             help="逗号分隔；命中这些词但不像问句时也可按概率接话"),
 
         Spec(
             "welcome_reply", "入群欢迎", "enum", config.welcome_reply, "welcome",
@@ -326,7 +322,7 @@ def build_specs(config) -> dict[str, Spec]:
     ]
     specs = {item.key: item for item in items}
     advanced_keys = {
-        "auto_gate_per_minute", "auto_proactive_prob", "auto_proactive_keywords",
+        "auto_gate_per_minute",
         "context_history_keep", "context_summary_msgs", "context_summary_chars",
         "context_budget_chars", "agent_max_steps", "agent_max_calls", "agent_timeout_sec",
         "group_context_limit", "group_context_window",

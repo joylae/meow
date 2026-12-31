@@ -75,6 +75,19 @@ class UnifiedAgentTest(unittest.TestCase):
         self.assertIn("guide/library.html", answer.text)
         self.assertNotIn("依据：", answer.text)
 
+    def test_agent_answer_fills_scoped_degraded_cache(self):
+        with patch(
+            "meowbot.engine.llm.chat",
+            return_value={"content": "优先直连播放。\n依据：guide/library.md", "tool_calls": []},
+        ):
+            first = self.engine.answer("g1", "u1", "转码很卡怎么办")
+        self.assertEqual(first.meta["status"], "agent")
+        with patch.object(self.engine, "_model_healthy", return_value=False):
+            same = self.engine.answer("g1", "u1", "转码很卡怎么办")
+            other = self.engine.answer("g2", "u2", "转码很卡怎么办")
+        self.assertEqual(same.meta["status"], "cache")
+        self.assertNotEqual(other.meta["status"], "cache")
+
     def test_high_confidence_uses_preloaded_contexts_and_one_call(self):
         captured = {}
 

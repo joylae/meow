@@ -253,6 +253,14 @@ class SeenSet:
         self._seen: dict[str, float] = {}
         self._lock = threading.Lock()
 
+    def contains(self, key: str) -> bool:
+        if not key:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            ts = self._seen.get(key)
+            return ts is not None and now - ts < self.ttl
+
     def add(self, key: str) -> bool:
         if not key:
             return True
@@ -436,6 +444,8 @@ class MeowClient(botpy.Client):
                     "meta": meta,
                     "allow_outbox": False,
                 }
+                if row.get("tips_done"):
+                    send_kwargs["tips_done"] = True
                 start_seq = int(row.get("start_seq") or 1)
                 if start_seq > 1:
                     send_kwargs["start_seq"] = start_seq
@@ -466,6 +476,18 @@ class MeowClient(botpy.Client):
                     attempts=int(row.get("attempts") or 0),
                 )
             else:
+                rem_text = str(meta.get("outbox_remaining_text") or "")
+                if rem_text:
+                    try:
+                        self.outbox.update_remaining(
+                            row["id"],
+                            rem_text,
+                            int(meta.get("outbox_remaining_seq") or 1),
+                            prefer_image=False,
+                            tips_done=True,
+                        )
+                    except Exception:
+                        log.exception("更新剩余分段失败 id=%s", row["id"])
                 self.outbox.mark_failed(row["id"], "send failed")
                 log.warning("补发仍失败 id=%s group=%s", row["id"], group)
         return delivered
@@ -746,6 +768,21 @@ class MeowClient(botpy.Client):
         # 全量消息模式：@bot 的走问答；其余先给自动答疑观察/排队。
         _dump_payload("GROUP_MESSAGE_CREATE", data)
         group_id = str((data or {}).get("group_openid") or "")
+        mid = str((data or {}).get("id") or "")
+        mentions = (data or {}).get("mentions") or []
+        hit = next(
+            (m for m in mentions if isinstance(m, dict) and m.get("is_you")),
+            None,
+        )
+        if mid:
+            if hit is None:
+                # 非 @ 全量消息也按 msg_id 去重，避免网关重投重复缓存/合并/排队。
+                if not self.seen.add(mid):
+                    event_log.event(event="duplicate", group=group_id, mid=mid)
+                    return
+            elif self.seen.contains(mid):
+                event_log.event(event="duplicate", group=group_id, mid=mid)
+                return
         if group_id and self.config.group_allowed(group_id):
             self._note_members(data or {}, group_id)
             attachments = (data or {}).get("attachments") or []
@@ -777,11 +814,6 @@ class MeowClient(botpy.Client):
                 self._observe_memory(group_id, author_id, content, topic=len(content) >= 6)
         if self.auto is not None:
             self.auto.observe(group_id, data or {})
-        mentions = (data or {}).get("mentions") or []
-        hit = next(
-            (m for m in mentions if isinstance(m, dict) and m.get("is_you")),
-            None,
-        )
         if not hit:
             log.debug("群消息（未@bot）group=%s", group_id)
             if self.auto is not None and self.config.group_allowed(group_id):
@@ -1473,6 +1505,7 @@ class MeowClient(botpy.Client):
         meta: dict | None = None,
         allow_outbox: bool = True,
         start_seq: int = 1,
+        tips_done: bool = False,
     ) -> str:
         tried_image = False
         start_seq = max(1, int(start_seq or 1))
@@ -1509,6 +1542,9 @@ class MeowClient(botpy.Client):
         image_min = int(
             self._setting("image_min_chars", group, self.config.image_min_chars)
         )
+        if bool(self._setting("image_smart", group, True)) and image_reply == "always":
+            # 开启后短回答保持文本（可复制/搜索），只有长回答才转卡片图。
+            image_reply = "auto"
         if prefer_image and render.want_image(text, image_reply, image_min):
             # 图片占当前 seq；失败也从下一个 seq 开始，避免“重复发送”
             tried_image = True
@@ -1538,7 +1574,12 @@ class MeowClient(botpy.Client):
             start_seq += 1
         # 文本兜底时补一句评价指引：群友不知道可以引用回复发「赞/踩」
         body = text
-        if question and status not in ("quota", "blocked", "empty") and not _wants_script_reply(question):
+        if (
+            not tips_done
+            and question
+            and status not in ("quota", "blocked", "empty")
+            and not _wants_script_reply(question)
+        ):
             body = f"{text}\n\n（引用本条回复发「赞」或「踩」可评价）"
         segment_len = int(self._setting("segment_len", group, self.config.segment_len))
         max_segments = int(self._setting("max_segments", group, self.config.max_segments))
@@ -1547,6 +1588,7 @@ class MeowClient(botpy.Client):
             max_segments = max(max_segments, 4)
         segments = split_reply(body, segment_len, max_segments)
         sent_any = False
+        failed_idx: int | None = None
         for idx, segment in enumerate(segments):
             seq = start_seq + idx
             try:
@@ -1569,14 +1611,72 @@ class MeowClient(botpy.Client):
                 else:
                     log.warning("发送文本无返回 id group=%s seq=%s", message.group_openid, seq)
                     if sent is None:
+                        failed_idx = idx
                         break
             except Exception:
                 log.exception("发送分段失败 group=%s seq=%s", message.group_openid, seq)
+                failed_idx = idx
                 break
+        if failed_idx is not None:
+            remaining = "\n".join(segments[failed_idx:]).strip()
+            next_seq = start_seq + failed_idx
+            if sent_any:
+                # 前面分段已送达，后面失败：只把剩余分段写入补发，不能标整条已送达。
+                log.warning(
+                    "发送部分失败 group=%s sent=%s remaining=%s",
+                    message.group_openid, failed_idx, len(segments) - failed_idx,
+                )
+                if outbox_row:
+                    try:
+                        self.outbox.update_remaining(
+                            outbox_row, remaining, next_seq,
+                            prefer_image=False, tips_done=True,
+                        )
+                        self.outbox.mark_failed(outbox_row, "partial send failed")
+                    except Exception:
+                        log.exception("更新部分失败补发内容失败 id=%s", outbox_row)
+                    if meta is not None:
+                        meta["outbox_queued"] = True
+                elif meta is not None:
+                    meta["outbox_remaining_text"] = remaining
+                    meta["outbox_remaining_seq"] = next_seq
+                    if allow_outbox and getattr(self, "outbox", None) is not None:
+                        try:
+                            row_id = self.outbox.enqueue(
+                                group=group,
+                                member=self._member_id(message),
+                                msg_id=message.id or "",
+                                text=remaining,
+                                question=question,
+                                status=status,
+                                prefer_image=False,
+                                start_seq=next_seq,
+                                next_retry_ts=time.time() + 10.0,
+                            )
+                            if row_id:
+                                try:
+                                    self.outbox.update_remaining(
+                                        row_id, remaining, next_seq,
+                                        prefer_image=False, tips_done=True,
+                                    )
+                                except Exception:
+                                    pass
+                                meta["outbox_queued"] = True
+                        except Exception:
+                            log.exception("写入剩余分段补发失败 group=%s", group)
+                return "failed"
         if not sent_any:
             if outbox_row:
                 try:
+                    if tried_image and start_seq > 1:
+                        # 图片那一次占用了原 seq 但没送达；补发直接从文本下一 seq 开始。
+                        self.outbox.update_remaining(
+                            outbox_row, original_text, start_seq,
+                            prefer_image=False, tips_done=False,
+                        )
                     self.outbox.mark_failed(outbox_row, "send failed")
+                    if meta is not None:
+                        meta["outbox_queued"] = True
                 except Exception:
                     log.exception("标记待补发失败 id=%s", outbox_row)
             elif allow_outbox and getattr(self, "outbox", None) is not None:
@@ -1588,10 +1688,13 @@ class MeowClient(botpy.Client):
                         text=original_text,
                         question=question,
                         status=status,
-                        prefer_image=prefer_image,
+                        prefer_image=prefer_image and not tried_image,
                         start_seq=start_seq,
+                        next_retry_ts=time.time() + 10.0,
                     )
                     if row_id:
+                        if meta is not None:
+                            meta["outbox_queued"] = True
                         log.info(
                             "发送失败已入待补发队列 group=%s mid=%s id=%s",
                             group,
@@ -2218,6 +2321,37 @@ class MeowClient(botpy.Client):
             images = bundle.images
             if recovered_images:
                 images = (images + recovered_images)[: self.config.max_images]
+            if (
+                not images
+                and not quoted
+                and getattr(self, "images", None) is not None
+                and group_id
+                and member_id
+                and user_question
+            ):
+                # 带文字 @bot 时如果本人刚发过/群里仅有一张最近截图，也带上缓存图，
+                # 避免用户“截图后 @bot 问这个报错怎么修”时模型看不到图。
+                try:
+                    cached_images, ambiguous = self.images.context_images(
+                        group_id, current_author=member_id
+                    )
+                    cached_atts = [
+                        item["attachment"] for item in cached_images
+                    ][: self.config.max_images]
+                    if not ambiguous and cached_atts:
+                        fetched = await asyncio.to_thread(
+                            media.fetch_image_data_urls,
+                            cached_atts,
+                            self.config.max_images,
+                        )
+                        if fetched:
+                            images = list(fetched)[: self.config.max_images]
+                            log.info(
+                                "带文字 @bot 补上群缓存图 group=%s count=%s",
+                                group_id, len(images),
+                            )
+                except Exception as exc:
+                    log.debug("读取群缓存图失败：%s", type(exc).__name__)
             context_note = ""
             # 普通提问不在此处注入群消息/截图：需要看近期消息/截图时，短追问由 engine 自动补上下文，
             # 其余由模型按需调用 read_group_context 工具（默认带 2 张图，上限 12 张）。

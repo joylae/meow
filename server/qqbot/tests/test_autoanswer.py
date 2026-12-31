@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -284,6 +285,148 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["session_key"], "g1:u1")
         self.assertFalse(call["remember"])
         self.assertEqual(len(engine.remembered), 1)
+
+    async def test_human_style_toggle_controls_polish(self):
+        engine = FakeEngine(text="作为AI助手，按文档这样操作")
+        auto = self.make(engine=engine)
+        auto.settings.set("human_style", False, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        await asyncio.sleep(0.05)
+        self.assertIn("作为AI助手", self.sent[-1]["text"])
+
+    async def test_group_session_mode_remember_uses_same_group_key(self):
+        class GroupEngine(FakeEngine):
+            def session_key_for(self, group, user):
+                return f"{group}:__group__"
+
+        engine = GroupEngine()
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(engine.calls[-1]["session_key"], "g1:__group__")
+        self.assertEqual(engine.remembered[-1][1]["session_key"], "g1:__group__")
+
+    async def test_processing_candidate_keeps_pending_and_blocks_duplicate(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class BlockingEngine(FakeEngine):
+            def answer(self, group, user, question, images=None, **kwargs):
+                calls.append(question)
+                started.set()
+                release.wait(2)
+                return super().answer(group, user, question, images=images, **kwargs)
+
+        auto = self.make(engine=BlockingEngine())
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(started.is_set())
+        # 处理期间候选仍在 pending 和落盘行里，避免重启丢候选以及同群并发新候选。
+        self.assertIn("g1", auto._pending)
+        rows = self.decisions.load_pending(max_age=600)
+        self.assertEqual([r["mid"] for r in rows], ["m1"])
+        auto.consider("g1", msg("m2", "PC端导入源包失败怎么办", user="u2"))
+        release.set()
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["raw"]["id"], "m1")
+        self.assertNotIn("g1", auto._pending)
+        self.assertEqual(self.decisions.load_pending(max_age=600), [])
+
+    async def test_observe_can_cancel_processing_candidate_before_send(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class BlockingEngine(FakeEngine):
+            def answer(self, group, user, question, images=None, **kwargs):
+                started.set()
+                release.wait(2)
+                return super().answer(group, user, question, images=images, **kwargs)
+
+        auto = self.make(engine=BlockingEngine())
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(started.is_set())
+        auto.observe("g1", msg("m2", "这个我来处理吧", user="admin1"))
+        release.set()
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.sent, [])
+        self.assertNotIn("g1", auto._pending)
+        self.assertEqual(self.decisions.load_pending(max_age=600), [])
+        reasons = [x["reason"] for x in self.decisions.recent(10) if x["action"] == "cancelled"]
+        self.assertIn("admin_replied", reasons)
+
+    async def test_merge_admin_mention_upgrades_pending_delay_and_flag(self):
+        engine = FakeEngine()
+        auto = self.make(engine=engine)
+        auto.settings.set("auto_delay", 5, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.consider(
+            "g1",
+            msg(
+                "m2",
+                "<@admin1> PC端",
+                mentions=[{"member_openid": "admin1", "is_you": False}],
+            ),
+        )
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("导入源包失败怎么办", engine.calls[-1]["question"])
+        self.assertIn("PC端", engine.calls[-1]["question"])
+        self.assertEqual(self.sent[0]["status"], "auto")
+        # 升级后延迟改为 auto_admin_delay=0，不应等原来的 5s。
+        merged = [x for x in self.decisions.recent(10) if x["reason"] == "merged"]
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["admin"], 1)
+
+    async def test_followup_preserved_when_next_answer_skipped(self):
+        engine = FakeEngine(
+            status="agent_ask",
+            text="你是在哪个端导入的（TV / PC / iOS）？",
+            followup={"topic": "agent", "question": "猫源怎么配置", "missing": "platform"},
+        )
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "猫源怎么配置"))
+        await asyncio.sleep(0.05)
+        self.assertIsNotNone(self.diagnosis.get("g1", "u1"))
+        engine.status = "no_hit"
+        engine.followup = None
+        auto.consider("g1", msg("m2", "TV"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        kept = self.diagnosis.get("g1", "u1")
+        self.assertIsNotNone(kept)
+        self.assertEqual(kept["question"], "猫源怎么配置")
+
+    async def test_queued_send_treated_as_delivered_for_state(self):
+        engine = FakeEngine(
+            status="agent_ask",
+            text="你是在哪个端导入的？",
+            followup={"topic": "agent", "question": "猫源怎么配置", "missing": "platform"},
+        )
+        auto = self.make(engine=engine)
+        auto.consider("g1", msg("m1", "猫源怎么配置"))
+        await asyncio.sleep(0.05)
+
+        async def queued_sender(raw, text, question, status):
+            return "failed", {"outbox_queued": True}
+
+        auto.sender = queued_sender
+        engine.status = "llm"
+        engine.text = "按文档这样配置。"
+        engine.followup = None
+        auto.consider("g1", msg("m2", "TV"))
+        await asyncio.sleep(0.05)
+        self.assertIsNone(self.diagnosis.get("g1", "u1"))
+        self.assertIn("g1:u1", engine.remembered[-1][1].get("session_key", "g1:u1"))
 
     async def test_image_only_is_buffered(self):
         auto = self.make()

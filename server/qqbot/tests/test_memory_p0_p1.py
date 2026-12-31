@@ -294,5 +294,26 @@ class MemoryPipelineTest(unittest.TestCase):
         m2.assert_not_called()
 
 
+class SessionTtlTest(unittest.TestCase):
+    def test_expired_session_does_not_resurrect_old_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SessionStore(Path(tmp) / "s.sqlite3", max_turns=4, ttl=1.0)
+            try:
+                store.add("g1:u1", "q1", "a1")
+                store.set_hits("g1:u1", ["h1"])
+                self.assertTrue(store.get("g1:u1"))
+                time.sleep(1.1)
+                self.assertEqual(store.get("g1:u1"), [])
+                self.assertEqual(store.get_hits("g1:u1"), [])
+                store.add("g1:u1", "q2", "a2")
+                turns = store.get("g1:u1")
+                texts = [t["content"] for t in turns]
+                self.assertEqual(texts, ["q2", "a2"])
+                self.assertNotIn("q1", texts)
+                self.assertEqual(store.get_hits("g1:u1"), [])
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

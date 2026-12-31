@@ -172,6 +172,61 @@ class SendMentionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[3], 1)
         self.assertEqual(row[4], 0)
 
+    async def test_image_smart_keeps_short_answers_text(self):
+        client = self.make_client({"id": "bot-1", "ext_info": {}})
+        client.config.image_reply = "always"
+        client._send_image = AsyncMock(return_value=True)
+        message = FakeMessage("u-asker")
+        delivery = await client._send(
+            message, "短回答", question="怎么安装", status="llm", prefer_image=True
+        )
+        self.assertEqual(delivery, "text")
+        client._send_image.assert_not_awaited()
+        client._setting = lambda key, group, default: (
+            False if key == "image_smart" else default
+        )
+        delivery2 = await client._send(
+            message, "短回答", question="怎么安装", status="llm", prefer_image=True
+        )
+        self.assertEqual(delivery2, "image")
+        self.assertTrue(client._send_image.await_count >= 1)
+
+    async def test_partial_segment_failure_keeps_remaining_in_outbox(self):
+        client = self.make_client(None)
+        message = FakeMessage("u-asker")
+        meta = {}
+        client._reply_text = AsyncMock(
+            side_effect=[{"id": "bot-seg-1", "ext_info": {}}, None]
+        )
+        with patch("meowbot.app.split_reply", return_value=["第一段", "第二段"]):
+            delivery = await client._send(
+                message, "一段很长的回答", question="怎么安装", status="llm",
+                prefer_image=False, meta=meta,
+            )
+        self.assertEqual(delivery, "failed")
+        self.assertTrue(meta.get("outbox_queued"))
+        row = client.outbox._db.execute(
+            "SELECT text, start_seq, tips_done, prefer_image, delivered_ts, attempts"
+            " FROM outbox WHERE msg_id='m1'"
+        ).fetchone()
+        self.assertEqual(row[0], "第二段")
+        self.assertEqual(row[1], 2)
+        self.assertEqual(row[2], 1)
+        self.assertEqual(row[3], 0)
+        self.assertEqual(row[4], 0)
+        self.assertEqual(row[5], 1)
+        # 放行退避后补发只发剩余分段，且从下一个 msg_seq 继续。
+        client.outbox._db.execute("UPDATE outbox SET next_retry_ts=0")
+        client.outbox._db.commit()
+        client._reply_text = AsyncMock(return_value={"id": "bot-seg-2", "ext_info": {}})
+        self.assertEqual(await client._deliver_outbox_once(), 1)
+        call = client._reply_text.await_args
+        self.assertEqual(call.args[1], "第二段")
+        self.assertEqual(call.args[2], 2)
+        self.assertNotIn("赞", call.args[1])
+        pending = client.outbox.pending()
+        self.assertEqual(pending, [])
+
 
 class OutboxDeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_deliver_pending_marks_done(self):
@@ -226,6 +281,43 @@ class OutboxDeliveryTest(unittest.IsolatedAsyncioTestCase):
         row = store._db.execute("SELECT attempts, last_error FROM outbox").fetchone()
         self.assertEqual(row[0], 1)
         self.assertEqual(row[1], "send failed")
+
+    async def test_deliver_partial_failure_updates_remaining_and_passes_tips_done(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = OutboxStore(Path(tmp.name) / "outbox.sqlite3")
+        self.addCleanup(store.close)
+        row_id = store.enqueue(
+            group="g1", member="u1", msg_id="m1", text="第一段\n第二段", start_seq=2,
+        )
+        store.update_remaining(row_id, "第一段\n第二段", 2, prefer_image=False, tips_done=True)
+        client = MeowClient.__new__(MeowClient)
+        client.api = object()
+        client.outbox = store
+        seen = []
+
+        async def fake_send(
+            message, text, question="", status="", prefer_image=True, meta=None,
+            allow_outbox=True, start_seq=1, tips_done=False,
+        ):
+            seen.append((text, prefer_image, allow_outbox, tips_done))
+            if meta is not None:
+                meta["outbox_remaining_text"] = "第二段"
+                meta["outbox_remaining_seq"] = 3
+            return "failed"
+
+        client._send = fake_send
+        self.assertEqual(await client._deliver_outbox_once(), 0)
+        self.assertEqual(seen, [("第一段\n第二段", False, False, True)])
+        row = store._db.execute(
+            "SELECT text, start_seq, tips_done, delivered_ts, attempts FROM outbox WHERE id=?",
+            (row_id,),
+        ).fetchone()
+        self.assertEqual(row[0], "第二段")
+        self.assertEqual(row[1], 3)
+        self.assertEqual(row[2], 1)
+        self.assertEqual(row[3], 0)
+        self.assertEqual(row[4], 1)
 
 
 class ImageSingleMessageTest(unittest.IsolatedAsyncioTestCase):

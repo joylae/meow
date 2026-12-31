@@ -293,6 +293,25 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(first.meta["status"], "llm")
         self.assertEqual(second.meta["status"], "quota")
 
+    def test_model_down_fallback_does_not_consume_quota(self):
+        config = dataclasses.replace(self.config, daily_group_limit=1, daily_user_limit=1)
+        engine = Engine(config, self.store, self.facts)
+        with patch.object(engine, "_model_configured", return_value=True), patch.object(
+            engine, "_model_healthy", return_value=False
+        ):
+            answer = engine.answer("g", "u", "转码很卡怎么办")
+        self.assertEqual(answer.meta["status"], "fallback")
+        # 没有真正调用模型，不应扣掉当天唯一一次提问配额。
+        self.assertTrue(engine.quota.allow("g", "u"))
+
+    def test_cache_is_scoped_by_group_and_member(self):
+        with patch("meowbot.engine.llm.ask", return_value="第一回答"):
+            self.engine.answer("g1", "u1", "转码很卡怎么办")
+        cached = self.engine._cache_get("转码很卡怎么办", 1.0, "g1", "u1")
+        self.assertIsNotNone(cached)
+        self.assertIsNone(self.engine._cache_get("转码很卡怎么办", 1.0, "g2", "u1"))
+        self.assertIsNone(self.engine._cache_get("转码很卡怎么办", 1.0, "g1", "u2"))
+
     def test_repeat_question_uses_cache(self):
         with patch("meowbot.engine.llm.ask", return_value="打开片库，选择目录扫描。") as ask:
             first = self.engine.answer("g", "u", "转码很卡怎么办")

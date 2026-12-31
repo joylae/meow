@@ -200,6 +200,11 @@ class LlmRetryTest(unittest.TestCase):
         self.assertIsNone(msg)
         self.assertEqual(len(calls), 1)
         self.assertFalse(sleep.called)
+        # 鉴权错误进入候选冷却：下一次不再重复拿坏 key 打上游。
+        with patch("meowbot.llm.urllib.request.urlopen", side_effect=fake_urlopen):
+            msg2 = llm.chat(self.config, self.messages)
+        self.assertIsNone(msg2)
+        self.assertEqual(len(calls), 1)
 
     def test_reasoning_only_backoff_then_success(self):
         empty = {"choices": [{"message": {"content": "", "reasoning_content": "thinking..."}}]}

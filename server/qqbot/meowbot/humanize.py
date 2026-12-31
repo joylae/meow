@@ -61,6 +61,16 @@ def polish_reply(text: str, *, max_len: int | None = None) -> str:
     return body + tail
 
 
+def polish_if_enabled(text: str, settings=None, group: str = "", default: bool = True) -> str:
+    enabled = default
+    if settings is not None:
+        try:
+            enabled = bool(settings.value("human_style", group))
+        except Exception:
+            enabled = default
+    return polish_reply(text) if enabled else str(text or "")
+
+
 def human_delay_seconds(max_seconds: float, rng: random.Random | None = None) -> float:
     """短随机停顿，模拟真人看到消息后打字/思考的节奏；不用于自动答长延迟。"""
     cap = max(0.0, float(max_seconds or 0))

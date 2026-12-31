@@ -68,6 +68,40 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(seen.add("m_first"))
             self.assertFalse(seen.add("m_first"))
 
+    async def test_group_message_non_at_deduplicates_by_msg_id(self):
+        class FakeAuto:
+            def __init__(self):
+                self.observed = []
+                self.considered = []
+
+            def observe(self, group, data):
+                self.observed.append((group, data.get("id")))
+
+            async def welcome(self, group, data):
+                return False
+
+            def consider(self, group, data):
+                self.considered.append((group, data.get("id")))
+
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.images = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client.auto = FakeAuto()
+        data = {
+            "id": "m_dup",
+            "group_openid": "g1",
+            "content": "",
+            "author": {"member_openid": "u1"},
+            "attachments": [],
+            "mentions": [],
+        }
+        await client.on_group_message_create(data)
+        await client.on_group_message_create(dict(data))
+        self.assertEqual(len(client.auto.observed), 1)
+        self.assertEqual(client.auto.considered, [("g1", "m_dup")])
+
     async def test_short_question_gets_answer(self):
         client = MeowClient.__new__(MeowClient)
         client.config = FakeConfig()
@@ -261,6 +295,52 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
         # 不再按关键词自动灌上下文；模型应自己调用 read_group_context。
         self.assertEqual(client.engine.last_question, "看一下上面问题")
         self.assertEqual(client.engine.last_images, [])
+
+    async def test_at_with_text_attaches_recent_cached_image(self):
+        from unittest.mock import patch
+
+        class FakeImages:
+            def context_images(self, group, current_author=""):
+                return ([{"attachment": {
+                    "content_type": "image/png", "url": "", "local_path": "/tmp/a.png",
+                    "size": 10, "filename": "a.png",
+                }}], False)
+
+        client = MeowClient.__new__(MeowClient)
+        client.config = FakeConfig()
+        client.engine = FakeEngine()
+        client.limiter = FakeLimiter()
+        client.status = SimpleNamespace(quote_event=lambda *a: None)
+        client.feedback = None
+        client.misses = None
+        client.interactions = None
+        client.recent = RecentMessages()
+        client.seen = SeenSet()
+        client._unseen_groups = set()
+        client._logged_groups = set()
+        client.images = FakeImages()
+        sent = []
+
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
+            sent.append(text)
+            return "text"
+
+        client._send = fake_send
+        message = SimpleNamespace(
+            group_openid="g1", author=SimpleNamespace(member_openid="u1"),
+            id="m_img_ask", content="这个报错怎么修", attachments=[],
+        )
+        raw = {
+            "id": "m_img_ask", "group_openid": "g1", "content": "这个报错怎么修",
+            "author": {"member_openid": "u1"}, "attachments": [], "message_reference": {},
+        }
+        with patch(
+            "meowbot.app.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,AAA"],
+        ):
+            await client.on_group_at_message_create(message, raw)
+        self.assertEqual(sent, ["测试回答"])
+        self.assertEqual(client.engine.last_images, ["data:image/png;base64,AAA"])
 
     async def test_send_active_records_bot_message_for_context(self):
         client = MeowClient.__new__(MeowClient)

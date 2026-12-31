@@ -22,6 +22,9 @@ log = logging.getLogger(__name__)
 
 # 网关/上游瞬时错误值得重试；4xx 参数错、鉴权错直接换下一个候选。
 RETRY_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
+# 鉴权/模型名/参数这类配置错误也冷却候选：面板换 key 或修复配置后候选指纹变化会立即解除，
+# 避免坏 key 每次请求都先试一遍再降级。400 图片格式错误除外（会先剥离图片重试）。
+COOLDOWN_HTTP_CODES = RETRY_CODES | {400, 401, 403, 404, 422}
 RETRY_DELAYS = (1.0, 3.0)
 # 推理模型把 token 全花在 reasoning_content 上时，空等一下再翻倍 max_tokens 重试
 REASONING_BACKOFF = 1.0
@@ -788,7 +791,14 @@ def chat(
                     log.warning(
                         "LLM HTTP %s (%s/%s)：%s", exc.code, dep["provider"], dep["model"], body
                     )
-                    if exc.code in RETRY_CODES and cooldown_sec > 0:
+                    image_format_error = (
+                        exc.code == 400 and "unsupported_image_format" in body.lower()
+                    )
+                    if (
+                        exc.code in COOLDOWN_HTTP_CODES
+                        and not image_format_error
+                        and cooldown_sec > 0
+                    ):
                         gateway_cooldown = _gateway_cooldown_seconds(
                             getattr(exc, "headers", None), body_text[:4000]
                         )
@@ -797,9 +807,6 @@ def chat(
                             gateway_cooldown or cooldown_sec,
                             f"HTTP {exc.code}" + ("/网关时间" if gateway_cooldown else ""),
                         )
-                    image_format_error = (
-                        exc.code == 400 and "unsupported_image_format" in body.lower()
-                    )
                     last_error = (
                         "image_format_400" if image_format_error else f"HTTP {exc.code}"
                     )

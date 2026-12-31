@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from . import intents, llm, safety, sourcecheck
 from .facts import Facts
-from .humanize import polish_reply, wants_script_reply
+from .humanize import polish_if_enabled, wants_script_reply
 from .persona import load_persona, scene_hint
 from .policy import SOURCE_REQUEST_REPLY, is_source_request
 from .quota import Quota
@@ -323,11 +323,12 @@ class Engine:
             return False
         return not any(marker in question for marker in FOLLOW_MARKERS)
 
-    def _cache_get(self, question: str, threshold: float):
+    def _cache_get(self, question: str, threshold: float, group: str = "", member: str = ""):
         """返回 (正文, 出处, 命中片段, 元信息)；索引变了、过期、分数不够都当未命中。"""
-        key = self._cache_key(question)
-        if not self._cacheable(question, key):
+        base = self._cache_key(question)
+        if not self._cacheable(question, base):
             return None
+        key = f"{group}:{member}:{base}" if (group or member) else base
         with self._cache_lock:
             if self._cache_sig != self.store.sig:
                 self._answer_cache.clear()
@@ -346,11 +347,13 @@ class Engine:
             return reply, citations, list(snippets), dict(meta)
 
     def _cache_put(
-        self, question: str, reply: str, citations: str, snippets: list[str], meta: dict
+        self, question: str, reply: str, citations: str, snippets: list[str], meta: dict,
+        group: str = "", member: str = "",
     ) -> None:
-        key = self._cache_key(question)
-        if not self._cacheable(question, key) or not reply:
+        base = self._cache_key(question)
+        if not self._cacheable(question, base) or not reply:
             return
+        key = f"{group}:{member}:{base}" if (group or member) else base
         with self._cache_lock:
             if self._cache_sig != self.store.sig:
                 self._answer_cache.clear()
@@ -1383,7 +1386,7 @@ class Engine:
 
         body = format_reply(plainify(body))
         try:
-            body = polish_reply(body)
+            body = polish_if_enabled(body, self.settings, group_openid)
         except Exception:
             pass
         if quick_answer.strip():
@@ -1431,6 +1434,15 @@ class Engine:
             body = body[:max_chars].rstrip() + "…"
         if remember and body:
             self.sessions.add(key, session_q, body)
+        if body and not images and session_question and not meta.get("followup"):
+            # 正常 Agent 回答也填入降级缓存：模型/网关后续不可用时可直接兜底。
+            snippets_cache = [
+                f"{title}：{source}" for source, title in (sources or [])[:2]
+            ]
+            self._cache_put(
+                session_question, body, citations, snippets_cache, meta,
+                group_openid, member_openid,
+            )
         if body:
             self._note_case(group_openid, member_openid, question, body)
         meta["status"] = "agent"
@@ -1445,9 +1457,10 @@ class Engine:
         question: str,
         reply: str,
         hits: list[str] | None = None,
+        session_key: str | None = None,
     ) -> None:
         """自动答实际发出后，把同一轮写进与 @ 共用的会话，供后续追问。"""
-        key = Sessions.key(group_openid, member_openid)
+        key = session_key or Sessions.key(group_openid, member_openid)
         self.sessions.add(key, question, reply)
         if hits:
             self.sessions.set_hits(key, hits)
@@ -1785,7 +1798,9 @@ class Engine:
         # 缓存放在改写/检索之前：高频重复问题连改写模型调用都省掉。
         # 模型健康时每次走当前上下文与长期档案，不读旧缓存；降级路径保留缓存。
         if not agent_ready and not images:
-            cached = self._cache_get(focus_question, threshold)
+            cached = self._cache_get(
+                focus_question, threshold, group_openid, member_openid
+            )
             if cached:
                 reply, citations, snippets, cached_meta = cached
                 if len(reply) > max_chars:
@@ -1902,7 +1917,9 @@ class Engine:
             if not (agent_ready and anchor_chunks):
                 contexts = []
 
-        if count_quota:
+        def quota_blocked() -> Answer | None:
+            if not count_quota:
+                return None
             self.quota.update(
                 int(
                     self._sv(
@@ -1915,22 +1932,26 @@ class Engine:
                     )
                 ),
             )
-            if not self.quota.allow(group_openid, member_openid):
-                meta["status"] = "quota"
-                meta["total_ms"] = int((time.monotonic() - started) * 1000)
-                group_limit = self.quota.group_limit or "不限"
-                user_limit = self.quota.user_limit or "不限"
-                return Answer(
-                    f"今天的提问次数已达上限（每群 {group_limit} / 每人 {user_limit}）。\n"
-                    f"可以先看文档：{self.facts.faq}",
-                    meta,
-                )
+            if self.quota.allow(group_openid, member_openid):
+                return None
+            meta["status"] = "quota"
+            meta["total_ms"] = int((time.monotonic() - started) * 1000)
+            group_limit = self.quota.group_limit or "不限"
+            user_limit = self.quota.user_limit or "不限"
+            return Answer(
+                f"今天的提问次数已达上限（每群 {group_limit} / 每人 {user_limit}）。\n"
+                f"可以先看文档：{self.facts.faq}",
+                meta,
+            )
 
         llm_started = time.monotonic()
 
         # 模型可用时的统一 Agent 入口：模型是大脑，所有问题（包括简单 FAQ/固定事实/
 # 源检查）都由模型结合手册、工具和长期档案自主理解和回答；只有模型失败时才降级。
         if agent_ready:
+            quota_answer = quota_blocked()
+            if quota_answer is not None:
+                return quota_answer
             case_record = None
             if self.case_store:
                 try:
@@ -1992,6 +2013,10 @@ class Engine:
                 self._fallback(contexts, question=question, intent=intent, threshold=threshold),
                 meta,
             )
+
+        quota_answer = quota_blocked()
+        if quota_answer is not None:
+            return quota_answer
 
         with self._llm_slots:
             extra_system = self._extra_system(group_openid, member_openid, question, is_admin=is_admin, meta=meta)
@@ -2068,7 +2093,7 @@ class Engine:
 
         reply = format_reply(plainify(reply))
         try:
-            reply = polish_reply(reply)
+            reply = polish_if_enabled(reply, self.settings, group_openid)
         except Exception:
             pass
         if len(reply) > max_chars:
@@ -2078,7 +2103,10 @@ class Engine:
         if remember:
             self.sessions.add(key, focus_question, reply)
         if not images:
-            self._cache_put(focus_question, reply, citations, snippets, meta)
+            self._cache_put(
+                focus_question, reply, citations, snippets, meta,
+                group_openid, member_openid,
+            )
         meta["status"] = "llm"
         meta["total_ms"] = int((time.monotonic() - started) * 1000)
         return Answer(text, meta)

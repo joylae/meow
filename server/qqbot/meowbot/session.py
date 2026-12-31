@@ -94,13 +94,22 @@ class SessionStore:
             turns, hits = [], []
         return turns, hits, float(row[2])
 
+    def _expired(self, ts: float) -> bool:
+        return ts > 0 and time.time() - ts > self.ttl
+
+    def _drop_in_tx(self, key: str) -> None:
+        self._db.execute("DELETE FROM sessions WHERE key=?", (key,))
+
     def get(self, key: str) -> list[dict]:
         if not key:
             return []
         with self._lock:
             turns, _, ts = self._load(key)
-        if time.time() - ts > self.ttl:
-            return []
+            if self._expired(ts):
+                # 过期会话必须从库里删掉：只返回空不删的话，后续 add() 会把旧 turns 重新追加复活。
+                self._drop_in_tx(key)
+                self._db.commit()
+                return []
         return list(turns[-(self.max_turns * 2):])
 
     def set_hits(self, key: str, hits: list[str]) -> None:
@@ -108,11 +117,16 @@ class SessionStore:
             return
         payload = [h[:200] for h in (hits or [])[:3]]
         with self._lock:
-            turns, _, _ = self._load(key)
+            turns, _, ts = self._load(key)
+            if self._expired(ts):
+                self._drop_in_tx(key)
+                self._db.commit()
+                return
+            turns = turns[-self.max_turns * 2:]
             self._db.execute(
                 "INSERT INTO sessions(key, turns, hits, updated_ts) VALUES(?,?,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET hits=excluded.hits, updated_ts=excluded.updated_ts",
-                (key, json.dumps(turns[-self.max_turns * 2:], ensure_ascii=False),
+                (key, json.dumps(turns, ensure_ascii=False),
                  json.dumps(payload, ensure_ascii=False), time.time()),
             )
             self._db.commit()
@@ -122,15 +136,19 @@ class SessionStore:
             return []
         with self._lock:
             _, hits, ts = self._load(key)
-        if time.time() - ts > self.ttl:
-            return []
+            if self._expired(ts):
+                self._drop_in_tx(key)
+                self._db.commit()
+                return []
         return list(hits)
 
     def add(self, key: str, question: str, answer: str) -> None:
         if not key:
             return
         with self._lock:
-            turns, hits, _ = self._load(key)
+            turns, hits, ts = self._load(key)
+            if self._expired(ts):
+                turns, hits = [], []
             turns.extend(
                 [
                     {"role": "user", "content": question},
@@ -141,7 +159,7 @@ class SessionStore:
             self._db.execute(
                 "INSERT INTO sessions(key, turns, hits, updated_ts) VALUES(?,?,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET turns=excluded.turns,"
-                " updated_ts=excluded.updated_ts",
+                " hits=excluded.hits, updated_ts=excluded.updated_ts",
                 (key, json.dumps(turns, ensure_ascii=False),
                  json.dumps(hits, ensure_ascii=False), time.time()),
             )

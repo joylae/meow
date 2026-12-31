@@ -257,6 +257,7 @@ class Candidate:
     created: float = field(default_factory=time.time)
     task: asyncio.Task | None = None
     followup: bool = False
+    processing: bool = False
 
 
 class AutoDecisionStore:
@@ -928,8 +929,8 @@ class AutoAnswerer:
                     followup=bool(row.get("followup")),
                 )
                 self._pending[group] = candidate
-            # 已接管到内存，删除落盘行，避免并发 on_ready 重复恢复。
-            self._drop_pending(candidate)
+            # 落盘行保留到本轮真正结束：处理期间进程退出仍可恢复；
+            # 内存里已有同一事件循环的任务时上面的 existing 检查会跳过，不会重复恢复。
             candidate.task = loop.create_task(self._run(candidate))
             restored += 1
         return restored
@@ -959,6 +960,8 @@ class AutoAnswerer:
         """同一位群友已排了普通候选，随后又 @管理员：升级成管理员接管候选。"""
         with self._lock:
             if self._pending.get(candidate.group) is not candidate:
+                return False
+            if candidate.processing:
                 return False
             if extra_attachments:
                 candidate.attachments = (
@@ -1109,7 +1112,12 @@ class AutoAnswerer:
                 # 否则字节已由 MeowClient 写入群级 ImageStore，等用户补文字或下一条 @ 提问。
                 with self._lock:
                     pending = self._pending.get(group)
-                if pending and pending.user == author and time.time() - pending.created <= 180:
+                if (
+                    pending
+                    and pending.user == author
+                    and not pending.processing
+                    and time.time() - pending.created <= 180
+                ):
                     pending.attachments = (list(pending.attachments) + attachments)[:4]
                     self.decisions.record(
                         group=group, user=author, question="[图片]", action="candidate",
@@ -1147,6 +1155,7 @@ class AutoAnswerer:
             pending_same = self._pending.get(group)
         if (
             pending_same is not None
+            and not pending_same.processing
             and pending_same.user == author
             and merge_window > 0
             and time.time() - pending_same.created <= merge_window
@@ -1170,6 +1179,14 @@ class AutoAnswerer:
                 )[:4]
                 if is_followup:
                     pending_same.followup = True
+                if admin_mentioned and not pending_same.admin:
+                    pending_same.admin = True
+                    try:
+                        pending_same.delay = max(
+                            0, int(self.settings.value("auto_admin_delay", group))
+                        )
+                    except (TypeError, ValueError):
+                        pending_same.delay = 180
                 self._persist_pending(pending_same)
                 try:
                     loop = asyncio.get_running_loop()
@@ -1409,9 +1426,23 @@ class AutoAnswerer:
         with self._lock:
             if self._pending.get(candidate.group) is not candidate:
                 return
-            self._pending.pop(candidate.group, None)
-        self._drop_pending(candidate)
+        cancelled = False
+        try:
+            await self._process_candidate(candidate)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            # 正常结束/异常结束时释放候选；被取消时 _cancel 已负责清理，
+            # 进程关闭导致的 CancelledError 则保留落盘行供重启恢复。
+            if not cancelled:
+                with self._lock:
+                    if self._pending.get(candidate.group) is candidate:
+                        self._pending.pop(candidate.group, None)
+                        self._drop_pending(candidate)
 
+    async def _process_candidate(self, candidate: Candidate) -> None:
+        candidate.processing = True
         group = candidate.group
         mode = str(self.settings.value("auto_answer", group))
         if mode not in ("shadow", "on"):
@@ -1421,9 +1452,6 @@ class AutoAnswerer:
         if in_quiet(str(self.settings.value("auto_quiet", group) or "")):
             self._skip(candidate, "quiet_hours")
             return
-        if candidate.followup:
-            # 旧待补充已消费；若本轮模型再次追问，_send_ask_user 会写入新的 pending。
-            self._clear_followup(group, candidate.user)
         if candidate.followup:
             gate = {
                 "answer": True,
@@ -1543,9 +1571,9 @@ class AutoAnswerer:
 
         if not any(word in body[:400] for word in HEDGE_WORDS):
             try:
-                from .humanize import polish_reply
+                from .humanize import polish_if_enabled
 
-                body = polish_reply(body)
+                body = polish_if_enabled(body, self.settings, group)
             except Exception:
                 pass
         text = _limit(body, int(self.settings.value("auto_max_chars", group)))
@@ -1562,11 +1590,15 @@ class AutoAnswerer:
             candidate.raw, text, candidate.content, "auto"
         )
         ok = delivery not in ("failed", "")
-        if ok:
-            # 实际发出去的自动答才写入共享会话；shadow/被跳过的不污染后续 @ 上下文。
+        queued = bool(sent_meta.get("outbox_queued"))
+        if ok or queued:
+            if candidate.followup:
+                self._clear_followup(group, candidate.user)
+            # 实际发出或已可靠进入补发队列的自动答都写入共享会话；shadow/被跳过的不污染后续 @ 上下文。
             self.engine.remember_exchange(
                 group, candidate.user, candidate.content, text,
                 [top] if top else None,
+                session_key=self._session_key(group, candidate.user),
             )
         reply_id = str(sent_meta.get("reply_id") or "")
         card_path = str(sent_meta.get("card_path") or "")
@@ -1621,11 +1653,13 @@ class AutoAnswerer:
             candidate.raw, text, candidate.content, "auto"
         )
         ok = delivery not in ("failed", "")
+        queued = bool(sent_meta.get("outbox_queued"))
         reply_id = str(sent_meta.get("reply_id") or "")
         card_path = str(sent_meta.get("card_path") or "")
         interaction_id = 0
-        if ok:
+        if ok or queued:
             self._set_followup(group, candidate.user, topic, base_question, missing)
+        if ok:
             if self.interactions:
                 interaction_id = self.interactions.record(
                     group=group, user=candidate.user, question=candidate.content,
