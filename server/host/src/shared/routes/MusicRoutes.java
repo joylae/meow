@@ -12,6 +12,7 @@ import core.MusicOnline;
 import core.ResolverHealth;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import platform.Headers;
 import platform.HttpExchange;
 
 import java.io.File;
@@ -549,7 +550,7 @@ public final class MusicRoutes {
 
     private static void sendFile(HttpExchange ex, File f, String mime) throws IOException {
         long total = f.length();
-        var out = ex.getResponseHeaders();
+        Headers out = ex.getResponseHeaders();
         Api.cors(ex);
         out.set("Accept-Ranges", "bytes");
         out.set("Content-Type", mime);

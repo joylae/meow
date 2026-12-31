@@ -14074,8 +14074,13 @@ public class ApiServer {
         String u = host + "/api/v2/fongmi/danmaku?name=" + name
                 + "&episode=" + episode + "&format=" + format;
         if (year > 0) u += "&year=" + year;
-        if (part != null && !part.isEmpty()) u += "&part="
-                + URLEncoder.encode(part, java.nio.charset.StandardCharsets.UTF_8);
+        if (part != null && !part.isEmpty()) {
+            try {
+                u += "&part=" + URLEncoder.encode(part, "UTF-8");
+            } catch (java.io.UnsupportedEncodingException e) {
+                u += "&part=" + part;
+            }
+        }
         return u;
     }
 

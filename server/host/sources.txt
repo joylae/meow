@@ -177,3 +177,13 @@ server/host/src/shared/core/MusicBuiltin.java
 server/host/src/shared/core/MusicMuse.java
 server/host/src/shared/core/KtvDiscoveryLan.java
 server/host/src/shared/core/KtvLibrary.java
+server/host/src/shared/core/GitAccel.java
+server/host/src/shared/core/MusicAccounts.java
+server/host/src/shared/core/MusicPlaylistImport.java
+server/host/src/shared/core/ResolverHealth.java
+server/host/src/shared/core/SpeakerAudio.java
+server/host/src/shared/core/SpeakerPlugins.java
+server/host/src/shared/core/SpeakerVoice.java
+server/host/src/shared/core/SpeakerXiaomi.java
+server/host/src/shared/core/Ssdp.java
+server/host/src/shared/routes/SpeakerRoutes.java

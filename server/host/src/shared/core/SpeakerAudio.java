@@ -1,6 +1,7 @@
 package core;
 
 import org.json.JSONObject;
+import platform.Headers;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -251,7 +252,7 @@ public final class SpeakerAudio {
 
     private static void writeFile(platform.HttpExchange ex, File f, String mime) throws Exception {
         long total = f.length();
-        var out = ex.getResponseHeaders();
+        Headers out = ex.getResponseHeaders();
         out.set("Accept-Ranges", "bytes");
         out.set("Content-Type", mime);
         out.set("Cache-Control", "private, max-age=3600");
