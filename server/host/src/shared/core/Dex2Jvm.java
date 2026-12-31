@@ -110,12 +110,28 @@ public final class Dex2Jvm {
         }
 
         JSONArray sites = doc.optJSONArray("sites");
+        int siteJarsDeferred = 0;
+        /*
+         * 大配置（如 4000+ 站/2000+ 个不同站点 jar）不能在导入请求里逐个下载+dex2jvm：
+         * 实测会卡满数分钟，前端只能看到导入一直不返回。JVM 端只预转换前 N 个唯一
+         * 站点 jar，其余保留原始地址；真正挂载时由 Jars 懒加载（见 Jars.loadForSite）。
+         * iOS 的 deferred 转换路径仍按原逻辑全量转换，避免改变端内后台任务语义。
+         */
+        final int MAX_EAGER_SITE_JARS = 40;
+        int eagerSiteJars = 0;
         if (sites != null) {
             for (int i = 0; i < sites.length(); i++) {
                 JSONObject site = sites.optJSONObject(i);
                 if (site == null) continue;
                 String jar = site.optString("jar", "").trim();
                 if (jar.isEmpty()) continue;
+                String resolved = resolve(jar, configBase);
+                boolean seenBefore = seen.containsKey(resolved);
+                if (!seenBefore && !Transcode.isIos() && eagerSiteJars >= MAX_EAGER_SITE_JARS) {
+                    siteJarsDeferred++;
+                    continue;
+                }
+                if (!seenBefore) eagerSiteJars++;
                 Converted c = convertCached(jar, configBase, tool, toolTag, seen);
                 switch (c.kind) {
                     case CONVERTED:
@@ -152,6 +168,7 @@ public final class Dex2Jvm {
         out.put("native", nativeJar);
         out.put("noDex", noDex);
         out.put("failed", failed);
+        if (siteJarsDeferred > 0) out.put("siteJarsDeferred", siteJarsDeferred);
         /*
          * partial：d2j 退出码非 0 / 有类验证失败，但产物仍含可用 spider 类。
          * 导入结果要能区分「完整转换」和「部分可用」，否则用户只看到

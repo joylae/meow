@@ -27085,6 +27085,7 @@ public class ApiServer {
          * /api/<site>/... 的报错兜底，比"从列表里消失"好查得多。
          */
         if (importJarPending && CONFIG_SITE_KEYS.contains(key)) return true;
+        if (core.Jars.hasLazySite(key)) return true;
         if (spiderClassPresent(key)) return true;
         String api = API.get(key);
         return api != null && !api.isEmpty() && !api.startsWith("csp_");

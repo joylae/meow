@@ -49,6 +49,20 @@ public final class Jars {
     private static final Map<String, URLClassLoader> PACK_MAIN = new java.util.LinkedHashMap<>();
     private static final Map<String, String> PACK_SPEC = new java.util.LinkedHashMap<>();
     private static final Map<String, URLClassLoader> SITE_LOADERS = new java.util.LinkedHashMap<>();
+    /** JVM 大配置懒加载：站点级 jar 在首次 loadForSite 时才挂载（iOS 仍保持原 eager 路径）。 */
+    private static final Map<String, LazySite> SITE_LAZY = new java.util.LinkedHashMap<>();
+
+    private static final class LazySite {
+        final String jar;
+        final String pack;
+        final URLClassLoader parent;
+
+        LazySite(String jar, String pack, URLClassLoader parent) {
+            this.jar = jar;
+            this.pack = pack;
+            this.parent = parent;
+        }
+    }
     private static volatile String BASE_SPEC = "";
     private static volatile boolean hookInstalled;
 
@@ -431,6 +445,7 @@ public final class Jars {
         PACK_MAIN.clear();
         PACK_SPEC.clear();
         SITE_LOADERS.clear();
+        SITE_LAZY.clear();
         BASE_SPEC = "";
         try {
             String txt = DataPaths.read("config.sites.json");
@@ -488,6 +503,10 @@ public final class Jars {
                 }
                 URLClassLoader loader = main;
                 if (!jar.isEmpty() && !sameSpec(jar, mainSpec)) {
+                    if (!Transcode.isIos()) {
+                        SITE_LAZY.put(siteKey, new LazySite(jar, packKey, main));
+                        continue;
+                    }
                     String key = jar + "|" + packKey;
                     loader = EXT_LOADERS.get(key);
                     if (loader == null) {
@@ -693,6 +712,8 @@ public final class Jars {
         int hash = base.indexOf('#');
         if (hash > 0) base = base.substring(0, hash);
         if (l == null && !base.equals(exact)) l = SITE_LOADERS.get(base);
+        if (l == null) l = lazySiteLoader(exact);
+        if (l == null && !base.equals(exact)) l = lazySiteLoader(base);
         if (l != null) {
             try {
                 return l.loadClass(fqcn);
@@ -703,7 +724,31 @@ public final class Jars {
         return load(fqcn);
     }
 
-    /** 当前所有包的 Proxy 类（去重）；/proxy 依次尝试，兼容多包各自的实现。 */
+    /** 站点是否有尚未挂载的懒加载 jar（siteImplemented 用它避免在列表阶段触发全量下载）。 */
+    public static boolean hasLazySite(String site) {
+        if (site == null || site.isEmpty()) return false;
+        String base = site;
+        int hash = base.indexOf('#');
+        if (hash > 0) base = base.substring(0, hash);
+        synchronized (Jars.class) {
+            return SITE_LAZY.containsKey(site) || SITE_LAZY.containsKey(base);
+        }
+    }
+
+    private static URLClassLoader lazySiteLoader(String siteKey) {
+        synchronized (Jars.class) {
+            if (siteKey == null) return null;
+            LazySite def = SITE_LAZY.get(siteKey);
+            if (def == null) return null;
+            URLClassLoader l = mount(def.jar, def.parent == null ? Jars.class.getClassLoader() : def.parent, def.pack);
+            if (l != null) {
+                SITE_LOADERS.put(siteKey, l);
+                EXT_LOADERS.put(def.jar + "|" + def.pack, l);
+                SITE_LAZY.remove(siteKey);
+            }
+            return l;
+        }
+    }
     public static List<Class<?>> proxyClasses() {
         List<Class<?>> out = new ArrayList<>();
         java.util.Set<ClassLoader> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
