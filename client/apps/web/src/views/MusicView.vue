@@ -199,6 +199,15 @@ function openMusicGuide(anchor = '', what = '《音乐与音响》说明') {
 function openKtvGuide(anchor = '', what = '《KTV》说明') {
   void openGuidePage(anchor ? `${KTV_GUIDE_URL}#${anchor}` : KTV_GUIDE_URL, what)
 }
+/** 顶栏「指南」按当前分区跳到站点对应章节。 */
+function openCurrentGuide() {
+  if (tab.value === 'ktv') return openKtvGuide()
+  if (tab.value === 'library') return openMusicGuide('一、本地曲库', '《曲库》说明')
+  if (tab.value === 'online') return openMusicGuide('二、在线搜索与解析', '《在线》说明')
+  if (tab.value === 'charts') return openMusicGuide('榜单', '《榜单》说明')
+  if (tab.value === 'playlists') return openMusicGuide('三、歌单与平台账号同步', '《歌单》说明')
+  return openMusicGuide()
+}
 
 // ------------------------------------------------------------ 曲库
 
@@ -2414,6 +2423,7 @@ onBeforeUnmount(() => {
           {{ t.label }}
         </button>
       </div>
+      <button type="button" class="music-exit music-head-guide" @click="openCurrentGuide()">指南</button>
       <button type="button" class="music-exit" @click="exitMusic()">退出音乐</button>
     </div>
 

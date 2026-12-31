@@ -158,6 +158,22 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     group: 'play',
   },
   {
+    id: 'music',
+    title: '音乐与音响',
+    desc: '音乐曲库、在线搜索与榜单、平台歌单同步、离线下载、歌词播放台，以及 DLNA / 小爱与语音点歌。',
+    path: '/guide/music',
+    keywords: ['音乐', '听歌', '歌单', '网易云', 'qq音乐', 'qq 音乐', '酷狗', '酷我', '洛雪', 'lx', '下载', '离线', '歌词', '音响', 'dlna', '小爱', '语音', '输出'],
+    group: 'play',
+  },
+  {
+    id: 'ktv',
+    title: 'KTV（客厅 K 歌）',
+    desc: '大屏开房、手机扫码或自动发现遥控、点歌队列、原伴唱切换、弹幕与麦克风评分。',
+    path: '/guide/ktv',
+    keywords: ['ktv', 'k歌', 'k 歌', '唱歌', '开房', '点歌', '遥控', '原唱', '伴奏', '弹幕', '评分', '麦克风', '房间'],
+    group: 'play',
+  },
+  {
     id: 'ai',
     title: 'AI 助手',
     desc: '内置对话助手：帮你找片、查片源健康、解释播放失败，可本地判断或接模型。',

@@ -68,6 +68,8 @@ describe('指南主题表', () => {
     expect(guideTopicById('faq')?.group).toBe('maint')
     expect(guideTopicById('pc')).toMatchObject({ title: 'PC 桌面端', path: '/guide/pc' })
     expect(guideTopicById('macos')).toMatchObject({ title: 'macOS 桌面端', path: '/guide/macos' })
+    expect(guideTopicById('music')).toMatchObject({ title: '音乐与音响', path: '/guide/music', group: 'play' })
+    expect(guideTopicById('ktv')).toMatchObject({ title: 'KTV（客厅 K 歌）', path: '/guide/ktv', group: 'play' })
   })
 
   it('全部主题按胶囊顺序排列，组内顺序对齐站点文档', () => {
@@ -76,7 +78,7 @@ describe('指南主题表', () => {
     expect(all.map((t) => t.id)).toEqual([
       'quick-start', 'web-docker', 'fnos', 'pc', 'macos', 'ios', 'tv', 'source-pack',
       'plugins',
-      'playback', 'live', 'library', 'ai',
+      'playback', 'live', 'library', 'music', 'ktv', 'ai',
       'faq', 'network', 'storage', 'upgrade', 'update-backup', 'automation',
     ])
   })
@@ -88,7 +90,7 @@ describe('指南主题表', () => {
       expect(start).toEqual([GUIDE_SHELL_INSTALL_TOPIC[shell], 'source-pack'])
       expect(start).not.toContain('quick-start')
       expect(guideTopicsForGroup('plugin', shell).map((t) => t.id)).toEqual(['plugins'])
-      expect(guideTopicsForGroup('play', shell).map((t) => t.id)).toEqual(['playback', 'live', 'library', 'ai'])
+      expect(guideTopicsForGroup('play', shell).map((t) => t.id)).toEqual(['playback', 'live', 'library', 'music', 'ktv', 'ai'])
       expect(guideTopicsForGroup('maint', shell).map((t) => t.id)).toEqual([
         'faq', 'network', 'storage', 'upgrade', 'update-backup', 'automation',
       ])

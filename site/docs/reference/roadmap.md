@@ -40,7 +40,7 @@
 | TV / 手机外网访问：登录与设备管理 | 🚧 | [#4](https://github.com/upchr/meow/issues/4) 仍 open；[公网部署与访问控制](/dev/public-deployment) v2 方案已定（应用内账号 + 设备令牌 + 媒体票），实现尚未合入 |
 | 端内 JVM 性能与兼容收口 | 📋 | iOS 端内是 OpenJDK Zero 解释器，搜索、详情明显慢于 PC；缺真机矩阵与进一步优化条件，按 issue 反馈排期 |
 | macOS universal dmg | 📋 | 已发布 arm64 / x64 双 dmg；universal 需 `lipo` 合并两份壳的 Mach-O（**合并后必须重签**，否则 arm64 拒绝启动），签名公证未做；插件仍按架构走 `packages-macos-<arch>.json`，不能合并 |
-| 音乐 / KTV | 🛠️ | 音乐（洛雪源生态等）、KTV 开发筹备中，尚未进入发布计划 |
+| 音乐 / KTV | 🧪 | 音乐中心（片库来源曲库、在线搜索与榜单、平台歌单同步、离线下载、歌词播放台、DLNA / 小爱音响）与 KTV 房间模式已在功能分支完成并实机验证，待合并发布 |
 | Jellyfin 片库接入 | ⛔ | [#8](https://github.com/upchr/meow/issues/8) 已关闭：无强需求，暂不处理；本地 / 远程 / 网盘目录挂载与 `.strm` 已覆盖主要场景 |
 
 > 最近已落地（1.6.x–1.7.0）：沉浸刷剧与进度续播、私密空间 / 无痕播放 / 按集定时 / 多季接续、

@@ -84,7 +84,7 @@ For build, source-pack and deployment details, see the [docs site](https://upchr
 7. 🎵 **Music, KTV & speakers** — local / NAS library, online search on NetEase / QQ Music / Kugou / Kuwo plus QQ Music charts, optional LX sources, personal playlist sync, offline downloads; living-room KTV with QR remote, DLNA / Xiaomi speaker output and Xiaomi voice requests.
 8. 🧠 **AI assistant** — search, source health and diagnostics.
 
-> 🛠️ **In preparation**: Music (LX Music source ecosystem, etc.) and KTV. Not included in current releases yet.
+> 🧪 **Pending release**: Music & KTV are implemented and device-verified on the feature branch, not yet included in a public release.
 
 <details>
 <summary><strong>Known limitations (read before installing)</strong> (click to expand)</summary>
