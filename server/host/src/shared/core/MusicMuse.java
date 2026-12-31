@@ -338,7 +338,7 @@ public final class MusicMuse {
     }
 
     private static String[] http(String method, String url, String body, String contentType) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = (HttpURLConnection) Outbound.open(new URL(url));
         try {
             c.setConnectTimeout(6000);
             c.setReadTimeout(12000);

@@ -8,7 +8,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import QRCode from 'qrcode'
+import { qrSvg as makeQrSvg } from '@/utils/qr'
 import { apiBase, tauriInvoke } from '@/api'
 import { isDesktopShell } from '@/api/appUpdate'
 import {
@@ -1244,12 +1244,7 @@ async function refreshQr() {
   const url = buildRemoteUrl(r, remoteBase.value)
   remoteUrl.value = url
   try {
-    qrSvg.value = await QRCode.toString(url, {
-      type: 'svg',
-      margin: 1,
-      width: 230,
-      errorCorrectionLevel: 'M',
-    })
+    qrSvg.value = makeQrSvg(url, 230, 'M')
   } catch {
     qrSvg.value = ''
   }

@@ -522,7 +522,7 @@ public final class MusicOnline {
     }
 
     private static String httpGet(String url, String referer, int timeoutMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = (HttpURLConnection) Outbound.open(new URL(url));
         try {
             c.setConnectTimeout(Math.min(timeoutMs, 5000));
             c.setReadTimeout(timeoutMs);

@@ -9,11 +9,8 @@ import platform.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.MulticastSocket;
-import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -68,8 +65,7 @@ public final class CastReceiver {
     private volatile int port;
     private volatile boolean running;
     private volatile Player player;
-    private volatile Thread ssdpThread;
-    private volatile MulticastSocket ssdpSocket;
+    private volatile Ssdp.Responder ssdpResponder;
     private volatile Runnable lockAcquire;
     private volatile Runnable lockRelease;
 
@@ -580,7 +576,7 @@ public final class CastReceiver {
     // ------------------------------------------------------------ SSDP
 
     private void startSsdp() {
-        if (ssdpThread != null) return;
+        if (ssdpResponder != null) return;
         final Runnable acquire = lockAcquire;
         if (acquire != null) {
             try {
@@ -588,82 +584,32 @@ public final class CastReceiver {
             } catch (Exception ignored) {
             }
         }
-        Thread t = new Thread(new Runnable() {
+        ssdpResponder = new Ssdp.Responder("cast-ssdp-responder", new Ssdp.Handler() {
             @Override
-            public void run() {
-                MulticastSocket sock = null;
-                try {
-                    // 先 unbound 再 setReuseAddress，避免和系统 SSDP 服务抢端口直接失败
-                    sock = new MulticastSocket(null);
-                    sock.setReuseAddress(true);
-                    sock.bind(new InetSocketAddress(1900));
-                    /*
-                     * 每张有 IPv4 的网卡都 join 一次。
-                     * 只 join 默认网卡时，别的网段发来的 M-SEARCH 收不到（实测本机
-                     * 默认路由在 VMware 虚拟网卡上，真实以太网那侧完全收不到）。
-                     */
-                    InetSocketAddress group = new InetSocketAddress("239.255.255.250", 1900);
-                    java.util.List<NetworkInterface> nics = CastLan.interfaces();
-                    if (nics.isEmpty()) {
-                        sock.joinGroup(group, null);
-                    } else {
-                        for (NetworkInterface ni : nics) {
-                            try {
-                                sock.joinGroup(group, ni);
-                            } catch (Exception ignored) {
-                            }
-                        }
-                    }
-                    ssdpSocket = sock;
-                    byte[] buf = new byte[2048];
-                    while (running) {
-                        DatagramPacket p = new DatagramPacket(buf, buf.length);
-                        sock.receive(p);
-                        String msg = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
-                        if (!msg.startsWith("M-SEARCH")) continue;
-                        String st = header(msg, "st");
-                        if (!"ssdp:all".equals(st) && !st.contains("urn:meow:device:Cast:1")) continue;
-                        String ip = CastLan.pickIp(p.getAddress().getHostAddress());
-                        if (ip.isEmpty()) continue;
-                        String loc = "http://" + ip + ":" + port + "/api/cast/desc";
-                        String resp = "HTTP/1.1 200 OK\r\n"
-                                + "CACHE-CONTROL: max-age=1800\r\n"
-                                + "EXT:\r\n"
-                                + "LOCATION: " + loc + "\r\n"
-                                + "SERVER: Linux UPnP/1.0 Meow/1.0\r\n"
-                                + "ST: urn:meow:device:Cast:1\r\n"
-                                + "USN: uuid:" + udn() + "::urn:meow:device:Cast:1\r\n"
-                                + "\r\n";
-                        byte[] out = resp.getBytes(StandardCharsets.UTF_8);
-                        sock.send(new DatagramPacket(out, out.length, p.getAddress(), p.getPort()));
-                    }
-                } catch (Exception e) {
-                    if (running) System.out.println("[cast] ssdp responder failed: " + e);
-                } finally {
-                    if (sock != null) {
-                        try {
-                            sock.close();
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
+            public String respond(String msg, InetAddress from, int fromPort) {
+                if (!msg.startsWith("M-SEARCH")) return null;
+                String st = Ssdp.header(msg, "st");
+                if (!"ssdp:all".equals(st) && !st.contains("urn:meow:device:Cast:1")) return null;
+                String ip = CastLan.pickIp(from.getHostAddress());
+                if (ip.isEmpty()) return null;
+                String loc = "http://" + ip + ":" + port + "/api/cast/desc";
+                return "HTTP/1.1 200 OK\r\n"
+                        + "CACHE-CONTROL: max-age=1800\r\n"
+                        + "EXT:\r\n"
+                        + "LOCATION: " + loc + "\r\n"
+                        + "SERVER: Linux UPnP/1.0 Meow/1.0\r\n"
+                        + "ST: urn:meow:device:Cast:1\r\n"
+                        + "USN: uuid:" + udn() + "::urn:meow:device:Cast:1\r\n"
+                        + "\r\n";
             }
-        }, "cast-ssdp-responder");
-        t.setDaemon(true);
-        t.start();
-        ssdpThread = t;
+        });
+        ssdpResponder.start();
     }
 
     private void stopSsdp() {
-        MulticastSocket s = ssdpSocket;
-        ssdpSocket = null;
-        if (s != null) {
-            try {
-                s.close();
-            } catch (Exception ignored) {
-            }
-        }
-        ssdpThread = null;
+        Ssdp.Responder r = ssdpResponder;
+        ssdpResponder = null;
+        if (r != null) r.stop();
         Runnable release = lockRelease;
         if (release != null) {
             try {
@@ -715,15 +661,5 @@ public final class CastReceiver {
             }
         }
         return out;
-    }
-
-    private static String header(String text, String name) {
-        for (String line : text.split("\r\n")) {
-            int c = line.indexOf(':');
-            if (c > 0 && line.substring(0, c).trim().equalsIgnoreCase(name)) {
-                return line.substring(c + 1).trim();
-            }
-        }
-        return "";
     }
 }

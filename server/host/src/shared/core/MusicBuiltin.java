@@ -525,7 +525,7 @@ public final class MusicBuiltin {
     }
 
     private static String http(String method, String url, String body, Map<String, String> headers, int timeoutMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = (HttpURLConnection) Outbound.open(new URL(url));
         try {
             c.setConnectTimeout(Math.min(4000, timeoutMs));
             c.setReadTimeout(timeoutMs);

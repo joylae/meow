@@ -1,6 +1,7 @@
 package routes;
 
 import core.DataPaths;
+import core.GitAccel;
 import core.MusicBuiltin;
 import core.MusicLibrary;
 import core.MusicLog;
@@ -14,13 +15,11 @@ import platform.HttpExchange;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
-import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -44,7 +43,7 @@ public final class MusicRoutes {
             if ("/api/music/sources".equals(path)) {
                 if ("GET".equalsIgnoreCase(method)) {
                     JSONObject out = MusicLibrary.ok("sources", MusicLibrary.sourcesOut());
-                    out.put("runtime", runtimeInfo());
+                    out.put("runtime", MusicLx.runtimeInfo());
                     send(ex, out);
                 } else if ("POST".equalsIgnoreCase(method)) {
                     send(ex, MusicLibrary.addSource(Api.readJson(ex)));
@@ -221,8 +220,10 @@ public final class MusicRoutes {
                     return;
                 }
                 JSONObject body = Api.readJson(ex);
-                String url = body.optString("url", "").trim();
-                JSONObject fetched = MusicLx.fetchRemoteScript(url);
+                String url = MusicLx.normalizeScriptUrl(body.optString("url", "").trim());
+                List<String> proxies = (body.has("proxies") && !body.isNull("proxies"))
+                        ? GitAccel.proxiesFromJson(body) : null;
+                JSONObject fetched = MusicLx.fetchRemoteScript(url, proxies);
                 if (!fetched.optBoolean("ok", false)) {
                     send(ex, fetched);
                     return;
@@ -455,350 +456,6 @@ public final class MusicRoutes {
             return MusicLibrary.ok("text", text).put("source", "local");
         }
         return MusicLibrary.ok("text", "").put("source", "none");
-    }
-
-    // ------------------------------------------------------------ 运行时 / LX
-
-    private static String policyString(String key) {
-        try {
-            String raw = DataPaths.read("policy.json");
-            if (raw == null || raw.trim().isEmpty()) return "";
-            return new JSONObject(raw).optString(key, "").trim();
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private static boolean isQuickJsAddr(String base) {
-        if (base == null) return false;
-        if ("quickjs".equalsIgnoreCase(policyString("jsRuntimeKind"))) return true;
-        try {
-            URL u = new URL(base);
-            int port = u.getPort();
-            return port >= 19381 && port <= 19389;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private static String drpyBase() {
-        String p = policyString("drpyRuntimeAddr");
-        if (!p.isEmpty() && !p.startsWith("http://127.0.0.1:") && !p.startsWith("http://localhost:")) {
-            return trimSlash(p);
-        }
-        try {
-            String raw = DataPaths.read("drpy-runtime.json");
-            if (raw != null && !raw.trim().isEmpty()) {
-                String live = new JSONObject(raw).optString("addr", "").trim();
-                if (!live.isEmpty()) return trimSlash(live);
-            }
-        } catch (Exception ignored) {
-        }
-        if (!p.isEmpty()) return trimSlash(p);
-        String env = System.getenv().getOrDefault("MEOW_DRPY_RUNTIME", "").trim();
-        if (!env.isEmpty()) return trimSlash(env);
-        String js = policyString("jsRuntime");
-        if (js.isEmpty()) js = System.getenv().getOrDefault("MEOW_JS_RUNTIME", "").trim();
-        js = trimSlash(js);
-        if (!js.isEmpty() && !isQuickJsAddr(js)) return js;
-        return "";
-    }
-
-    private static String trimSlash(String s) {
-        if (s == null) return "";
-        String r = s.trim();
-        while (r.endsWith("/")) r = r.substring(0, r.length() - 1);
-        return r;
-    }
-
-    private static JSONObject runtimeInfo() throws Exception {
-        JSONObject o = new JSONObject();
-        String base = drpyBase();
-        o.put("nodeRuntime", !base.isEmpty());
-        o.put("drpyBase", base);
-        o.put("lxAvailable", !base.isEmpty());
-        return o;
-    }
-
-    private static JSONObject lxCall(String sourceId, String action, JSONObject extra) throws Exception {
-        JSONObject src = sourceId == null || sourceId.isEmpty()
-                ? MusicLibrary.firstLxSource() : MusicLibrary.lxSourceRaw(sourceId);
-        if (src == null) return MusicLibrary.err("lx_source_missing", "还没有导入可用的洛雪源");
-        String base = drpyBase();
-        if (base.isEmpty()) {
-            return MusicLibrary.err("lx_runtime_unavailable",
-                    "洛雪源需要 Node 运行时：请到 设置 → 本机插件 安装并启动 Node 运行时");
-        }
-        String sid = src.optString("id", "");
-        String script = src.optString("script", "");
-        JSONObject body = new JSONObject();
-        try {
-            body.put("script", script);
-            body.put("action", action);
-            body.put("sourceId", sid);
-            if (extra != null) {
-                java.util.Iterator<String> it = extra.keys();
-                while (it.hasNext()) {
-                    String k = it.next();
-                    body.put(k, extra.opt(k));
-                }
-            }
-            URL url = new URL(base + "/lx/run");
-            HttpURLConnection c = (HttpURLConnection) url.openConnection();
-            try {
-                c.setRequestMethod("POST");
-                c.setConnectTimeout(3000);
-                c.setReadTimeout(12000);
-                c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                c.setRequestProperty("X-DRPY-Api", URLEncoder.encode("lx:" + sid, "UTF-8"));
-                c.getOutputStream().write(body.toString().getBytes(StandardCharsets.UTF_8));
-                int code = c.getResponseCode();
-                InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-                String text = in == null ? "" : Api.read(in);
-                if (code >= 400) {
-                    return MusicLibrary.err("lx_runtime_unavailable", "drpy HTTP " + code + ": " + text);
-                }
-                JSONObject out = new JSONObject(text);
-                if (!out.optBoolean("ok", false)) {
-                    return MusicLibrary.err(out.optString("code", "lx_source_failed"),
-                            out.optString("msg", "洛雪源调用失败"));
-                }
-                return out;
-            } finally {
-                c.disconnect();
-            }
-        } catch (java.net.SocketTimeoutException te) {
-            return MusicLibrary.err("lx_source_failed", "洛雪源超时：" + te.getMessage());
-        } catch (java.net.ConnectException ce) {
-            return MusicLibrary.err("lx_runtime_unavailable",
-                    "洛雪源需要 Node 运行时，但当前运行时不达；请检查 设置 → 本机插件");
-        } catch (Exception e) {
-            return MusicLibrary.err("lx_source_failed", String.valueOf(e.getMessage()));
-        }
-    }
-
-    // ------------------------------------------------------------ 在线搜索/解析
-
-    private static JSONObject onlineSearch(JSONObject body) throws Exception {
-        String kw = body.optString("keyword", "").trim();
-        if (kw.isEmpty()) kw = body.optString("kw", "").trim();
-        if (kw.isEmpty()) return MusicLibrary.err("miss_keyword", "请输入搜索关键词");
-        JSONArray items = new JSONArray();
-        JSONArray errors = new JSONArray();
-        int wy = searchNetEase(kw, items, errors);
-        int it = searchITunes(kw, items, errors);
-        JSONObject out = MusicLibrary.ok("items", items);
-        out.put("netease", wy);
-        out.put("itunes", it);
-        out.put("errors", errors);
-        System.out.println("[music] online search kw=" + kw + " netease=" + wy + " itunes=" + it
-                + " errors=" + errors.length());
-        return out;
-    }
-
-    private static String httpGet(String url, String referer, int timeoutMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        try {
-            c.setConnectTimeout(Math.min(timeoutMs, 5000));
-            c.setReadTimeout(timeoutMs);
-            c.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 MeowMusic/1.0");
-            if (referer != null && !referer.isEmpty()) c.setRequestProperty("Referer", referer);
-            int code = c.getResponseCode();
-            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            String text = in == null ? "" : Api.read(in);
-            if (code >= 400) throw new IOException("HTTP " + code + ": " + text);
-            return text;
-        } finally {
-            c.disconnect();
-        }
-    }
-
-    private static int searchNetEase(String kw, JSONArray items, JSONArray errors) {
-        try {
-            String url = "https://music.163.com/api/search/get/web?s="
-                    + URLEncoder.encode(kw, "UTF-8") + "&type=1&limit=20&offset=0";
-            JSONObject root = new JSONObject(httpGet(url, "https://music.163.com/", 5000));
-            JSONObject result = root.optJSONObject("result");
-            JSONArray songs = result == null ? null : result.optJSONArray("songs");
-            if (songs == null) return 0;
-            int n = 0;
-            for (int i = 0; i < songs.length() && n < 20; i++) {
-                JSONObject s = songs.optJSONObject(i);
-                if (s == null) continue;
-                String id = s.optString("id", "");
-                if (id.isEmpty()) continue;
-                JSONArray ar = new JSONArray();
-                JSONArray artists = s.optJSONArray("artists");
-                if (artists != null) for (int j = 0; j < artists.length(); j++) {
-                    JSONObject a = artists.optJSONObject(j);
-                    if (a != null && !a.optString("name", "").isEmpty()) ar.put(a.optString("name", ""));
-                }
-                JSONObject al = s.optJSONObject("album");
-                JSONObject item = new JSONObject();
-                item.put("id", "wy:" + id);
-                item.put("platform", "wy");
-                item.put("remoteId", id);
-                item.put("title", s.optString("name", "未知歌曲"));
-                item.put("artists", ar);
-                item.put("album", al == null ? "" : al.optString("name", ""));
-                item.put("coverUrl", al == null ? "" : al.optString("picUrl", ""));
-                item.put("durationMs", s.optLong("duration", 0));
-                item.put("previewUrl", "");
-                item.put("lxCapable", true);
-                item.put("source", "wy");
-                item.put("sourceLabel", "网易云 / 洛雪源");
-                items.put(item);
-                n++;
-            }
-            return n;
-        } catch (Exception e) {
-            errors.put("netease: " + e.getMessage());
-            return 0;
-        }
-    }
-
-    private static int searchITunes(String kw, JSONArray items, JSONArray errors) {
-        try {
-            String url = "https://itunes.apple.com/search?term=" + URLEncoder.encode(kw, "UTF-8")
-                    + "&media=music&entity=song&limit=15&country=CN";
-            JSONObject root = new JSONObject(httpGet(url, "", 5000));
-            JSONArray results = root.optJSONArray("results");
-            if (results == null) return 0;
-            int n = 0;
-            for (int i = 0; i < results.length() && n < 15; i++) {
-                JSONObject s = results.optJSONObject(i);
-                if (s == null) continue;
-                String preview = s.optString("previewUrl", "");
-                if (preview.isEmpty()) continue;
-                String rid = String.valueOf(s.optLong("trackId", 0));
-                JSONArray ar = new JSONArray();
-                if (!s.optString("artistName", "").isEmpty()) ar.put(s.optString("artistName", ""));
-                String art = s.optString("artworkUrl100", "");
-                if (!art.isEmpty()) art = art.replace("100x100", "300x300");
-                JSONObject item = new JSONObject();
-                item.put("id", "itunes:" + rid);
-                item.put("platform", "itunes");
-                item.put("remoteId", rid);
-                item.put("title", s.optString("trackName", "未知歌曲"));
-                item.put("artists", ar);
-                item.put("album", s.optString("collectionName", ""));
-                item.put("coverUrl", art);
-                item.put("durationMs", s.optLong("trackTimeMillis", 0));
-                item.put("previewUrl", preview);
-                item.put("lxCapable", false);
-                item.put("source", "itunes");
-                item.put("sourceLabel", "公开试听");
-                items.put(item);
-                n++;
-            }
-            return n;
-        } catch (Exception e) {
-            errors.put("itunes: " + e.getMessage());
-            return 0;
-        }
-    }
-
-    private static JSONObject onlineResolve(JSONObject body) throws Exception {
-        String platform = body.optString("platform", "");
-        String remoteId = body.optString("remoteId", "");
-        String title = body.optString("title", "");
-        String preview = body.optString("previewUrl", "");
-        if ("itunes".equals(platform) && !preview.isEmpty()) {
-            return MusicLibrary.ok("url", preview).put("platform", "itunes").put("lyric", "");
-        }
-        if ("wy".equals(platform)) {
-            String sourceId = body.optString("lxSourceId", "");
-            JSONObject src = sourceId.isEmpty() ? MusicLibrary.firstLxSource() : MusicLibrary.lxSourceRaw(sourceId);
-            if (src == null) return MusicLibrary.err("lx_source_missing", "播放网易云曲目需要先导入洛雪源");
-            JSONObject info = new JSONObject();
-            JSONArray artists = body.optJSONArray("artists");
-            String singer = "";
-            if (artists != null) {
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < artists.length(); i++) {
-                    if (sb.length() > 0) sb.append(" / ");
-                    sb.append(artists.optString(i, ""));
-                }
-                singer = sb.toString();
-            }
-            JSONObject musicInfo = new JSONObject();
-            try {
-                musicInfo.put("songmid", remoteId);
-                musicInfo.put("hash", remoteId);
-                musicInfo.put("id", remoteId);
-                musicInfo.put("name", title);
-                musicInfo.put("singer", singer);
-                musicInfo.put("albumName", body.optString("album", ""));
-                musicInfo.put("source", "wy");
-                musicInfo.put("songId", remoteId);
-                info.put("type", "song");
-                info.put("source", "wy");
-                info.put("musicInfo", musicInfo);
-            } catch (Exception ignored) {
-            }
-            JSONObject extra = new JSONObject();
-            try {
-                extra.put("source", "wy");
-                extra.put("info", info);
-                extra.put("quality", body.optString("quality", "standard"));
-            } catch (Exception ignored) {
-            }
-            JSONObject r = lxCall(src.optString("id", ""), "musicUrl", extra);
-            if (!r.optBoolean("ok", false)) return r;
-            Object result = r.opt("result");
-            String url = extractUrl(result);
-            if (url.isEmpty()) {
-                return MusicLibrary.err("lx_invalid_resolve", "洛雪源没有返回可用播放地址");
-            }
-            String lyric = "";
-            JSONObject lr = lxCall(src.optString("id", ""), "lyric", extra);
-            if (lr.optBoolean("ok", false)) {
-                Object lres = lr.opt("result");
-                lyric = extractLyric(lres);
-                if (!lyric.isEmpty()) MusicLibrary.saveLyricCache("online-wy-" + remoteId, lyric);
-            }
-            JSONObject out = MusicLibrary.ok("url", url).put("platform", "wy");
-            out.put("lyric", lyric);
-            out.put("lxSourceId", src.optString("id", ""));
-            return out;
-        }
-        return MusicLibrary.err("unsupported_platform", "不支持的平台：" + platform);
-    }
-
-    private static String extractUrl(Object result) {
-        if (result == null || result == JSONObject.NULL) return "";
-        if (result instanceof String) {
-            String s = ((String) result).trim();
-            if (s.startsWith("http://") || s.startsWith("https://")) return s;
-            return "";
-        }
-        if (result instanceof JSONObject) {
-            JSONObject o = (JSONObject) result;
-            String u = o.optString("url", "");
-            if (!u.isEmpty()) return u;
-            String[] keys = new String[]{"playUrl", "src", "link"};
-            for (String k : keys) {
-                u = o.optString(k, "");
-                if (!u.isEmpty()) return u;
-            }
-        }
-        return "";
-    }
-
-    private static String extractLyric(Object result) {
-        if (result == null || result == JSONObject.NULL) return "";
-        if (result instanceof String) return (String) result;
-        if (result instanceof JSONObject) {
-            JSONObject o = (JSONObject) result;
-            String[] keys = new String[]{"lyric", "lrc", "text"};
-            for (String k : keys) {
-                String v = o.optString(k, "");
-                if (!v.isEmpty()) return v;
-            }
-        }
-        return "";
     }
 
     private static JSONArray availableLxPlatforms(JSONArray sources) throws Exception {

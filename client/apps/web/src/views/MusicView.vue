@@ -1444,7 +1444,7 @@ onBeforeUnmount(() => {
             <div>
               <div class="music-section-title">洛雪（LX）音乐源</div>
               <p class="music-note music-card-hint">
-                支持洛雪自定义源脚本（.js）。可导入本地文件、拉取公网直链或粘贴脚本；多个源按顺序回退，解析失败自动尝试下一个。
+                支持洛雪自定义源脚本（.js）。可导入本地文件、拉取公网直链或粘贴脚本（GitHub / Gitee 文件页地址会自动转为直链）；多个源按顺序回退，解析失败自动尝试下一个。
               </p>
             </div>
             <span class="music-count-pill">{{ lxSources.filter((s) => s.enabled).length }} / {{ lxSources.length }} 启用</span>
@@ -1484,12 +1484,12 @@ onBeforeUnmount(() => {
             </template>
             <template v-else-if="lxImportMode === 'url'">
               <div class="music-toolbar music-toolbar-tight">
-                <input v-model="lxUrl" class="music-input grow" placeholder="https://…/source.js（脚本直链）" @keydown.enter="onFetchLxUrl()" />
+                <input v-model="lxUrl" class="music-input grow" placeholder="https://…/source.js（支持 GitHub / Gitee 文件链接）" @keydown.enter="onFetchLxUrl()" />
                 <button type="button" class="music-btn accent" :disabled="lxBusy || !lxUrl.trim()" @click="onFetchLxUrl()">
                   {{ lxBusy ? '拉取中…' : '拉取并导入' }}
                 </button>
               </div>
-              <p class="music-note">支持公网 http/https 直链，自动拦截本机与内网地址；拉取后同样会隔离执行并校验平台。</p>
+              <p class="music-note">支持公网 http/https 直链与 GitHub / Gitee 文件页，自动拦截本机与内网地址；拉取后同样会隔离执行并校验平台。</p>
             </template>
             <template v-else>
               <textarea v-model="lxScript" class="music-textarea" rows="5" placeholder="粘贴洛雪自定义源脚本内容（通常以 lx.on(...) 开头）…" />

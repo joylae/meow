@@ -160,6 +160,16 @@ public final class ConfigText {
         return t.startsWith("{") || t.startsWith("[");
     }
 
+    /** 内容像网页（而不是 JSON/JS）？只认标签开头，避免把 base64 伪装误判。 */
+    public static boolean looksLikeHtml(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (!t.startsWith("<")) return false;
+        String head = t.substring(0, Math.min(t.length(), 400)).toLowerCase(Locale.ROOT);
+        return head.contains("<html") || head.contains("<!doctype")
+                || head.contains("<body") || head.contains("<head");
+    }
+
     private static String cbc(String hex) throws Exception {
         byte[] head = hex2byte(hex);
         String decoded = new String(head, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);

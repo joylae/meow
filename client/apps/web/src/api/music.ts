@@ -1,4 +1,4 @@
-import { apiBase } from './index'
+import { apiBase, configProxies } from './index'
 
 export interface MusicTrack {
   id: string
@@ -298,7 +298,7 @@ export function fetchLxFromUrl(url: string, name = '') {
     code?: string
   }>('/api/music/lx/fetch', {
     method: 'POST',
-    body: JSON.stringify({ url, name }),
+    body: JSON.stringify({ url, name, proxies: configProxies() }),
   })
 }
 

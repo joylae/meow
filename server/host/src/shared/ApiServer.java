@@ -18050,38 +18050,16 @@ public class ApiServer {
 
     /** 请求体里的 proxies 数组（只接受 https、最多 8 个）。 */
     private static List<String> proxiesFromBody(JSONObject in) {
-        List<String> out = new ArrayList<>();
-        JSONArray arr = in == null ? null : in.optJSONArray("proxies");
-        if (arr == null) return out;
-        for (int i = 0; i < arr.length() && out.size() < 8; i++) {
-            String s = arr.optString(i, "").trim();
-            if (s.startsWith("https://") && s.indexOf(' ') < 0) out.add(s);
-        }
-        return out;
+        return core.GitAccel.proxiesFromJson(in);
     }
 
     /** 只有公开 GitHub 文件地址才挂代理；api.github.com（token 路径）不挂。 */
     private static boolean isConfigAccelHost(String url) {
-        try {
-            String host = new URL(url).getHost();
-            if (host == null) return false;
-            host = host.toLowerCase();
-            if ("raw.githubusercontent.com".equals(host)
-                    || "gist.githubusercontent.com".equals(host)) return true;
-            if ("github.com".equals(host)) {
-                return url.contains("/releases/download/") || url.contains("/releases/latest/download/");
-            }
-            return false;
-        } catch (Exception e) {
-            return false;
-        }
+        return core.GitAccel.isPublicGithubHost(url);
     }
 
     private static String applyProxyPrefix(String prefix, String url) {
-        String p = prefix == null ? "" : prefix.trim();
-        if (!p.startsWith("https://") || p.indexOf(' ') >= 0) return null;
-        if (p.contains("{url}")) return p.replace("{url}", url);
-        return p.endsWith("/") ? p + url : p + "/" + url;
+        return core.GitAccel.applyProxyPrefix(prefix, url);
     }
 
     /**
@@ -24987,12 +24965,7 @@ public class ApiServer {
 
     /** 内容像网页（而不是 JSON 配置）？只认标签开头，避免把 base64 伪装误判。 */
     private static boolean looksLikeHtml(String s) {
-        if (s == null) return false;
-        String t = s.trim();
-        if (!t.startsWith("<")) return false;
-        String head = t.substring(0, Math.min(t.length(), 400)).toLowerCase(java.util.Locale.ROOT);
-        return head.contains("<html") || head.contains("<!doctype")
-                || head.contains("<body") || head.contains("<head");
+        return core.ConfigText.looksLikeHtml(s);
     }
 
     /** 抓回来的还是网页 HTML 时的统一措辞（配置地址不应是网页）。 */

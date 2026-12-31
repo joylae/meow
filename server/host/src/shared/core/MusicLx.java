@@ -6,7 +6,6 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.InetAddress;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -124,7 +123,7 @@ public final class MusicLx {
                 }
             }
             URL url = new URL(base + "/lx/run");
-            HttpURLConnection c = (HttpURLConnection) url.openConnection();
+            HttpURLConnection c = (HttpURLConnection) Outbound.open(url);
             try {
                 c.setRequestMethod("POST");
                 c.setConnectTimeout(3000);
@@ -575,19 +574,100 @@ public final class MusicLx {
     // ------------------------------------------------------------ 远程脚本导入
 
     /** 拉取远程 LX 脚本：仅公网 http(s)，拒绝回环/内网与重定向到内网，上限 2MB。 */
-    public static JSONObject fetchRemoteScript(String rawUrl) throws Exception {
+    /**
+     * 把常见的代码托管文件页地址转成脚本直链：
+     * - github.com/{owner}/{repo}/blob|raw/{ref}/{path} -> raw.githubusercontent.com
+     * - gitee.com/{owner}/{repo}/blob/{ref}/{path} -> gitee.com/{owner}/{repo}/raw/...
+     * 公众号文章里给的多是 GitHub 文件页地址，用户直接粘贴也能导入。
+     */
+    public static String normalizeScriptUrl(String rawUrl) {
+        String s = rawUrl == null ? "" : rawUrl.trim();
+        if (s.isEmpty()) return s;
         try {
-            if (rawUrl == null || rawUrl.trim().isEmpty()) return MusicLibrary.err("miss_url", "请填写 LX 源脚本 URL");
-            String current = rawUrl.trim();
+            URL u = new URL(s);
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            String path = u.getPath() == null ? "" : u.getPath();
+            String[] seg = path.split("/");
+            if (seg.length >= 6 && (host.equals("github.com") || host.equals("www.github.com"))) {
+                String kind = seg[3];
+                if ("blob".equals(kind) || "raw".equals(kind)) {
+                    String owner = seg[1];
+                    String repo = seg[2];
+                    String ref = seg[4];
+                    StringBuilder rest = new StringBuilder();
+                    for (int i = 5; i < seg.length; i++) {
+                        if (rest.length() > 0) rest.append('/');
+                        rest.append(seg[i]);
+                    }
+                    return "https://raw.githubusercontent.com/" + owner + "/" + repo + "/" + ref + "/" + rest;
+                }
+            } else if (seg.length >= 6 && (host.equals("gitee.com") || host.equals("www.gitee.com"))) {
+                if ("blob".equals(seg[3])) {
+                    String owner = seg[1];
+                    String repo = seg[2];
+                    String ref = seg[4];
+                    StringBuilder rest = new StringBuilder();
+                    for (int i = 5; i < seg.length; i++) {
+                        if (rest.length() > 0) rest.append('/');
+                        rest.append(seg[i]);
+                    }
+                    return "https://gitee.com/" + owner + "/" + repo + "/raw/" + ref + "/" + rest;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return s;
+    }
+
+    public static JSONObject fetchRemoteScript(String rawUrl) throws Exception {
+        return fetchRemoteScript(rawUrl, null);
+    }
+
+    /**
+     * @param proxies 前端按「网络与加速 → GitHub 加速」配置传入的代理前缀，与配置导入同一套；
+     *                为 null 时回退到已落盘的 git 加速配置（Jars.getAccelProxies）。
+     */
+    public static JSONObject fetchRemoteScript(String rawUrl, List<String> proxies) throws Exception {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return MusicLibrary.err("miss_url", "请填写 LX 源脚本 URL");
+        String normalized = normalizeScriptUrl(rawUrl);
+        JSONObject first = fetchRemoteScriptOnce(normalized);
+        if (first.optBoolean("ok")) return first;
+        String code = first.optString("code", "");
+        if (!"fetch_failed".equals(code) && !"too_many_redirects".equals(code)) return first;
+        if (!GitAccel.isPublicGithubHost(normalized)) return first;
+        // 复用设置页 GitHub 加速：与配置/源导入相同的代理前缀顺序，不对固定镜像写死。
+        List<String> list = proxies;
+        if (list == null) {
+            try {
+                list = Jars.getAccelProxies();
+            } catch (Throwable ignored) {
+                list = null;
+            }
+        }
+        if (list != null) {
+            for (String prefix : list) {
+                String mirror = GitAccel.applyProxyPrefix(prefix, normalized);
+                if (mirror == null || mirror.equals(normalized)) continue;
+                JSONObject r = fetchRemoteScriptOnce(mirror);
+                if (r.optBoolean("ok")) return r;
+            }
+        }
+        return first;
+    }
+
+    private static JSONObject fetchRemoteScriptOnce(String scriptUrl) throws Exception {
+        try {
+            String current = scriptUrl;
             for (int hop = 0; hop < 4; hop++) {
+                current = ConfigText.idnUrl(current);
                 URL u = new URL(current);
                 if (!"http".equalsIgnoreCase(u.getProtocol()) && !"https".equalsIgnoreCase(u.getProtocol())) {
                     return MusicLibrary.err("bad_url", "只支持 http/https 链接");
                 }
-                if (isPrivateTarget(u)) {
+                if (!UrlSafety.isSafeHttpUrl(current)) {
                     return MusicLibrary.err("bad_url", "不允许拉取本机或内网地址");
                 }
-                HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                HttpURLConnection c = (HttpURLConnection) Outbound.open(u);
                 try {
                     c.setInstanceFollowRedirects(false);
                     c.setConnectTimeout(5000);
@@ -614,6 +694,9 @@ public final class MusicLx {
                         }
                         String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
                         if (text.trim().isEmpty()) return MusicLibrary.err("empty_script", "拉取到的脚本为空");
+                        if (ConfigText.looksLikeHtml(text)) {
+                            return MusicLibrary.err("not_script", "链接返回的是网页，不是 JS 脚本；请使用 raw/直链地址");
+                        }
                         return MusicLibrary.ok("script", text);
                     } finally {
                         try { in.close(); } catch (Exception ignored) {}
@@ -627,23 +710,6 @@ public final class MusicLx {
             MusicLog.warn("lx", "fetch remote script failed: " + e.getMessage());
             return MusicLibrary.err("fetch_failed", "拉取脚本失败：" + e.getMessage());
         }
-    }
-
-    private static boolean isPrivateTarget(URL u) {
-        String host = u.getHost();
-        if (host == null) return true;
-        String h = host.toLowerCase(Locale.ROOT).replace("[", "").replace("]", "");
-        if (h.equals("localhost") || h.endsWith(".localhost") || h.equals("0.0.0.0") || h.equals("::1")) return true;
-        try {
-            InetAddress[] addrs = InetAddress.getAllByName(host);
-            for (InetAddress a : addrs) {
-                if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isSiteLocalAddress()
-                        || a.isLinkLocalAddress() || a.isMulticastAddress()) return true;
-            }
-        } catch (Exception e) {
-            return true;
-        }
-        return false;
     }
 
     public static String readText(InputStream in) throws Exception {

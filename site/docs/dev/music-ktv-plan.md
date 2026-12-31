@@ -781,3 +781,23 @@ interface KtvQueueEntry {
 - **搜索**：`MusicOnline.searchAll` / `searchForKtv` 改为网易云 / QQ / 酷狗 / 酷我四路并行（单次上限约 5s），酷我采用 HTTPS 搜索接口（HTTP 301 会导致反爬 HTML）；网易云批量补专辑封面、QQ 按 `albumMid` 拼 `y.gtimg.cn` 封面；搜索行来源标签统一为平台名，不再暗示必须导入洛雪源。已知上游波动：QQ 搜索接口偶发 500/超时；酷狗/QQ 付费曲第三方直链取不到（返回空可回退洛雪源）。
 - **前端**：`MusicView` 设置页新增「播放解析源」卡片（「全部」两列布局排在右列洛雪卡下方；「洛雪与点歌机」单列展示），可分别关闭/启用内置源与洛雪源、上移/下移顺序并持久化；旧「没导入洛雪源就拦播放」门禁改为同时判断内置源覆盖平台与洛雪源。`stores/musicPlayer.ts` 解析后写入 `coverUrl` / `lyricText`，在线曲目播放后调用 `fetchOnlineMeta` 补封面歌词（带 `lyricLoading`）；`playOnline` 与曲库播放自动打开 Now Playing，新增封面模糊海报背景（`now-backdrop`）与歌词加载提示。
 - **验证（.77，2026-12-30）**：在线搜索「成都」四平台并行返回 wy 20 / tx 15 / kg 15 / kw 15；点击网易云《成都》播放后 Now Playing 自动打开，封面来自 `music.126.net`、模糊海报背景生效、歌词 8 行在窗口内、`resolve ok ... by=内置源 · 网易云 ms=444`；关闭内置源后同一曲目由 `lx.plugin` 30ms 解析成功；设置页开关与上移/下移均能即时改写 `GET /api/music/resolvers`。内置源单测：wy/kw 正常出链，kg 免费曲正常出链（付费原曲 trackercdn status=2 属上游限制），tx 直链依赖第三方聚合可用性。
+
+### 16.10 公众号洛雪源兼容补丁（2026-12-31）
+
+> 参考文章：公众号「数码芯」《洛雪优质音源---ikun音源[公益]V5 免费用了》（2026-12-26）与《洛雪优质音源---六源合一 1.7.2 更新》（2026-12-25）。两篇正文均未直接附脚本，资源称放评论区；第二篇给出 `https://github.com/hebijunge/musicfree-plugins/blob/master/plugins/lx.plugin.js`。
+
+- **LX 引擎 console 兼容（`server/drpy/lx-engine.js`）**：部分洛雪源（含 ikun 公益 V5）在非 `mobile` 环境调用 `console.group/groupEnd/debug/table/time` 等，原沙箱只有 `log/warn/error/info` 会抛 `console.group is not a function`。沙箱 `console` 已补齐 `debug/group/groupCollapsed/groupEnd/table/trace/dir/time/timeEnd` 空实现，`server/drpy/tests/lx.test.mjs` 增加回归断言。
+- **链接导入归一化（`MusicLx.normalizeScriptUrl`）**：链接导入同时接受 GitHub / Gitee 文件页地址并转成脚本直链（`github.com/{owner}/{repo}/blob|raw/{ref}/{path}` → `raw.githubusercontent.com/...`；`gitee.com/{owner}/{repo}/blob/{ref}/{path}` → `gitee.com/.../raw/...`），保存的 `sourceUrl` 使用归一化后的直链。`fetchRemoteScript` 对返回 HTML 的地址给出 `not_script` 明确错误，避免把网页当脚本保存。
+- **复用 GitHub 加速（不另写镜像列表）**：前端 `fetchLxFromUrl` 直接传 `configProxies()`（与配置/源导入同一函数，取设置页「网络与加速 → GitHub 加速 → 配置导入」渠道的启用前缀）；后端 `MusicLx.fetchRemoteScript(url, proxies)` 在直连 `raw.githubusercontent.com` 失败时按这些前缀依次重试（请求未带 proxies 时回退 `Jars.getAccelProxies()` 已落盘配置）。公开 GitHub 判定、前缀拼接和 proxies 解析抽到 `core/GitAccel.java`，`ApiServer` 的配置导入与 `MusicRoutes` 的 LX 导入共用同一份实现。设置页链接导入提示同步说明支持 GitHub / Gitee 文件链接。
+- **可用性实测**：六源合一 1.7.6（`plugins/lx.plugin.js`）可通过引擎 `inspect`，平台 `tx/wy/kg/kw/mg/qs`，网易云《成都》可解析；QQ 平台受上游线路波动影响偶发全线路失败。ikun 公益 V5 脚本可初始化并注册平台，但其脚本内后端 `110.42.57.14` 返回 Envoy 503（upstream connection failure），官方相关域名均 NXDOMAIN，文章评论区资源因微信评论接口要求会话未能取得，暂时没有可播放的 ikun 公益后端；脚本本身已能通过 Meow LX 引擎兼容加载，后端恢复后即可使用。
+- **验证**：`node server/drpy/tests/lx.test.mjs` 通过；`server/host` 编译通过；`.77` 安装新 APK 后 `POST /api/music/lx/fetch` 传入文章二 GitHub 文件页地址返回 `ok:true`、`source.scriptLength=284249`、`inspect.platforms=[tx,wy,kg,kw,mg,qs]`、`sourceUrl=https://raw.githubusercontent.com/hebijunge/musicfree-plugins/master/plugins/lx.plugin.js`（设备直连 raw 失败，使用设置页加速前缀拉取成功）；`MusicLx.normalizeScriptUrl` 直调覆盖 GitHub blob/raw、Gitee blob。
+
+### 16.11 音乐/KTV 近期实现去重复收敛（2026-12-31）
+
+- **二维码**：`KtvStage` 改用既有 `utils/qr`（vendored qrcode-generator，Chromium 66 兼容），移除 `qrcode`/`@types/qrcode` 依赖。
+- **出站请求**：`MusicBuiltin`、`MusicOnline`、`MusicMuse`、`MusicLibrary`、`MusicLx`、`KtvDiscoveryLan` 统一走 `core.Outbound.open`，复用代理与出站 trace。
+- **URL/HTML 校验**：`MusicLx.fetchRemoteScript` 复用 `UrlSafety.isSafeHttpUrl` 与 `ConfigText.idnUrl`，HTML 页面判定抽为 `ConfigText.looksLikeHtml` 供 `ApiServer` 共用。
+- **SSDP**：新增共享 `core.Ssdp`（`search` + `Responder`），`Cast.discover`、`CastReceiver`、`KtvDiscoveryLan` 与 TV `KtvLanBridge` 不再各自维护 UDP/组播循环；`KtvLanBridge.pickLanIp` 复用 `CastLan.pickIp`。
+- **GitHub 加速**：`Jars` 与 `ApiServer` 复用 `core.GitAccel`（新增 `normalizeProxies`），不再保留两套 GitHub host/前缀判断。
+- **死代码清理**：删除 `MusicRoutes` 中未使用的旧版在线搜索/解析/洛雪调用辅助方法，`/api/music/sources` 的 runtime 统一取 `MusicLx.runtimeInfo()`。
+- **保留边界**：`KtvLanBridge` 的局域网临时反向代理与 `CastLan` 投屏旁路因令牌模型、白名单路径和房间生命周期不同，暂不强行合并。

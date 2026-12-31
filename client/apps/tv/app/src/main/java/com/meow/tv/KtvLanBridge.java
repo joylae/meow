@@ -7,25 +7,20 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import core.Ssdp;
+import core.CastLan;
+
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.DatagramPacket;
 import java.net.HttpURLConnection;
-import java.net.Inet4Address;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.MulticastSocket;
-import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.Enumeration;
 import java.util.Locale;
 
 /**
@@ -48,9 +43,7 @@ public final class KtvLanBridge {
     private static volatile Thread acceptThread;
     private static volatile Context appContext;
     private static volatile WifiManager.MulticastLock multicastLock;
-    private static volatile Thread ssdpThread;
-    private static volatile MulticastSocket ssdpSocket;
-    private static volatile boolean ssdpRunning;
+    private static volatile Ssdp.Responder ssdpResponder;
 
     private KtvLanBridge() {
     }
@@ -171,26 +164,7 @@ public final class KtvLanBridge {
     }
 
     private static String pickLanIp() {
-        try {
-            String fallback = "";
-            Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
-            for (NetworkInterface ni : Collections.list(ifs)) {
-                if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
-                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(Locale.ROOT);
-                if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")) continue;
-                for (InetAddress addr : Collections.list(ni.getInetAddresses())) {
-                    if (!(addr instanceof Inet4Address)) continue;
-                    if (addr.isLoopbackAddress() || addr.isLinkLocalAddress()) continue;
-                    String ip = addr.getHostAddress();
-                    if (ip == null || ip.isEmpty()) continue;
-                    if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) return ip;
-                    if (fallback.isEmpty()) fallback = ip;
-                }
-            }
-            return fallback;
-        } catch (Throwable t) {
-            return "";
-        }
+        return CastLan.pickIp("");
     }
 
     private static void acceptLoop(ServerSocket ss) {
@@ -472,78 +446,21 @@ public final class KtvLanBridge {
     // ------------------------------------------------------------ SSDP（供移动端应用发现）
 
     private static synchronized void startSsdp() {
-        if (ssdpRunning) return;
-        ssdpRunning = true;
-        Thread t = new Thread(() -> ssdpLoop(), "meow-ktv-ssdp");
-        t.setDaemon(true);
-        ssdpThread = t;
-        t.start();
-    }
-
-    private static synchronized void stopSsdp() {
-        ssdpRunning = false;
-        MulticastSocket s = ssdpSocket;
-        ssdpSocket = null;
-        if (s != null) {
-            try {
-                s.close();
-            } catch (Exception ignored) {
-            }
-        }
-        Thread t = ssdpThread;
-        ssdpThread = null;
-        if (t != null) t.interrupt();
-    }
-
-    private static void ssdpLoop() {
-        MulticastSocket sock = null;
-        try {
-            sock = new MulticastSocket(null);
-            sock.setReuseAddress(true);
-            sock.bind(new InetSocketAddress(1900));
-            sock.setSoTimeout(800);
-            InetSocketAddress group = new InetSocketAddress("239.255.255.250", 1900);
-            boolean joined = false;
-            Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
-            while (ifs != null && ifs.hasMoreElements()) {
-                NetworkInterface ni = ifs.nextElement();
-                try {
-                    if (!ni.isUp() || ni.isLoopback()) continue;
-                    sock.joinGroup(group, ni);
-                    joined = true;
-                } catch (Exception ignored) {
-                }
-            }
-            if (!joined) {
-                try {
-                    sock.joinGroup(group, null);
-                } catch (Exception ignored) {
-                }
-            }
-            ssdpSocket = sock;
-            byte[] buf = new byte[2048];
-            while (ssdpRunning && !sock.isClosed()) {
-                DatagramPacket p = new DatagramPacket(buf, buf.length);
-                try {
-                    sock.receive(p);
-                } catch (SocketTimeoutException te) {
-                    continue;
-                } catch (Exception e) {
-                    if (!ssdpRunning || sock.isClosed()) break;
-                    continue;
-                }
-                String msg = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
-                if (!msg.startsWith("M-SEARCH")) continue;
-                String st = ssdpHeader(msg, "st");
-                if (!st.contains("urn:meow:device:Ktv:1")) continue;
+        if (ssdpResponder != null) return;
+        ssdpResponder = new Ssdp.Responder("meow-ktv-ssdp", new Ssdp.Handler() {
+            @Override
+            public String respond(String msg, java.net.InetAddress from, int fromPort) {
+                if (!msg.startsWith("M-SEARCH")) return null;
+                String st = Ssdp.header(msg, "st");
+                if (!st.contains("urn:meow:device:Ktv:1")) return null;
                 JSONObject room = fetchCurrentRoom();
-                if (room == null) continue;
+                if (room == null) return null;
                 String ip = pickLanIp();
                 int port = boundPort;
-                if (ip == null || ip.isEmpty() || port <= 0) continue;
+                if (ip == null || ip.isEmpty() || port <= 0) return null;
                 String loc = "http://" + ip + ":" + port + "/api/ktv/desc";
                 String uid = "uuid:meow-ktv-" + room.optString("id", "");
-                String resp = "HTTP/1.1 200 OK\r\n"
+                return "HTTP/1.1 200 OK\r\n"
                         + "CACHE-CONTROL: max-age=30\r\n"
                         + "EXT:\r\n"
                         + "LOCATION: " + loc + "\r\n"
@@ -551,34 +468,15 @@ public final class KtvLanBridge {
                         + "ST: urn:meow:device:Ktv:1\r\n"
                         + "USN: " + uid + "::urn:meow:device:Ktv:1\r\n"
                         + "\r\n";
-                byte[] out = resp.getBytes(StandardCharsets.UTF_8);
-                try {
-                    sock.send(new DatagramPacket(out, out.length, p.getAddress(), p.getPort()));
-                } catch (Exception ignored) {
-                }
             }
-        } catch (Throwable t) {
-            if (ssdpRunning) Log.w(TAG, "ssdp stopped: " + t.getMessage());
-        } finally {
-            if (sock != null) {
-                try {
-                    sock.close();
-                } catch (Exception ignored) {
-                }
-            }
-            ssdpSocket = null;
-            ssdpRunning = false;
-        }
+        });
+        ssdpResponder.start();
     }
 
-    private static String ssdpHeader(String text, String name) {
-        for (String line : text.split("\r\n")) {
-            int c = line.indexOf(':');
-            if (c > 0 && line.substring(0, c).trim().equalsIgnoreCase(name)) {
-                return line.substring(c + 1).trim();
-            }
-        }
-        return "";
+    private static synchronized void stopSsdp() {
+        Ssdp.Responder r = ssdpResponder;
+        ssdpResponder = null;
+        if (r != null) r.stop();
     }
 
     private static String readLine(InputStream in) throws IOException {

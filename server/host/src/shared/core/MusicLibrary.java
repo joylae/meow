@@ -731,7 +731,7 @@ public final class MusicLibrary {
         InputStream in = null;
         OutputStream os = null;
         try {
-            c = (HttpURLConnection) new URL(url).openConnection();
+            c = (HttpURLConnection) Outbound.open(new URL(url));
             c.setConnectTimeout(8000);
             c.setReadTimeout(20000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 MeowMusic/1.0");

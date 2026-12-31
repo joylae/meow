@@ -2770,8 +2770,8 @@ export interface ConfigDepotResult {
   cached?: boolean
 }
 
-/** 配置导入的 GitHub 加速前缀（仅 configImport 渠道启用时非空） */
-function configProxies(): string[] {
+/** 配置/源导入的 GitHub 加速前缀（仅 configImport 渠道启用时非空） */
+export function configProxies(): string[] {
   try {
     return enabledProxyPrefixes(getPrefs().gitAccel, 'configImport')
   } catch {

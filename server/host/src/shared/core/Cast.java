@@ -6,19 +6,12 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.DatagramPacket;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.MulticastSocket;
-import java.net.NetworkInterface;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,13 +50,6 @@ public final class Cast {
     private Cast() {
     }
 
-    private static final String SSDP_ADDR = "239.255.255.250";
-    private static final int SSDP_PORT = 1900;
-
-    /** 发两轮 M-SEARCH：单轮会漏掉慢设备（实测电视刚唤醒时首轮常不回）。 */
-    private static final int SEND_ROUNDS = 2;
-    private static final long SEND_GAP_MS = 600;
-
     /**
      * 最近一次 SOAP 失败的 UPnPError code（按线程隔离）。
      *
@@ -101,75 +87,19 @@ public final class Cast {
      */
     public static List<Device> discover(int timeoutMs) {
         final int budget = timeoutMs <= 0 ? 2500 : timeoutMs;
-        final List<LocalNic> nics = localIpv4();
-        final List<MulticastSocket> socks = new ArrayList<>();
-        final List<Thread> readers = new ArrayList<>();
-        final Map<String, Device> seen = Collections.synchronizedMap(new LinkedHashMap<String, Device>());
-        final long deadline = System.currentTimeMillis() + budget;
-
-        try {
-            // 没有局域网网卡时退回通配 socket：至少别让 discover 直接空手。
-            if (nics.isEmpty()) {
-                MulticastSocket s = open(null);
-                if (s != null) socks.add(s);
-            } else {
-                for (LocalNic nic : nics) {
-                    MulticastSocket s = open(nic);
-                    if (s != null) socks.add(s);
-                }
-            }
-            for (final MulticastSocket s : socks) {
-                Thread t = new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        receiveLoop(s, seen, deadline);
-                    }
-                }, "cast-ssdp-rx");
-                t.setDaemon(true);
-                t.start();
-                readers.add(t);
-            }
-
-            final byte[] dlnaMsg = msearch("urn:schemas-upnp-org:device:MediaRenderer:1")
-                    .getBytes(StandardCharsets.UTF_8);
-            final byte[] meowMsg = msearch("urn:meow:device:Cast:1")
-                    .getBytes(StandardCharsets.UTF_8);
-            for (int round = 0; round < SEND_ROUNDS && System.currentTimeMillis() < deadline; round++) {
-                for (MulticastSocket s : socks) {
-                    try {
-                        s.send(new DatagramPacket(dlnaMsg, dlnaMsg.length,
-                                InetAddress.getByName(SSDP_ADDR), SSDP_PORT));
-                        s.send(new DatagramPacket(meowMsg, meowMsg.length,
-                                InetAddress.getByName(SSDP_ADDR), SSDP_PORT));
-                    } catch (Exception ignored) {
-                        // 单张网卡发不出去不影响其他网卡
-                    }
-                }
-                sleep(SEND_GAP_MS);
-            }
-            long left;
-            while ((left = deadline - System.currentTimeMillis()) > 0) {
-                sleep(Math.min(left, 200));
-            }
-        } catch (Exception e) {
-            System.out.println("[cast] discover failed: " + e.getMessage());
-        } finally {
-            for (MulticastSocket s : socks) {
-                try {
-                    s.close();
-                } catch (Exception ignored) {
-                }
-            }
-            for (Thread t : readers) {
-                try {
-                    t.join(300);
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-            }
+        List<Ssdp.Hit> hits = Ssdp.search(new String[]{
+                "urn:schemas-upnp-org:device:MediaRenderer:1",
+                "urn:meow:device:Cast:1"
+        }, budget, 600);
+        List<Device> out = new ArrayList<>();
+        for (Ssdp.Hit h : hits) {
+            Device d = new Device();
+            d.location = h.location;
+            d.host = h.host;
+            d.localAddr = h.localAddr;
+            d.kind = h.st.contains("urn:meow:device:Cast:1") ? "meow" : "dlna";
+            out.add(d);
         }
-
-        List<Device> out = new ArrayList<>(seen.values());
         // 描述 XML 并发抓：串行时每台 4s 超时会把发现预算吃光。
         fillDescriptions(out);
         dedupeMeow(out);
@@ -214,99 +144,6 @@ public final class Cast {
         if (ip == null) return "";
         String[] p = ip.split("\\.");
         return p.length == 4 ? (p[0] + "." + p[1] + "." + p[2]) : "";
-    }
-
-    private static String msearch(String st) {
-        return "M-SEARCH * HTTP/1.1\r\n"
-                + "HOST: " + SSDP_ADDR + ":" + SSDP_PORT + "\r\n"
-                + "MAN: \"ssdp:discover\"\r\n"
-                + "MX: 2\r\n"
-                + "ST: " + st + "\r\n"
-                + "\r\n";
-    }
-
-    /** 一张网卡 + 它的 IPv4。 */
-    private static final class LocalNic {
-        final InetAddress addr;
-        final NetworkInterface nic;
-
-        LocalNic(InetAddress addr, NetworkInterface nic) {
-            this.addr = addr;
-            this.nic = nic;
-        }
-    }
-
-    /** 所有 up、非回环、非链路本地的 IPv4 网卡。 */
-    private static List<LocalNic> localIpv4() {
-        List<LocalNic> out = new ArrayList<>();
-        try {
-            Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
-            while (nics != null && nics.hasMoreElements()) {
-                NetworkInterface nic = nics.nextElement();
-                try {
-                    if (!nic.isUp() || nic.isLoopback()) continue;
-                } catch (Exception ignored) {
-                    continue;
-                }
-                Enumeration<InetAddress> addrs = nic.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress a = addrs.nextElement();
-                    if (!(a instanceof java.net.Inet4Address)) continue;
-                    if (a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isAnyLocalAddress()) continue;
-                    out.add(new LocalNic(a, nic));
-                }
-            }
-        } catch (Exception e) {
-            System.out.println("[cast] enumerate nics failed: " + e.getMessage());
-        }
-        return out;
-    }
-
-    private static MulticastSocket open(LocalNic nic) {
-        try {
-            MulticastSocket s = nic == null
-                    ? new MulticastSocket()
-                    : new MulticastSocket(new InetSocketAddress(nic.addr, 0));
-            s.setSoTimeout(300);
-            s.setTimeToLive(2);
-            if (nic != null) {
-                try {
-                    s.setNetworkInterface(nic.nic);
-                } catch (Exception ignored) {
-                    // 有的虚拟网卡不允许设置出口；绑定地址已经足够
-                }
-            }
-            return s;
-        } catch (Exception e) {
-            System.out.println("[cast] open nic failed: " + e.getMessage());
-            return null;
-        }
-    }
-
-    /** 每个 socket 一个读线程：只收集 LOCATION，不在这里抓描述（避免阻塞收包）。 */
-    private static void receiveLoop(MulticastSocket sock, Map<String, Device> seen, long deadline) {
-        byte[] buf = new byte[4096];
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                DatagramPacket p = new DatagramPacket(buf, buf.length);
-                sock.receive(p);
-                String text = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
-                String loc = header(text, "location");
-                if (loc.isEmpty() || seen.containsKey(loc)) continue;
-                Device d = new Device();
-                d.location = loc;
-                d.host = p.getAddress().getHostAddress();
-                d.localAddr = sock.getLocalAddress() == null ? "" : sock.getLocalAddress().getHostAddress();
-                String st = header(text, "st");
-                d.kind = st.contains("urn:meow:device:Cast:1") ? "meow" : "dlna";
-                seen.put(loc, d);
-            } catch (SocketTimeoutException ignored) {
-                // 继续等 deadline
-            } catch (Exception e) {
-                // socket 被主线程关掉时会抛，正常退出
-                return;
-            }
-        }
     }
 
     private static void fillDescriptions(List<Device> list) {
@@ -619,14 +456,6 @@ public final class Cast {
     }
 
     // ------------------------------------------------------------ 工具
-
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(Math.max(1, ms));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
 
     private static String hms(int seconds) {
         return String.format("%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60);

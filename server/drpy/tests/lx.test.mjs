@@ -60,6 +60,16 @@ try {
   assert.equal(lyric.ok, true)
   assert.equal(lyric.result.lyric, '[00:00.00]demo')
 
+  // 部分社区源（如 ikun）会按 desktop 环境调用 console.group/groupEnd/table 等调试方法
+  const consoleScript = `
+    console.group('init'); console.debug('d'); console.table([1]); console.time('t'); console.timeEnd('t'); console.groupEnd();
+    lx.on(lx.EVENT_NAMES.request, () => 'http://127.0.0.1:${port}/demo.mp3');
+    lx.send(lx.EVENT_NAMES.inited, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } });
+  `
+  const consoleOk = await engine.handle('lx:test-console', 'run', { script: consoleScript, action: 'musicUrl', source: 'wy', info: {} })
+  assert.equal(consoleOk.ok, true)
+  assert.equal(consoleOk.result, 'http://127.0.0.1:' + port + '/demo.mp3')
+
   const bad = await engine.handle('lx:test', 'run', {
     script: `lx.on(lx.EVENT_NAMES.request, () => 'not-a-url'); lx.send(lx.EVENT_NAMES.inited, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: [] } } })`,
     action: 'musicUrl', source: 'wy', info: {},

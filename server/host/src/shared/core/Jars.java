@@ -166,14 +166,7 @@ public final class Jars {
      * 字段，不能当成"用户关掉了加速"。
      */
     public static synchronized void setAccelProxies(List<String> proxies) {
-        List<String> clean = new ArrayList<>();
-        if (proxies != null) {
-            for (String raw : proxies) {
-                if (raw == null) continue;
-                String v = raw.trim();
-                if (isUsablePrefix(v) && !clean.contains(v) && clean.size() < 8) clean.add(v);
-            }
-        }
+        List<String> clean = GitAccel.normalizeProxies(proxies);
         ACCEL = clean;
         try {
             core.DataPaths.write(ACCEL_FILE, new JSONArray(clean).toString());
@@ -181,10 +174,6 @@ public final class Jars {
             LogBuffer.warn("jar", "保存加速配置失败：" + t);
         }
         if (!clean.isEmpty()) LogBuffer.info("jar", "加速候选：" + clean.size() + " 个");
-    }
-
-    private static boolean isUsablePrefix(String s) {
-        return s != null && s.startsWith("https://") && s.indexOf(' ') < 0 && s.length() <= 512;
     }
 
     /** 已配置的加速前缀（只读副本；直播播放列表多候选复用同一套配置）。 */
@@ -202,10 +191,9 @@ public final class Jars {
                 String raw = core.DataPaths.read(ACCEL_FILE);
                 if (raw != null && !raw.trim().isEmpty()) {
                     JSONArray arr = new JSONArray(raw);
-                    for (int i = 0; i < arr.length() && out.size() < 8; i++) {
-                        String v = arr.optString(i, "").trim();
-                        if (isUsablePrefix(v) && !out.contains(v)) out.add(v);
-                    }
+                    List<String> items = new ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) items.add(arr.optString(i, ""));
+                    out = GitAccel.normalizeProxies(items);
                 }
             } catch (Throwable ignored) {
                 /* 坏文件按"没有加速"处理，不影响导入 */
@@ -225,38 +213,13 @@ public final class Jars {
         List<String> out = new ArrayList<>();
         if (url == null || url.trim().isEmpty()) return out;
         out.add(url);
-        if (isGithubHost(url)) {
+        if (GitAccel.isPublicGithubHost(url)) {
             for (String p : accel()) {
-                String u = withPrefix(p, url);
+                String u = GitAccel.applyProxyPrefix(p, url);
                 if (u != null && !out.contains(u)) out.add(u);
             }
         }
         return out;
-    }
-
-    /** jar 地址是否属于 GitHub 公开下载口（与 ApiServer 的配置加速判定一致）。 */
-    private static boolean isGithubHost(String url) {
-        try {
-            String host = new URL(url).getHost();
-            if (host == null) return false;
-            host = host.toLowerCase();
-            if ("raw.githubusercontent.com".equals(host)
-                    || "gist.githubusercontent.com".equals(host)) return true;
-            if ("github.com".equals(host)) {
-                return url.contains("/releases/download/") || url.contains("/releases/latest/download/");
-            }
-            return false;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /** 前缀 + 原始地址（支持 {url} 占位），与前端 gitAccel 的约定一致。 */
-    private static String withPrefix(String prefix, String url) {
-        String p = prefix == null ? "" : prefix.trim();
-        if (!isUsablePrefix(p)) return null;
-        if (p.contains("{url}")) return p.replace("{url}", url);
-        return p.endsWith("/") ? p + url : p + "/" + url;
     }
 
     /** 装载结果快照（导入结果 / 站点明细 / /api/health 共用）。 */
@@ -1272,9 +1235,9 @@ public final class Jars {
          */
         List<String> cands = new ArrayList<>();
         cands.add(url);
-        if (isGithubHost(url)) {
+        if (GitAccel.isPublicGithubHost(url)) {
             for (String p : accel()) {
-                String u = withPrefix(p, url);
+                String u = GitAccel.applyProxyPrefix(p, url);
                 if (u != null && !cands.contains(u)) cands.add(u);
             }
         }

@@ -207,7 +207,11 @@ const lx = {
 
 const sandbox = {
   lx,
-  console: { log() {}, warn() {}, error() {}, info() {} },
+  console: {
+    log() {}, warn() {}, error() {}, info() {}, debug() {},
+    group() {}, groupCollapsed() {}, groupEnd() {},
+    table() {}, trace() {}, dir() {}, time() {}, timeEnd() {},
+  },
   setTimeout,
   clearTimeout,
   setInterval,
