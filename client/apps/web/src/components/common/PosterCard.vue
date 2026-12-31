@@ -254,7 +254,7 @@ function open() {
         <div
           v-if="!posterFailed"
           v-show="!previewReady"
-          class="pointer-events-none absolute inset-0 grid place-items-center bg-field zoom-fade"
+          class="pointer-events-none absolute inset-0 grid place-items-center bg-black/20 zoom-fade"
         >
           <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
             <svg class="ml-0.5 h-5 w-5" viewBox="0 0 24 24" fill="currentColor">

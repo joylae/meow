@@ -95,9 +95,11 @@ describe('海报获取稳定性根因防护', () => {
     expect(urlSafety).toContain('if (!safeDnsEnabled() || Outbound.enabled()) return out;')
   })
 
-  it('海报 hover 播放遮罩不拦截点击重试，失败时隐藏遮罩', () => {
-    expect(posterCard).toContain('pointer-events-none absolute inset-0 grid place-items-center bg-field zoom-fade')
+  it('海报悬停层保持半透明，不拦截点击重试，失败时隐藏遮罩', () => {
+    expect(posterCard).toContain('pointer-events-none absolute inset-0 grid place-items-center bg-black/20 zoom-fade')
     expect(posterCard).toContain('v-if="!posterFailed"')
+    const library = read('client', 'apps', 'web', 'src', 'views', 'LibraryView.vue')
+    expect(library).not.toMatch(/inset-0 grid place-items-center bg-field (zoom-fade|opacity-0)/)
   })
 
   it('TV 重试/刷新胶囊不占遥控焦点（走菜单键动作），点击不会冒泡打开详情', () => {

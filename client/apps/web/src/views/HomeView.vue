@@ -1419,7 +1419,8 @@ function onPosterOpen(item: VodItem): void {
     toggleBiliSelect(item)
     return
   }
-  remember(item)
+  // 豆瓣详情匹配后才知道播放站点和影片 ID，提前记录会多出一条无法续播的历史。
+  if (site.value !== 'Douban') remember(item)
 }
 async function removeSelectedBiliItems(): Promise<void> {
   if (biliListBusy.value || !biliSelected.value.length) return

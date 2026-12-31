@@ -15,6 +15,7 @@ import {
   proxyImage,
   removeStateFavorite,
   startSearch,
+  type SearchSnapshot,
 } from '@/api'
 import { getReusableSearchSession } from '@/api/searchSession'
 import { startBatchCache } from '@/api/library'
@@ -40,7 +41,7 @@ import {
   type BiliFavFolder,
   type BiliReply,
 } from '@/api/bili'
-import type { Candidate, SearchGroup, VodItem } from '@/api/types'
+import type { Candidate, PlayLine, SearchGroup, VodItem } from '@/api/types'
 import { isFavorite, toggleFavorite } from '@/stores/favorites'
 import { isPrivate as isPrivateEntry, privacyPinSet, togglePrivate } from '@/stores/privacy'
 import {
@@ -50,7 +51,7 @@ import {
   type NewEpisodesRange,
 } from '@/stores/favUpdates'
 import { episodeNumber, findHistoryByTitle, getProgress, listHistory, pushHistory } from '@/stores/history'
-import { getLinePref } from '@/stores/linePref'
+import { getLinePref, setLinePref } from '@/stores/linePref'
 import { useAppStore } from '@/stores/app'
 import { getPrefs } from '@/stores/prefs'
 import PosterImage from '@/components/common/PosterImage.vue'
@@ -102,7 +103,13 @@ function openSeason(s: { site?: string; vod_id: string }) {
   if (targetSite === site && s.vod_id === (item.value?.vod_id || String(route.params.id || ''))) return
   void router.push({ name: 'detail', params: { site: targetSite, id: s.vod_id } })
 }
-const lines = ref<Array<{ name: string; episodes: Array<{ name: string; url: string }> }>>([])
+// 豆瓣的路由和演职员查询始终用原条目，播放及关联记录必须同时切换站点和影片 ID。
+const matchedSource = ref<Candidate>()
+const playTarget = computed(() => ({
+  site: matchedSource.value?.site || site,
+  vod_id: matchedSource.value?.vod_id || item.value?.vod_id || id,
+}))
+const lines = ref<PlayLine[]>([])
 const activeLine = ref(0)
 const loading = ref(true)
 const error = ref('')
@@ -161,7 +168,9 @@ onBeforeUnmount(() => {
  * （Jpys）给用户看。
  */
 const siteLabel = computed(() => {
+  const { site } = playTarget.value
   const s = store.sites.find((x) => x.key === site)
+  if (!s?.name && matchedSource.value?.site_name) return matchedSource.value.site_name
   return s?.name || ''
 })
 
@@ -1260,15 +1269,14 @@ watch(descText, () => {
 const favorited = ref(false)
 
 function syncFavorite() {
-  favorited.value = isFavorite(site, id)
+  favorited.value = isFavorite(playTarget.value.site, playTarget.value.vod_id)
 }
 
 function onToggleFavorite() {
   const v = item.value
   if (!v) return
   favorited.value = toggleFavorite({
-    site,
-    vod_id: v.vod_id || id,
+    ...playTarget.value,
     vod_name: v.vod_name || '',
     vod_pic: v.vod_pic || '',
     vod_remarks: v.vod_remarks || '',
@@ -1278,11 +1286,11 @@ function onToggleFavorite() {
 }
 
 /** 私密标记（仅本机）：进入私密空间解锁后可见，普通收藏/历史与同步都排除 */
-const privateFlag = computed(() => isPrivateEntry(site, item.value?.vod_id || id))
+const privateFlag = computed(() => isPrivateEntry(playTarget.value.site, playTarget.value.vod_id))
 function onTogglePrivate() {
   const v = item.value
   if (!v) return
-  const vid = v.vod_id || id
+  const { site, vod_id: vid } = playTarget.value
   const next = !privateFlag.value
   if (next && !favorited.value) {
     // 设为私密时顺手收藏：否则私密空间里找不到它（历史会随浏览写入）
@@ -1307,22 +1315,24 @@ function onTogglePrivate() {
  * 详情缓存，一次 0.2~2 秒）。详情在几分钟内不会变，这里记住"影片 + 线路表"，
  * 返回先渲染，再静默刷新。
  */
-type DetailLines = Array<{ name: string; episodes: Array<{ name: string; url: string }> }>
+type DetailData = { v: VodItem; lines: PlayLine[]; source?: Candidate }
 const DETAIL_TTL = 5 * 60_000
 
 function detailKey(s: string, i: string): string {
   return `detail:${s}:${i}`
 }
 
-function restoreDetail(): boolean {
-  const hit = cacheGet<{ v: VodItem; lines: DetailLines }>(detailKey(site, id), DETAIL_TTL)
-  const d = hit?.data
-  if (!d?.v) return false
+function targetHistory() {
+  const { site, vod_id } = playTarget.value
+  return listHistory().find(h => h.site === site && h.vod_id === vod_id && h.ep_at)
+}
+
+function applyDetail(d: DetailData) {
   item.value = d.v
-  lines.value = d.lines || []
-  loading.value = false
+  matchedSource.value = d.source
+  lines.value = d.lines
   if (lines.value.length > 1) {
-    const want = getLinePref(site, d.v.vod_id || id)
+    const want = getLinePref(playTarget.value.site, playTarget.value.vod_id) || targetHistory()?.flag
     const i = lines.value.findIndex((l) => l.name === want)
     if (i >= 0) activeLine.value = i
   }
@@ -1330,7 +1340,30 @@ function restoreDetail(): boolean {
   syncFavorite()
   computeNewEpisodes(d.v)
   maybeLoadBiliComments(d.v)
+}
+
+function restoreDetail(): boolean {
+  const hit = cacheGet<DetailData>(detailKey(site, id), DETAIL_TTL)
+  if (!hit) return false
+  const source = hit.data.source
+  if (source && (!hit.fresh || !store.sites.some(s => s.key === source.site && !s.health?.disabled))) return false
+  applyDetail(hit.data)
+  loading.value = false
   return true
+}
+
+function rememberDetail(v: VodItem) {
+  pushHistory(
+    {
+      ...playTarget.value,
+      siteName: siteLabel.value || siteNameOf(playTarget.value.site),
+      vod_name: v.vod_name || '',
+      vod_pic: v.vod_pic || '',
+      vod_remarks: v.vod_remarks || '',
+      at: Date.now(),
+    },
+    { notify: false },
+  )
 }
 
 async function load(silent = false) {
@@ -1341,6 +1374,7 @@ async function load(silent = false) {
   }
   try {
     const r = await fetchDetail(site, id)
+    if (detailUnmounted) return
     const v = r.list?.[0]
     if (!v) {
       // 静默刷新拿到空（源抖动）：保留屏幕上的旧详情，不报错也不跳搜索
@@ -1391,40 +1425,27 @@ async function load(silent = false) {
     // 后端 cleanName() 仍是第二道防线（旧历史数据）。
     if (v.vod_name) v.vod_name = pickVodName(v.vod_name)
     item.value = v
-    maybeLoadBiliComments(v)
-    lines.value = parsePlayLines(v.vod_play_from || '', v.vod_play_url || '')
-    // 记住这次详情：返回详情页先渲染，再静默刷新（见 restoreDetail）
-    cacheSet(detailKey(site, id), { v, lines: lines.value })
-    if (!lines.value.length) {
+    void loadCredits()
+    const data: DetailData = { v, lines: parsePlayLines(v.vod_play_from || '', v.vod_play_url || '') }
+    if (!data.lines.length && site === 'Douban') {
+      loading.value = false
+      const match = await loadOtherSources()
+      if (detailUnmounted) return
+      if (match) {
+        data.source = match.source
+        data.lines = match.lines
+      } else {
+        error.value = '暂未找到匹配的播放源'
+      }
+    } else if (!data.lines.length) {
       error.value = normalizeSourceError('该片暂无播放源', { fallback: '该源未提供播放线路' })
       showToast('该源未提供播放线路，正在查找其他源', { kind: 'error', duration: 2800 })
       // 没有播放源 → 主动找「其他源」，空态直接给能播的清单（2026-11-30）
       void loadOtherSources()
     }
-    computeNewEpisodes(v)
-    // 优先落到用户上次在这部片上选的线路（源站改过名字就退回第一条）
-    if (lines.value.length > 1) {
-      const want = getLinePref(site, v.vod_id || id)
-      const i = lines.value.findIndex((l) => l.name === want)
-      if (i >= 0) activeLine.value = i
-    }
-    // 点开详情页就记一笔历史：用户可能只是想看看简介，
-    // 但它确实是"最近关注过的片"，历史页该能找回。不带进度字段，
-    // mergeInto 会沿用已有进度，不会把之前的续播点抹掉。
-    pushHistory(
-      {
-        site,
-        siteName: siteNameOf(site),
-        vod_id: v.vod_id || id,
-        vod_name: v.vod_name || '',
-        vod_pic: v.vod_pic || '',
-        vod_remarks: v.vod_remarks || '',
-        at: Date.now(),
-      },
-      { notify: false },
-    )
-    syncFavorite()
-    void loadCredits()
+    applyDetail(data)
+    if (site !== 'Douban' || data.lines.length) cacheSet(detailKey(site, id), data)
+    rememberDetail(v)
     maybePrefetchFirstDanmaku(v.vod_name || '')
   } catch (e: any) {
     if (!silent) {
@@ -1447,7 +1468,7 @@ async function load(silent = false) {
 const newEps = ref<NewEpisodesRange | null>(null)
 
 function computeNewEpisodes(v: VodItem) {
-  const vid = v.vod_id || id
+  const { site, vod_id: vid } = playTarget.value
   // 各线路集数可能不同（有的源线路二少几集），按最长的算 —— 标新时
   // 每条线路按自己的格子数截断，短线路自动少标
   const total = lines.value.reduce((m, l) => Math.max(m, l.episodes.length), 0)
@@ -1499,6 +1520,7 @@ function storeFirstPlayPrefetch(lineName: string, epUrl: string, pr: Awaited<Ret
     Number(pr?.parse) === 1
     || (!!prUrl && !prUrl.startsWith('/api/') && !/^https?:/i.test(prUrl))
   if (prNeedsParse) return
+  const { site } = playTarget.value
   putPlayPrefetch(prefetchKey(site, lineName, detailSafeDecode(epUrl)), {
     url: pr.url,
     header: pr.header,
@@ -1511,7 +1533,8 @@ function storeFirstPlayPrefetch(lineName: string, epUrl: string, pr: Awaited<Ret
 function maybePrefetchFirstDanmaku(name: string) {
   if (!name) return
   // 看过这部片（哪怕只看到 1 分钟）→ 不预取第 1 集
-  if (getProgress({ site, vod_id: item.value?.vod_id || id })) return
+  if (getProgress(playTarget.value)) return
+  const { site, vod_id: vid } = playTarget.value
   const line = lines.value[activeLine.value]
   const first = line?.episodes?.[0]
   if (!first?.name) return
@@ -1526,7 +1549,7 @@ function maybePrefetchFirstDanmaku(name: string) {
     const mySeq = seq
     void (async () => {
       const year = item.value?.vod_year || ''
-      const dmPref = readDmSeriesPrefSource(site, item.value?.vod_id || id)
+      const dmPref = readDmSeriesPrefSource(site, vid)
       /*
        * 2026-12-18：详情页首集预取不再只按标题。
        * 先轻量探一次 play：如果线路自带 spider 精确弹幕地址，直接预热
@@ -1558,6 +1581,7 @@ function maybePrefetchFirstDanmaku(name: string) {
 
 function play(ep: { name: string; url: string }) {
   const line = lines.value[activeLine.value]
+  if (matchedSource.value && line) setLinePref(playTarget.value.site, playTarget.value.vod_id, line.name)
   /*
    * 飞牛 App：点播放就顺手进全屏，进播放页后 App 自绘的标题栏/状态栏已经没了
    * （对齐影视"点开即全屏"的观感）。
@@ -1573,7 +1597,7 @@ function play(ep: { name: string; url: string }) {
   }
   router.push({
     name: 'play',
-    params: { site },
+    params: { site: playTarget.value.site },
     query: {
       flag: line?.name || '',
       // vue-router 会自己做一次编码，这里不要再手动 encode
@@ -1581,7 +1605,7 @@ function play(ep: { name: string; url: string }) {
       name: item.value?.vod_name || '',
       ep: ep.name,
       // 影片 id：播放页用它补剧集表、记录续播进度
-      vod: item.value?.vod_id || '',
+      vod: playTarget.value.vod_id,
       // 年份：同名不同年的剧（三体 2022 动画 / 2023 剧版）靠它选对弹幕候选。
       // 只喂弹幕打分，不参与别的判断；源站没给就传空串。
       year: item.value?.vod_year || '',
@@ -1678,22 +1702,11 @@ function searchOtherSources() {
   void router.push({ name: 'search', query: { wd: t } })
 }
 
-/**
- * 「其他源」清单：无播放源时直接列出**能播的同名片**，不再把用户踢到搜索页
- * 自己翻（2026-11-30）。
- *
- * <p><b>数据从哪来</b>：聚合搜索后端已经按片名分组（`SearchGroup.sources[]`，
- * 每条带 site / vod_id / remarks），所以这里不需要新接口 —— 跑一次聚合搜索，
- * 取「片名归一化后相等」那一组，按源去重即可。
- *
- * <p><b>为什么拿到就停</b>：用户要的是"哪些源能看"，不是完整结果集。第一个
- * 快照里有匹配组就渲染，不必等 56 个源全跑完（实测首屏 0.3~1.0 秒）。
- * 最多等 9 秒，超时用已拿到的部分。
- */
 const otherSources = ref<Candidate[]>([])
 const otherState = ref<'idle' | 'loading' | 'done'>('idle')
 /** 聚合仍在后台补充其他源（列表已先显示时给一句「仍在查找」） */
 const otherScanning = ref(false)
+const matching = computed(() => site === 'Douban' && otherScanning.value)
 let otherSeq = 0
 /** 详情页自己起的聚合任务（卸载时要取消；复用的搜索页任务不能取消） */
 let otherTaskId = ''
@@ -1728,8 +1741,8 @@ function dedupeBySite(list: Candidate[]): Candidate[] {
   return out.sort((a, b) => Number(!!b.remarks) - Number(!!a.remarks))
 }
 
-function applyOtherSnap(snap: any, wd: string): boolean {
-  const groups = (snap.groups || []) as SearchGroup[]
+function applyOtherSnap(snap: SearchSnapshot, wd: string): boolean {
+  const groups = snap.groups || []
   const hit = pickGroup(groups, wd)
   if (hit && hit.sources?.length) {
     const have = new Set(otherSources.value.map((c) => c.site))
@@ -1741,6 +1754,43 @@ function applyOtherSnap(snap: any, wd: string): boolean {
   return !!snap.done
 }
 
+// 自动选源不能沿用手选清单的子串匹配，否则解说、续集也会被当成正片。
+function doubanCandidates(groups: SearchGroup[], wd: string): Candidate[] {
+  const title = normTitle(wd)
+  if (!title) return []
+  const year = item.value?.vod_year
+  return groups.flatMap(g => {
+    if (g.noise) return []
+    const name = normTitle(g.vod_name).replace(/全\d+集$/, '')
+    if (name !== title && !(year && name === title + year)) return []
+    return g.sources.filter(c => c.site && c.site !== site && c.vod_id)
+  })
+}
+
+async function firstPlayable(candidates: Candidate[], tried: Set<string>, deadline: number) {
+  const year = item.value?.vod_year
+  for (const source of candidates) {
+    const key = JSON.stringify([source.site, source.vod_id])
+    if (tried.has(key)) continue
+    const remaining = deadline - Date.now()
+    if (detailUnmounted || remaining <= 0) return
+    tried.add(key)
+    try {
+      const r = await fetchDetail(source.site, source.vod_id, Math.min(remaining, 5000))
+      const v = r.list?.[0]
+      if (!v) continue
+      const sourceYear = String(v.vod_year || '').match(/\d{4}/)?.[0]
+      if (year && sourceYear && year !== sourceYear) continue
+      const lines = parsePlayLines(v.vod_play_from || '', v.vod_play_url || '')
+        .map(l => ({ ...l, episodes: l.episodes.filter(ep => ep.url.trim()) }))
+        .filter(l => l.episodes.length)
+      if (lines.length) return { source, lines }
+    } catch {
+      continue
+    }
+  }
+}
+
 async function loadOtherSources() {
   const wd = searchTitle.value
   if (!wd || otherState.value !== 'idle') return
@@ -1749,22 +1799,13 @@ async function loadOtherSources() {
   const seq = ++otherSeq
   otherTaskId = ''
   otherOwnsTask = false
-  /*
-   * 2026-12-06：改成**边搜边补**。
-   *
-   * 原实现第一次命中「某个源有结果」就 return，聚合还在后台跑剩下的源 ——
-   * 用户看到的结果永远只有最先返回的那一个（用户实报「只显示一个」）。
-   * 现在：命中先渲染，with 继续轮询快照，新站逐个追加；顺序保持稳定
-   * （先到的在前，后到的追加），避免 TV 上焦点框跟着重排跳。
-   *
-   * 截止时间 20s：聚合本身慢，9s 常把后半程源砍掉；快照是本地读，
-   * 400ms 一次的成本可以忽略。snap.done 会提前退出。
-   */
+  // 快照会重复包含先前的结果，同一条目只探一次详情。
   const deadline = Date.now() + 20_000
+  const tried = new Set<string>()
   let taskDone = false
   try {
     let taskId = ''
-    let snap: any = null
+    let snap: SearchSnapshot | null = null
     /*
      * 从搜索页点进来时，搜索页的聚合任务可能还在跑或刚收尾：
      * 直接接上同一个 taskId 的快照，不再 startSearch 抢走/作废旧任务。
@@ -1774,9 +1815,11 @@ async function loadOtherSources() {
       try {
         const first = await fetchSearchSnapshot(reusable.taskId)
         if (seq !== otherSeq) return
-        const groups = (first as { groups?: SearchGroup[] }).groups || []
-        const hit = pickGroup(groups, wd)
-        if (hit && hit.sources?.length) {
+        const groups = first.groups || []
+        const reusableHit = site === 'Douban'
+          ? doubanCandidates(groups, wd).length
+          : pickGroup(groups, wd)?.sources?.length
+        if (reusableHit) {
           taskId = reusable.taskId
           snap = first
         }
@@ -1786,38 +1829,36 @@ async function loadOtherSources() {
     }
     if (!taskId) {
       const task = await startSearch(wd, getPrefs().searchThreads)
-      if (seq !== otherSeq) return
+      if (seq !== otherSeq) {
+        if (!task.done) void cancelSearch(task.taskId)
+        return
+      }
       taskId = task.taskId
-      otherTaskId = taskId
       otherOwnsTask = true
-      snap = await fetchSearchSnapshot(taskId)
-      if (seq !== otherSeq) return
-    } else {
-      otherTaskId = taskId
-      otherOwnsTask = false
     }
+    otherTaskId = taskId
     while (Date.now() < deadline) {
       if (seq !== otherSeq) return
       if (!snap) {
         snap = await fetchSearchSnapshot(taskId)
         if (seq !== otherSeq) return
       }
-      if (applyOtherSnap(snap, wd)) {
-        taskDone = true
-        break
+      if (site === 'Douban') {
+        taskDone = snap.done
+        const match = await firstPlayable(doubanCandidates(snap.groups || [], wd), tried, deadline)
+        if (seq !== otherSeq) return
+        if (match) return match
+      } else {
+        taskDone = applyOtherSnap(snap, wd)
       }
+      if (taskDone) break
       /*
        * 有结果后把轮询降频（400ms → 800ms）：列表已经在屏上了，没必要
        * 每秒 2.5 次读快照；20s 窗口里请求数从约 50 降到约 30。
        * 快照是读后端内存（本地 HTTP，不重新打源站），低端设备也几乎无感。
        */
       await new Promise((r) => setTimeout(r, otherState.value === 'done' ? 800 : 400))
-      if (seq !== otherSeq) return
-      try {
-        snap = await fetchSearchSnapshot(taskId)
-      } catch {
-        break
-      }
+      snap = null
     }
   } catch {
     /* 搜索失败就退回「去搜索」按钮，不影响详情本身 */
@@ -1865,13 +1906,13 @@ function goOtherSource(c: Candidate) {
 const lastWatched = computed(() => {
   const v = item.value
   if (!v) return null
-  const myVod = v.vod_id || id
+  const { site, vod_id: myVod } = playTarget.value
   const eps = lines.value[activeLine.value]?.episodes || []
   if (!eps.length) return null
 
   // ① 本片自己的历史（同 site + vod_id）
-  const own = listHistory().find((x) => x.site === site && x.vod_id === myVod)
-  if (own && typeof own.pos === 'number' && own.pos >= 1 && own.ep_at) {
+  const own = targetHistory()
+  if (own && typeof own.pos === 'number' && own.pos >= 1) {
     const ep =
       (own.ep ? eps.find((e) => e.name === own.ep) : undefined) ||
       eps.find((e) => e.url === own.ep_url)
@@ -2058,6 +2099,7 @@ function isCacheablePlayUrl(u: string): boolean {
 
 async function cacheSeason() {
   const v = item.value
+  const { site, vod_id: vodId } = playTarget.value
   const line = lines.value[activeLine.value]
   if (!v || !line || !line.episodes.length || cacheBusy.value) return
   cacheBusy.value = true
@@ -2111,7 +2153,7 @@ async function cacheSeason() {
     }
     const r = await startBatchCache({
       site,
-      vodId: v.vod_id || id,
+      vodId,
       poster: v.vod_pic || '',
       vodName: v.vod_name || '',
       vodYear: v.vod_year || '',
@@ -2153,6 +2195,12 @@ onMounted(() => {
   window.addEventListener('resize', onDescResize)
   // 有缓存先渲染（播放页返回时不再闪骨架），再静默刷新
   const had = restoreDetail()
+  if (matchedSource.value && item.value) {
+    rememberDetail(item.value)
+    void loadCredits()
+    maybePrefetchFirstDanmaku(item.value.vod_name || '')
+    return
+  }
   void load(had)
 })
 
@@ -2415,7 +2463,7 @@ onBeforeUnmount(() => {
             </button>
           </template>
 
-          <div class="mt-6 flex flex-wrap gap-3 max-sm:mt-4 max-sm:clear-both max-sm:gap-2">
+          <div class="mt-6 flex gap-3 max-sm:mt-4 max-sm:clear-both max-sm:gap-2">
             <!--
               有进度时主按钮变成"继续看第N集"，比"立即播放"更符合回来的意图。
               data-tv-first：遥控器进来就落在这儿。默认落点是 DOM 第一个可聚焦
@@ -2424,24 +2472,25 @@ onBeforeUnmount(() => {
             <button
               v-if="lastWatched && lines.length"
               data-tv-first
-              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40 max-sm:w-full max-sm:justify-center max-sm:py-3"
+              class="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg bg-accent px-2 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim max-sm:py-3"
               :title="lastWatched.from
                 ? `从 ${clock(lastWatched.pos)} 继续（上次在 ${lastWatched.from} 看的）`
                 : `从 ${clock(lastWatched.pos)} 继续`"
               @click="playResume"
             >
-              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M8 5v14l11-7z" />
-              </svg>
-              继续看 {{ lastWatched.label }}
-              <!-- 集数进度（2026-11-30 对齐大厂）：只给标签不给总数，用户不知道还剩多少 -->
-              <span v-if="epCount > 1" class="text-xs font-normal opacity-75">
-                {{ epNoOf(lastWatched.label) || '' }}<template v-if="epNoOf(lastWatched.label)">/</template>{{ epCount }}
+              <span class="flex max-w-full items-center gap-1.5">
+                <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+                <span class="line-clamp-2 break-all">继续看 {{ lastWatched.label }}</span>
+                <span v-if="epCount > 1" class="shrink-0 text-xs font-normal opacity-75">
+                  {{ epNoOf(lastWatched.label) || '' }}<template v-if="epNoOf(lastWatched.label)">/</template>{{ epCount }}
+                </span>
               </span>
               <!-- 跨源兜底时标明来处，否则用户会以为"在 A 源看过的进度"凭空出现 -->
               <span
                 v-if="lastWatched.from"
-                class="rounded bg-black/15 px-1.5 py-0.5 text-xs font-normal opacity-90"
+                class="max-w-full truncate rounded bg-black/15 px-1.5 py-0.5 text-xs font-normal opacity-90"
               >来自 {{ lastWatched.from }}</span>
             </button>
             <button
@@ -2475,14 +2524,17 @@ onBeforeUnmount(() => {
             <!-- 有进度时保留"从头看"的出口，否则用户只能删历史才能重看 -->
             <button
               v-if="lastWatched && lines.length"
-              class="flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
+              class="flex shrink-0 items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink"
               @click="playFirst"
             >
               从第 1 集看
             </button>
+          </div>
 
+          <div class="mt-3 flex flex-wrap gap-3 max-sm:mt-2 max-sm:gap-2">
             <button
               class="flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium transition"
+              :disabled="matching"
               :class="
                 favorited
                   ? 'bg-accent/15 text-accent hover:bg-accent/25'
@@ -2507,6 +2559,7 @@ onBeforeUnmount(() => {
             <!-- 私密标记：仅本机 + 需先在私密空间设置 PIN；普通列表与同步都排除 -->
             <button
               v-if="privacyPinSet"
+              :disabled="matching"
               class="flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition"
               :class="privateFlag ? 'bg-accent/15 text-accent hover:bg-accent/25' : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'"
               :aria-pressed="privateFlag"
@@ -2650,13 +2703,9 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!--
-          线路为空：给一条真正能走的出路（2026-11-05）。
-
-          豆瓣原生源恒无线路，这不是异常而是它的常态；停在"该片暂无播放源"
-          等于让用户自己返回再手打片名。按钮带 data-tv-first：播放按钮此时
-          是 disabled，tv-nav 会跳过它，没有这个标记焦点会落到「返回」上。
-        -->
+        <p v-else-if="matching" role="status" class="surface-1 rounded-panel p-4 text-sm text-ink-2">
+          正在匹配播放源…
+        </p>
         <div
           v-else-if="error"
           class="rounded-lg border border-line bg-surface p-6 text-center text-sm text-ink-2"
