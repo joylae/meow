@@ -321,10 +321,10 @@ describe('DanmakuRenderer', () => {
 
     // 关键：区域缩小，轨道一定变少
     expect(narrow).toBeLessThan(wide)
-    r.setOptions({ area: 0.1, opacity: 0.1, autoFit: false })
-    expect(r.debugState()).toMatchObject({ area: 0.1, opacity: '0.1', laneCount: 1 })
-    r.setOptions({ area: 0.01, opacity: 0.01 })
-    expect(r.debugState()).toMatchObject({ area: 0.1, opacity: '0.1', laneCount: 1 })
+    r.setOptions({ area: 0.1, autoFit: false })
+    expect(r.debugState()).toMatchObject({ area: 0.1, laneCount: 1 })
+    r.setOptions({ area: 0.01 })
+    expect(r.debugState()).toMatchObject({ area: 0.1, laneCount: 1 })
     r.destroy()
   })
 

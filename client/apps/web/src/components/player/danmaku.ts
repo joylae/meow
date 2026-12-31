@@ -246,7 +246,7 @@ interface Active {
 }
 
 export interface DanmakuOptions {
-  /** 透明度 0.1 ~ 1 */
+  /** 透明度 0.2 ~ 1 */
   opacity: number
   /** 字号缩放，1 = 原始 */
   scale: number
@@ -506,8 +506,7 @@ export class DanmakuRenderer {
 
   /** 实际透明度：矮屏略微提高可读性，上限 1；大屏保持用户原值 */
   private get effectiveOpacity(): number {
-    const base = Math.min(1, Math.max(0.1, this.opts.opacity))
-    if (base < 0.2) return base
+    const base = Math.min(1, Math.max(0.2, this.opts.opacity))
     const boost = this.opts.autoFit ? Math.min(0.12, this.fitBoost * 0.8) : 0
     return Math.min(1, Math.round((base + boost) * 100) / 100)
   }

@@ -243,11 +243,11 @@ describe('danmakuDensity 档位', () => {
     expect(dense.danmakuArea).toBe(0.85)
   })
 
-  it('重新读取偏好时保留 10% 的弹幕区域和透明度', () => {
+  it('调到 10% 弹幕区域后重新读取偏好，透明度和字号保持不变', () => {
+    savePrefs({ danmakuOpacity: 0.75, danmakuScale: 1.2 })
     setDanmakuTuning({ area: 0.1 })
-    savePrefs({ danmakuOpacity: 0.1 })
     __resetPrefsCache()
-    expect(getPrefs()).toMatchObject({ danmakuArea: 0.1, danmakuOpacity: 0.1, danmakuDensity: 'custom' })
+    expect(getPrefs()).toMatchObject({ danmakuArea: 0.1, danmakuOpacity: 0.75, danmakuScale: 1.2, danmakuDensity: 'custom' })
   })
 
   it('手调时长后档位降级为 custom', () => {

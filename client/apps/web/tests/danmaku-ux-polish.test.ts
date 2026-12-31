@@ -139,9 +139,9 @@ describe('默认预设的矮屏自适应（autoFit）', () => {
     big.destroy()
   })
 
-  it('手动调低透明度到 10% 后，小屏的预设补偿不会把它提高', () => {
-    const r = new DanmakuRenderer(makeHost(844, 390), { opacity: 0.1, autoFit: true })
-    expect(r.debugState().opacity).toBe('0.1')
+  it('小屏自定义 10% 区域时不补偿，透明度仍按原下限 20% 渲染', () => {
+    const r = new DanmakuRenderer(makeHost(844, 390), { area: 0.1, opacity: 0.1, autoFit: false })
+    expect(r.debugState()).toMatchObject({ area: 0.1, opacity: '0.2' })
     r.destroy()
   })
 
