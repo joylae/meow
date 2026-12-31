@@ -197,6 +197,9 @@ WASM 和 LGPL 许可证。该阶段首次构建需要访问 GitHub 和 npm。升
 
 已有宿主机前端产物时，在仓库根目录执行
 `docker build -f deploy/docker/Dockerfile.web --target runtime-dist .`。
+未安装 BuildKit 的经典构建器会依次执行所有阶段。从干净的 Git 仓库构建
+`runtime` 时，传入 `--build-arg WEB_DIST=public` 让闲置的 `runtime-dist` 阶段有目录可读。
+最终镜像始终复制构建阶段生成的 `dist`。使用 `--target runtime-dist` 时保留参数默认值。
 单独运行 Vite 时，先在仓库根目录执行以下命令，将同一套播放器放入本地静态资源目录。
 
 ```bash

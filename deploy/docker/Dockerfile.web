@@ -68,7 +68,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 # ---------- 路线 2：宿主已构建的 dist（需 --target runtime-dist） ----------
 FROM base AS runtime-dist
-COPY client/apps/web/dist /usr/share/nginx/html
+# 经典构建器会执行未选中的阶段。从干净的 Git 仓库构建 runtime 时可用 public 占位。
+ARG WEB_DIST=dist
+COPY client/apps/web/${WEB_DIST} /usr/share/nginx/html
 
 # ---------- 路线 1：容器内构建的产物（默认，必须放最后） ----------
 FROM base AS runtime
