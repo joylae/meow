@@ -67,8 +67,11 @@ describe('手动搜索：并发 + 缓存 + 去重', () => {
     expect(rank).toContain('public static int yearRank(int candidateYear, int wantYear)')
   })
 
-  it('搜索结果非空缓存 5 分钟、空结果 30 秒，支持 fresh=1 跳过', () => {
-    expect(backend).toContain('long ttl = aggregatorTotal > 0 ? 5 * 60_000L : 30_000L;')
+  it('手动搜索只在官方源全部完整时缓存 5 分钟，超时/不完整不缓存，fresh=1 跳过', () => {
+    expect(backend).toContain('searchOfficialSources(clean, wantEp, wantYear, officialIncomplete)')
+    expect(backend).toContain('boolean[] officialIncomplete = new boolean[1];')
+    expect(backend).toContain('if (officialIncomplete[0]) {')
+    expect(backend).toContain('if (incomplete != null) incomplete[0] = true;')
     expect(backend).toContain('DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, ttl)')
     expect(backend).toContain('boolean searchFresh = "1".equals(q.getOrDefault("fresh", ""))')
   })

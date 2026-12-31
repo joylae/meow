@@ -12450,7 +12450,8 @@ public class ApiServer {
         }
 
         // 2) 官方 API 直连 → via=direct
-        for (JSONObject o : searchOfficialSources(clean, wantEp, wantYear)) {
+        boolean[] officialIncomplete = new boolean[1];
+        for (JSONObject o : searchOfficialSources(clean, wantEp, wantYear, officialIncomplete)) {
             o.put("via", "direct");
             if (seen.add("direct|" + o.optString("source") + "|" + o.optString("name"))) {
                 items.add(o);
@@ -12566,15 +12567,30 @@ public class ApiServer {
                 .put("items", arr)
                 .toString();
         /*
-         * 聚合为 0 只缓存 30 秒（正常 5 分钟）。
+         * 只缓存「本轮搜索完整」的结果，而不是按结果里有没有直连猜。
          *
-         * 踩过（2026-12-12 投影仪实测）：第一次手动搜索时 node 里的 danmu_api
-         * 还没起来（或远端 XML host 吃掉轮询预算），聚合结果为 0；原来无条件
-         * 缓存 5 分钟，用户之后每次搜都命中这条空聚合，表现是「只有直连」。
-         * 空结果短缓存既不让一次失败冻住面板，也不至于每次刷新都打源。
+         * 踩过（2026-12-31 .76 实测）：
+         *   - 冷启动首次手动搜索时官方源超时，只拿到本地聚合 33 条；旧逻辑
+         *     按 aggregatorTotal>0 缓存 5 分钟，再点搜索仍命中残缺结果，
+         *     爱爱直连 20 条被冻住，必须点刷新；
+         *   - 更早（2026-12-12）：聚合源未就绪只有直连，也冻结过 5 分钟。
+         * 现在由 searchOfficialSources 返回 officialIncomplete（某个官方源
+         * 超时/异常/冷却跳过就置 true）：
+         *   - 不完整 → 不写缓存，下次搜索立即重试；
+         *   - 完整且聚合有结果 → 缓存 5 分钟（即使官方源确实返回空、只有聚合）；
+         *   - 完整但聚合为空 → 30 秒短缓存，避免本地 danmu_api 刚启动时冻住。
+         * fresh=1 始终跳过缓存。
          */
-        long ttl = aggregatorTotal > 0 ? 5 * 60_000L : 30_000L;
-        DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, ttl);
+        long ttl;
+        if (officialIncomplete[0]) {
+            ttl = 0L;
+            DANMAKU_SEARCH_CACHE.remove(searchCacheKey);
+        } else if (aggregatorTotal > 0) {
+            ttl = 5 * 60_000L;
+        } else {
+            ttl = 30_000L;
+        }
+        if (ttl > 0) DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, ttl);
         sendText(ex, 200, payload, "application/json; charset=utf-8");
     }
 
@@ -12977,20 +12993,31 @@ public class ApiServer {
      * **空结果不退避**——那通常只是"这部剧这家没有"，退避会误伤下一部剧。
      */
     private static List<JSONObject> searchOfficialSources(String clean, int wantEp, int wantYear) {
+        return searchOfficialSources(clean, wantEp, wantYear, null);
+    }
+
+    private static List<JSONObject> searchOfficialSources(String clean, int wantEp, int wantYear,
+            boolean[] incomplete) {
         List<JSONObject> out = new ArrayList<>();
         List<java.util.concurrent.Future<List<JSONObject>>> fs = new ArrayList<>();
         List<String> names = new ArrayList<>();
         if (!danmakuSourceDown("iqiyi")) {
             names.add("iqiyi");
             fs.add(POOL.submit(() -> searchIqiyi(clean, wantEp, wantYear)));
+        } else if (incomplete != null) {
+            incomplete[0] = true;
         }
         if (!danmakuSourceDown("tencent")) {
             names.add("tencent");
             fs.add(POOL.submit(() -> searchTencent(clean, wantEp, wantYear)));
+        } else if (incomplete != null) {
+            incomplete[0] = true;
         }
         if (!danmakuSourceDown("360")) {
             names.add("360");
             fs.add(POOL.submit(() -> search360(clean, wantYear)));
+        } else if (incomplete != null) {
+            incomplete[0] = true;
         }
         /*
          * 总预算 9 秒，但**每个源单独限时**（2026-11-27 改）。
@@ -13004,7 +13031,10 @@ public class ApiServer {
         long perSource = 5_000L;
         for (int i = 0; i < fs.size(); i++) {
             long left = deadline - System.currentTimeMillis();
-            if (left <= 0) break;
+            if (left <= 0) {
+                if (incomplete != null) incomplete[0] = true;
+                break;
+            }
             long wait = Math.min(left, perSource);
             try {
                 List<JSONObject> r = fs.get(i).get(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -13013,10 +13043,12 @@ public class ApiServer {
                 // ★ 必须 cancel：否则这个 future 继续占着 POOL 的线程，
                 // 播放页并发来请求时会互相拖慢（"池内提交同池任务"同款自锁）。
                 fs.get(i).cancel(true);
+                if (incomplete != null) incomplete[0] = true;
                 System.err.println("[danmaku] search " + names.get(i) + " timeout ("
                         + wait + "ms of " + perSource + "ms per source)");
             } catch (Throwable t) {
                 markDanmakuSource(names.get(i), false);
+                if (incomplete != null) incomplete[0] = true;
                 System.err.println("[danmaku] search " + names.get(i) + " failed: " + t);
             }
         }

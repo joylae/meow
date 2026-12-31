@@ -59,13 +59,22 @@ describe('手动搜索结果筛选与来源展示', () => {
     expect(player).toContain('当前筛选下没有候选，试试关闭上方筛选或切换来源')
   })
 
-  it('来源胶囊增加全部直连/全部聚合，隐藏 0 条平台', () => {
-    expect(player).toContain('全部直连')
-    expect(player).toContain('全部聚合')
-    expect(player).toContain('dmDirectTotal')
-    expect(player).toContain('dmAggTotal')
-    expect(player).toContain('.filter((s) => s.total > 0)')
-    expect(player).not.toContain('固定胶囊但本次无数据：灰显')
+  it('来源胶囊保持原设计：不新增全部直连/全部聚合，0 条固定平台灰显', () => {
+    expect(player).not.toContain('全部直连')
+    expect(player).not.toContain('全部聚合')
+    expect(player).not.toContain('dmDirectTotal')
+    expect(player).not.toContain('dmAggTotal')
+    expect(player).not.toContain('.filter((s) => s.total > 0)')
+    expect(player).toContain('固定胶囊但本次无数据：灰显')
+  })
+
+  it('聚合胶囊不用 Tailwind 默认 oklch 变量，老 TV WebView 选中不再黑字无底', () => {
+    expect(player).not.toContain('bg-violet-400')
+    expect(player).not.toContain('text-violet-300')
+    expect(player).not.toContain('ring-violet-300')
+    expect(player).toContain('bg-[#7c3aed]')
+    expect(player).toContain('text-white')
+    expect(player).toContain('text-[#c4b5fd]')
   })
 
   it('结果行来源徽标拆成通道徽标 + 平台徽标', () => {

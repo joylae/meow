@@ -7783,8 +7783,8 @@ function showDmHint(msg: string) {
   clearTimeout(dmHintTimer)
   dmHintTimer = window.setTimeout(() => (dmHint.value = ''), 3200)
 }
-/** 来源筛选：null = 全部；{via} = 全部直连/全部聚合；{label,via} = 指定平台通道 */
-type DmSourceFilter = { label?: string; via?: 'direct' | 'aggregator' } | null
+/** 来源筛选：null = 全部；{label,via} = 指定平台通道 */
+type DmSourceFilter = { label: string; via: 'direct' | 'aggregator' } | null
 const dmSourceFilter = ref<DmSourceFilter>(null)
 /** 默认只看正片（隐藏解说/预告/花絮等衍生候选），可关闭；老后端无 derivative 字段时不误杀 */
 const dmOnlyMain = ref(true)
@@ -7856,7 +7856,7 @@ const dmBaseFiltered = computed(() => {
  *
  * 先铺后端给的固定 6 个（采集站/爱爱/腾疼/悠悠/哔哔/茫茫），
  * 再追加本次额外抓到的平台；计数按当前基础筛选后的结果实时计算，
- * 0 条平台隐藏（不再摆一排灰色 0）。
+ * 无数据的固定平台保持原样灰显（不隐藏）。
  *   direct     —— API 直连
  *   aggregator —— danmu_api / 聚合站
  */
@@ -7877,17 +7877,11 @@ const dmSources = computed(() => {
   for (const lb of dmFixedLabels.value) order.push(lb)
   for (const lb of byLabel.keys()) if (!order.includes(lb)) order.push(lb)
 
-  return order
-    .map((label) => {
-      const c = byLabel.get(label) || { direct: 0, aggregator: 0 }
-      return { label, direct: c.direct, aggregator: c.aggregator, total: c.direct + c.aggregator }
-    })
-    .filter((s) => s.total > 0)
+  return order.map((label) => {
+    const c = byLabel.get(label) || { direct: 0, aggregator: 0 }
+    return { label, direct: c.direct, aggregator: c.aggregator, total: c.direct + c.aggregator }
+  })
 })
-
-/** 全部直连 / 全部聚合的合计（用于顶部两个总胶囊） */
-const dmDirectTotal = computed(() => dmSources.value.reduce((n, s) => n + s.direct, 0))
-const dmAggTotal = computed(() => dmSources.value.reduce((n, s) => n + s.aggregator, 0))
 
 /** 当前来源胶囊筛选后要展示的候选（后端已按年份/评分/episode 排好序） */
 const dmFiltered = computed(() => {
@@ -14080,7 +14074,7 @@ defineExpose({
           </button>
         </div>
 
-        <!-- 来源筛选胶囊：全部直连/全部聚合 + 有命中的平台（0 条平台隐藏）；手动直连=青色，聚合站=紫色 -->
+        <!-- 来源筛选胶囊：沿用原设计（全部 + 平台直连/聚合胶囊，0 条平台灰显）；手动直连=青色，聚合站=紫色 -->
         <!--
           ★ data-tv-hrow：左右键只在这排胶囊里走（2026-12-13 投影仪实测）。
           标了横向组后，左右键的候选被彻底收窄到本容器：行尾按右键停住，
@@ -14102,38 +14096,6 @@ defineExpose({
             @click="dmSourceFilter = null"
           >
             全部 {{ dmBaseFiltered.length }}
-          </button>
-          <button
-            v-if="dmDirectTotal > 0"
-            class="rounded-full px-2.5 py-1 text-[11px] transition"
-            :class="
-              dmSourceFilter?.via === 'direct' && !dmSourceFilter?.label
-                ? 'border border-transparent bg-accent font-semibold text-on-accent ring-2 ring-accent ring-offset-1 ring-offset-black/40'
-                : 'border border-accent/40 bg-accent/12 text-accent hover:bg-accent/20'
-            "
-            title="全部手动直连候选"
-            @click="dmSourceFilter = { via: 'direct' }"
-          >
-            <span
-              v-if="dmSourceFilter?.via === 'direct' && !dmSourceFilter?.label"
-              class="mr-0.5"
-            >✓</span>全部直连 {{ dmDirectTotal }}
-          </button>
-          <button
-            v-if="dmAggTotal > 0"
-            class="rounded-full px-2.5 py-1 text-[11px] transition"
-            :class="
-              dmSourceFilter?.via === 'aggregator' && !dmSourceFilter?.label
-                ? 'border border-transparent bg-violet-400 font-semibold text-black ring-2 ring-violet-300 ring-offset-1 ring-offset-black/40'
-                : 'border border-violet-400/40 bg-violet-400/12 text-violet-300 hover:bg-violet-400/20'
-            "
-            title="全部聚合站候选"
-            @click="dmSourceFilter = { via: 'aggregator' }"
-          >
-            <span
-              v-if="dmSourceFilter?.via === 'aggregator' && !dmSourceFilter?.label"
-              class="mr-0.5"
-            >✓</span>全部聚合 {{ dmAggTotal }}
           </button>
           <template v-for="s in dmSources" :key="s.label">
             <!--
@@ -14163,8 +14125,8 @@ defineExpose({
               class="relative rounded-full px-2.5 py-1 text-[11px] transition"
               :class="
                 dmSourceFilter?.label === s.label && dmSourceFilter?.via === 'aggregator'
-                  ? 'border border-transparent bg-violet-400 font-semibold text-black ring-2 ring-violet-300 ring-offset-1 ring-offset-black/40'
-                  : 'border border-violet-400/40 bg-violet-400/12 text-violet-300 hover:bg-violet-400/20'
+                  ? 'border border-transparent bg-[#7c3aed] font-semibold text-white ring-2 ring-[#c4b5fd] ring-offset-1 ring-offset-black/40'
+                  : 'border border-[#a78bfa]/40 bg-[#a78bfa]/12 text-[#c4b5fd] hover:bg-[#a78bfa]/20'
               "
               :title="`${s.label} · 聚合站`"
               @click="dmSourceFilter = { label: s.label, via: 'aggregator' }"
@@ -14174,6 +14136,14 @@ defineExpose({
                 class="mr-0.5"
               >✓</span>{{ s.label }} {{ s.aggregator }}
             </button>
+            <!-- 固定胶囊但本次无数据：灰显 -->
+            <span
+              v-if="s.direct === 0 && s.aggregator === 0"
+              class="rounded-full border border-transparent px-2.5 py-1 text-[11px] text-ink-3/50"
+              :title="`${s.label} · 本次无结果`"
+            >
+              {{ s.label }} 0
+            </span>
           </template>
         </div>
         </div>
@@ -14204,7 +14174,7 @@ defineExpose({
               :class="
                 viaOf(r) === 'direct'
                   ? 'bg-accent/15 text-accent'
-                  : 'bg-violet-400/15 text-violet-300'
+                  : 'bg-[#a78bfa]/15 text-[#c4b5fd]'
               "
             >
               {{ viaOf(r) === 'direct' ? '手动直连' : '聚合站' }}
