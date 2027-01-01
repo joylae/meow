@@ -91,6 +91,7 @@ server/host/src/shared/core/SafeDns.java
 server/host/src/shared/core/Doh.java
 server/host/src/shared/core/EgressStats.java
 server/host/src/shared/core/EgressObserver.java
+server/host/src/shared/core/EpisodeTitles.java
 server/host/src/shared/core/GuardBreaker.java
 server/host/src/shared/core/GuardHostLocal.java
 server/host/src/shared/core/GuardLocal.java

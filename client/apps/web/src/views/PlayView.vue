@@ -1231,6 +1231,7 @@ async function ensurePlaylist() {
      */
     if (v.vod_pic) metaPic.value = v.vod_pic
     if (v.vod_name) metaName.value = v.vod_name
+    if (v.vod_year) metaYear.value = String(v.vod_year)
     if (v.vod_remarks) metaRemarks.value = v.vod_remarks
     if (v.vod_series) seriesInfo.value = v.vod_series
     // 按历史成功率排序（#16）：稳定能播的排前，全失败的排后
@@ -3210,7 +3211,7 @@ function switchEpisode(i: number) {
       name: title,
       ep: target.name,
       vod: vodId || undefined,
-      year: titleYear || cachedYear.value || undefined,
+      year: titleYear || cachedYear.value || metaYear.value || undefined,
       area: (route.query.area as string) || undefined,
       pic: metaPic.value || undefined,
       // 有 list 就继续带，避免每次切集都要重新拉 detail
@@ -6705,10 +6706,11 @@ function flushToHistory(final: boolean, info?: { pos: number; dur: number }) {
  */
 const metaPic = ref((route.query.pic as string) || '')
 const metaName = ref('')
+const metaYear = ref('')
 const displayEpisodes = useEpisodeTitles(
   () => playlist.value,
   () => title || metaName.value,
-  () => titleYear || cachedYear.value,
+  () => titleYear || cachedYear.value || metaYear.value,
 )
 const metaRemarks = ref('')
 
@@ -7426,6 +7428,7 @@ function switchLine(name: string, opts: { auto?: boolean } = {}) {
       name: title,
       ep: ep.name,
       vod: vodId || undefined,
+      year: titleYear || cachedYear.value || metaYear.value || undefined,
       list: JSON.stringify(line.episodes),
     },
   })

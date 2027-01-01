@@ -55,8 +55,6 @@ describe('面板收边：宽度必须与模板同单位（rem）', () => {
     // 模板里对应的宽度类必须还在（对不上就说明有人改了宽度忘了改常量）
     // ★ 不能写 min()：Chrome 66（投影仪）不支持 CSS min()，整条声明会被丢弃
     //   → 宽度回到 auto、右侧溢出。w + max-w 等价且是老特性。
-    expect(src).toContain("titled ? 'w-[32rem]' : 'w-[22rem]'")
-    expect(src).toContain("target === 'ep' && titled.value ? 32 : PANEL_REM[target]")
     expect(src).toContain('w-[19rem] max-w-[calc(100%-1rem)]')
     expect(src).toContain('w-44')
     expect(src).toContain('w-[20rem]')

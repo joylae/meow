@@ -53,6 +53,10 @@ beforeEach(() => {
     }
     if (path === '/api/episodes/titles') {
       const name = new URL(url, 'http://localhost').searchParams.get('name')
+      if (name === '乱序') return Response.json({ ok: true, hasTitles: true, episodes: [
+        { kind: 'main', ep: 1, part: '上', label: '第1期上', title: '首发' },
+        { kind: 'pilot', ep: 0, part: '', label: '先导片', title: '引子' },
+      ] })
       if (name === '综艺') return Response.json({ ok: true, hasTitles: true, episodes: [
         { kind: 'pilot', ep: 0, part: '上', label: '先导片上', title: '开场' },
         { kind: 'pilot', ep: 0, part: '下', label: '先导片下', title: '相识' },
@@ -179,6 +183,7 @@ describe('分集标题', () => {
     }
     const { view, router, button } = await open('Show', 'show')
     expect(view.text()).toContain('开场')
+    expect(screenState().choices![2].label).toBe('第03集 · 出发')
     expect(view.text()).not.toContain('幕后')
     await button('缺集').trigger('click')
     await flushPromises()
@@ -197,6 +202,30 @@ describe('分集标题', () => {
     expect(requests).toContain('/api/episodes/titles')
     expect(view.text()).not.toContain('开场')
     expect(view.text()).not.toContain('出发')
+  })
+
+  it('有花絮的线路不能按纯连续序号顺移标题', async () => {
+    details.Bonus = { ...playable, vod_name: '综艺', vod_play_from: '高清', vod_play_url: '第1集$a#第2集$b#第3集$c#第4集 花絮$d' }
+    const { view } = await open('Bonus', 'bonus')
+    expect(view.text()).toContain('花絮')
+    expect(view.text()).not.toContain('开场')
+    expect(view.text()).not.toContain('出发')
+  })
+
+  it('集号前后清除重复片名，裸集号仍能查询', async () => {
+    details.Prefix = { ...playable, vod_name: '庆余年', vod_play_from: '高清',
+      vod_play_url: '庆余年 第1集$a#第2集 庆余年第二季 旧友$b' }
+    const { view } = await open('Prefix', 'repeat')
+    expect(view.text()).not.toContain('庆余年第二季')
+    expect(view.text()).toContain('旧友')
+    expect(requests).toContain('/api/episodes/titles')
+  })
+
+  it('先导片在正片之后时不能按位置匹配', async () => {
+    details.Reverse = { ...playable, vod_name: '乱序', vod_play_from: '高清', vod_play_url: '第1集$a#第2集$b' }
+    const { view } = await open('Reverse', 'reverse')
+    expect(view.text()).not.toContain('首发')
+    expect(view.text()).not.toContain('引子')
   })
 
   it('手机可从详情直接播放第 33 集', async () => {

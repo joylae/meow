@@ -325,6 +325,8 @@ POST /api/{site}/{action}
 响应字段完全由 spider 决定：`{"page":1,"pagecount":11,"limit":20,"total":219,"list":[…]}`。
 **后端不做分页推算**：spider 不给 `pagecount`，响应里就没有；前端不能靠它以外的字段猜下一页。
 
+豆瓣原生源依次返回 `tv`、`movie`、`show`、`anime`、`rank`。前四个频道接受 `genre`、`region`、`year`、`sort` 组合，榜单只用 `list`。默认值均为空字符串。提交选项的 `v`，例如高分优先用 `S`，新片榜用 `movie_hot`。
+
 ### 3.4 `detail`
 
 `{"id":"1292052"}`。`id` 以 `{`/`[` 开头时**整串传给 spider**，不按逗号拆——SP360 的 id
@@ -367,6 +369,11 @@ POST /api/{site}/{action}
 
 **缓存**：`GET /api/search/cache` → `{size,max,fresh,stale,ttlHitSec,ttlMissSec}`；
 `DELETE` → `{ok,cleared}`。默认命中 TTL 2 小时，空结果 180 秒。
+
+### 3.8 豆瓣短评和分集标题
+
+- `GET /api/douban/comments` 接受豆瓣 `id`，缺省时用 `title` 和可选的 `year`、片库 `lib` 反查。可选 `sort=hot|latest`，`page` 从 1 到 50，每页 20 条。返回 `ok, subjectId, total, sort, page, comments`，单条短评含 `id, uname, avatar, rating, votes, time, location, content`。未匹配或上游拒绝时返回 `ok=false` 和空列表。
+- `GET /api/episodes/titles` 接受 `name` 和可选的 `year, count`。返回 `ok, hasTitles, episodes`。每项有 `kind`（`main`、`pilot` 或 `extra`）、`ep, part, label, title`。未配置可用的弹幕聚合服务或无有效标题时，`hasTitles=false`。
 
 ---
 
@@ -745,6 +752,8 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 | 配置 | GET | `/api/config/export?pack=` | 导出指定包配置；包不存在 404 |
 | 源 | POST / GET | `/api/source/refresh`、`/api/source/check-update` | 刷新源 / 检查源更新 |
 | 搜索 | POST | `/api/search/cancel` | 取消异步搜索任务，body `{taskId}` |
+| 豆瓣 | GET | `/api/douban/comments` | 只读短评 |
+| 选集 | GET | `/api/episodes/titles` | 官方分集标题 |
 | 豆瓣 | GET | `/api/douban/credits` | 豆瓣 Credits 接口 |
 | 网盘 | GET / POST | `/api/pan/status`、`/api/pan/qrcode`、`/api/pan/qrcode/poll`、`/api/pan/cookie`、`/api/pan/login`、`/api/pan/refresh`、`/api/pan/paste/start`、`/api/pan/paste/status`、`/api/pan/paste/cancel` | 网盘登录态（含 `invalid/invalidReason/invalidAt` 失效标记）/ 扫码创建 / 扫码轮询 / cookie 写入 / 123 账号密码登录 / Token 刷新（真正调用上游并写回加密凭据；片库访问临期或遇 401/403/上游鉴权错误时自动刷新并重试一次）/ 手机扫码粘贴页会话（独立局域网随机端口 + 一次性 token，4 分钟过期） |
 | 调试 | GET | `/api/debug/jvm-log`、`/api/debug/trace`、`/api/debug/guard-breaker`、`/api/_debug/lan` | JVM 日志 / 搜索面包屑 / 熔断状态与操作 / 局域网调试 |

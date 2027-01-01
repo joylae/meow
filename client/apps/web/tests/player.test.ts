@@ -51,6 +51,23 @@ describe('VideoPlayer 契约', () => {
     }
   })
 
+  it('打开选集后才拿到标题时，宽面板仍在播放器内', async () => {
+    const episodes = [{ name: '第1集', url: 'a' }, { name: '第2集', url: 'b' }]
+    const w = mountPlayer({ episodes, currentIndex: 1 })
+    try {
+      const control = w.get('[title="选集"]')
+      vi.spyOn(w.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+      vi.spyOn(control.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(720, 500, 48, 44))
+      await control.trigger('click')
+      await w.setProps({ episodes: episodes.map(ep => ({ ...ep, title: '重逢' })) })
+      const panel = w.get('[data-panel="ep"]').element as HTMLElement
+      expect(parseFloat(panel.style.left) + 32 * 16).toBeLessThanOrEqual(800)
+      expect(panel.querySelector('[aria-current="true"]')?.textContent).toContain('第2集')
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('暴露 seekTo / getTime / restart', () => {
     const w = mountPlayer()
     const vm = w.vm as any

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import EpisodeLabel from '@/components/EpisodeLabel.vue'
-import { episodeText, useEpisodeTitles } from '@/utils/episodeTitles'
+import { episodeChoices, episodeText, useEpisodeTitles } from '@/utils/episodeTitles'
 import DoubanComments from '@/components/DoubanComments.vue'
 import { useRemoteControls } from '@/stores/webRemote'
 import { useRating } from '@/utils/rating'
@@ -1627,9 +1627,7 @@ function play(ep: { name: string; url: string }) {
 useRemoteControls({
   choices: () => ({
     list: item.value?.vod_name || '选集',
-    items: displayEpisodes.value.map(ep => ({
-      key: ep.url, label: episodeText(ep), pick: () => play(ep),
-    })),
+    items: episodeChoices(displayEpisodes.value, play),
   }),
 })
 

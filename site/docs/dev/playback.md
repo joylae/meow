@@ -299,6 +299,8 @@ export const RATE_RESTORE_BUFFER_SEC = 20    // 缓冲到 20 s 才恢复倍速
 
 ## 六、续播
 
+`Episode.name` 和 `url` 保留原始集标与地址。展示用的 `badge` 和 `title` 可随选集列表传递，不写入进度或弹幕集标。异步补齐只按类别、集号和分段唯一匹配。含先导片或上下期时，只有纯连续编号且与剔除花絮后的条数相同，才允许按位置对应。
+
 - 进度存在**历史记录**里（localStorage），按 `site + vod_id` 一条，带 `ep_url`/`ep`；换线路时
   url 变、集名相同仍认作同一集，进度保留（`stores/history.ts`）。
 - 本地门禁：`pos > 5`，且已知时长时不在结尾 10 秒内（`PlayView.vue` 的 `applyResume`）。源站 `position`

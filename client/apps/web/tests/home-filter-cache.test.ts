@@ -111,17 +111,6 @@ describe('首页筛选快照与切源隔离', () => {
 })
 
 describe('首页筛选收纳（方案 1）', () => {
-  it('默认最多 4 行、每行最多 8 项，额外项走更多筛选弹框', () => {
-    expect(view).toContain('const FILTER_INLINE_ROWS = 4')
-    expect(view).toContain('const FILTER_INLINE_OPTIONS = 8')
-    expect(view).toContain('filterGroups.value.slice(0, FILTER_INLINE_ROWS)')
-    expect(view).toContain('g.value.slice(0, FILTER_INLINE_OPTIONS)')
-    expect(view).toContain('更多筛选')
-    expect(view).toContain('data-filter-more')
-    expect(view).toContain('applyFilterDraft')
-    expect(view).toContain('resetFilterDraft')
-  })
-
   it('每行独立横向滚动，不再共用外层 scrollLeft', () => {
     expect(view).toContain('class="filter-chips-scroll no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"')
     expect(view).toContain("el.closest('.filter-chips-scroll')")

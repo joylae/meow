@@ -2962,10 +2962,9 @@ public class ApiServer {
                 routes.LlmRelay.handle(ex, loadPolicy());
                 return;
             }
-            // 刮削：按片名补海报/年份/豆瓣 id
             if ("/api/douban/comments".equals(path) || "/api/episodes/titles".equals(path)) {
                 if (!"GET".equals(ex.getRequestMethod())) {
-                    sendJson(ex, 405, "{\"ok\":false}");
+                    routes.Api.sendError(ex, 405, "GET only");
                     return;
                 }
                 Map<String, String> q = query(ex);
@@ -18822,8 +18821,7 @@ public class ApiServer {
         String name = trimToEmpty(q.get("name"));
         int year = parseIntSafe(q.get("year"), 0);
         int count = parseIntSafe(q.get("count"), 0);
-        JSONArray best = new JSONArray();
-        int most = 0;
+        core.EpisodeTitles best = null;
         boolean available = false;
         for (String host : danmakuHosts()) {
             if (name.isEmpty() || !isCustomDanmakuHost(host) || isDanmakuTemplate(host)) continue;
@@ -18855,17 +18853,19 @@ public class ApiServer {
                     JSONArray raw = bangumiEpisodes(host, matches.get(i).optString("animeId"));
                     if (raw == null) continue;
                     core.EpisodeTitles parsed = new core.EpisodeTitles(name, raw);
-                    if (parsed.titled > most) {
-                        best = parsed.episodes;
-                        most = parsed.titled;
+                    if (parsed.titled == 0) continue;
+                    if (best == null || parsed.titled > best.titled
+                            || (parsed.titled == best.titled && parsed.ordered && !best.ordered)) {
+                        best = parsed;
                     }
                 } catch (Exception ignored) {
                     // 单个平台详情失败时，后续候选仍可能有完整标题。
                 }
             }
-            if (most > 0) break;
+            if (best != null) break;
         }
-        return new JSONObject().put("ok", available).put("hasTitles", most > 0).put("episodes", best);
+        return new JSONObject().put("ok", available).put("hasTitles", best != null)
+                .put("episodes", best == null ? new JSONArray() : best.episodes);
     }
 
     private static String fetchDanmakuByProtocol(String host, String name, int episode, int year,

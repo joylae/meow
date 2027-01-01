@@ -1021,6 +1021,8 @@ async function loadHome(retry = 0, silent = false) {
         ? want
         : firstRealTid(classes.value)
       if (isBiliSite.value && activeTid.value === 'favorite') void ensureFavFilters()
+      // 从详情返回时只刷新筛选定义，避免用首屏覆盖滚动到的后续页。
+      if (silent && page.value > 1 && listCategoryKey === homeCategoryCacheKey(siteAtStart, activeTid.value, activeFilters.value)) return
       await fillFirstScreen(silent, retry)
     } else if (h.list?.length) {
       /*
@@ -2079,7 +2081,6 @@ watch(
         {{ c.type_name }}
       </button>
     </div>
-    <!-- 筛选胶囊：默认最多 2 行、每行最多 8 项，超出走「更多筛选」弹框；每行独立横滑（方案 1） -->
     <div
       v-if="filterGroups.length"
       class="-mx-6 mb-3 flex flex-col gap-1.5 px-6 max-sm:-mx-3 max-sm:mb-2 max-sm:px-3"

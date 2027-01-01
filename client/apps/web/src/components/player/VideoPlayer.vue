@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import EpisodeLabel from '@/components/EpisodeLabel.vue'
 import type { Episode } from '@/api/types'
-import { episodeText } from '@/utils/episodeTitles'
+import { episodeChoices, episodeText } from '@/utils/episodeTitles'
 import { useRemoteControls } from '@/stores/webRemote'
 import { useWebVod } from './webVod'
 import { isBigScreenLandscape, isLandscapeViewport, showPlayerBackButton } from '@/compat/deviceForm'
@@ -4406,9 +4406,7 @@ function goBackFromPlayer() {
 if (!props.feedMode) useRemoteControls({
   choices: () => props.episodes?.length ? {
     list: '选集',
-    items: props.episodes.map((ep, i) => ({
-      key: ep.url, label: episodeText(ep), pick: () => gotoEp(i),
-    })),
+    items: episodeChoices(props.episodes, (_, i) => gotoEp(i)),
   } : undefined,
   media: () => ({
     kind: 'video', title: heading.value || '点播', playing: playing.value,
@@ -8421,7 +8419,7 @@ type Panel = 'ep' | 'line' | 'dm' | 'more' | 'help'
  */
 function toggleHelp(ev?: Event) {
   const next = !showHelp.value
-  if (next) anchorTo('help', ev)
+  if (next) anchorTo('help', ev?.currentTarget as Element | null)
   openPanel(next ? 'help' : null)
 }
 
@@ -8598,9 +8596,8 @@ function rootFontSize(): number {
   }
 }
 
-function anchorTo(target: Panel, ev?: Event) {
+function anchorTo(target: Panel, btn?: Element | null) {
   const wrapEl = wrap.value
-  const btn = (ev?.currentTarget as HTMLElement | null) || null
   if (!wrapEl) return
   const pad = 8
   const host = wrapEl.getBoundingClientRect()
@@ -8632,9 +8629,17 @@ function togglePanel(target: Panel, ev?: Event) {
     openPanel(null)
     return
   }
-  anchorTo(target, ev)
+  anchorTo(target, ev?.currentTarget as Element | null)
   openPanel(target)
 }
+watch(titled, () => {
+  if (!showEpPanel.value) return
+  anchorTo('ep', wrap.value?.querySelector('[title="选集"]'))
+  const focused = wrap.value?.querySelector<HTMLElement>('[data-panel="ep"] button.meow-tv-focus, [data-panel="ep"] button:focus')
+  if (focused) scrollIntoViewInScroller(focused, true)
+  else centerCurrentEp()
+}, { flush: 'post' })
+
 function toggleEpPanel(ev?: Event) {
   togglePanel('ep', ev)
 }
@@ -13617,7 +13622,6 @@ defineExpose({
       </p>
     </div>
 
-    <!-- 选集面板：与线路面板同位同宽，左下角弹出 -->
     <div
       v-if="showEpPanel"
       data-panel="ep"

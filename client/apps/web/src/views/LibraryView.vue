@@ -16,7 +16,7 @@
  */
 import { useRemoteControls } from '@/stores/webRemote'
 import EpisodeLabel from '@/components/EpisodeLabel.vue'
-import { episodeText, fileEpisode, useEpisodeTitles } from '@/utils/episodeTitles'
+import { episodeChoices, episodeText, fileEpisode, useEpisodeTitles } from '@/utils/episodeTitles'
 import DoubanComments from '@/components/DoubanComments.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -989,12 +989,10 @@ useRemoteControls({
     if (!g || tab.value === 'cache') return
     return {
       list: g.title,
-      items: displayEpisodes.value.map((ep, i) => ({
-        key: ep.url, label: episodeText(ep), pick: () => {
-          activeEp.value = ep.url
-          void playOrTranscode(g.files[i])
-        },
-      })),
+      items: episodeChoices(displayEpisodes.value, (ep, i) => {
+        activeEp.value = ep.url
+        void playOrTranscode(g.files[i])
+      }),
     }
   },
 })

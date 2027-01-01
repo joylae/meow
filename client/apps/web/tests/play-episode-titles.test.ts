@@ -24,21 +24,25 @@ it('历史直达第 3 集可先续播，标题仅补进选集，历史、换线�
     history: createMemoryHistory(),
     routes: [{ path: '/play/:site', name: 'play', component: PlayView }],
   })
+  let query: URLSearchParams | undefined
   let finish!: (r: Response) => void
   const pending = new Promise<Response>(resolve => { finish = resolve })
   const first = ['第1集$a', '第2集$b', '第3集$c'].join('#')
   vi.stubGlobal('fetch', async (url: string) => {
     const path = new URL(url, 'http://localhost').pathname
     if (path === '/api/Demo/detail') return Response.json({ list: [{
-      vod_name: '测试剧', vod_id: 'test', vod_play_from: '一$$$二', vod_play_url: first + '$$$第1集$x#第2集$y#第3集$z',
+      vod_name: '测试剧', vod_year: '2024', vod_id: 'test', vod_play_from: '一$$$二', vod_play_url: first + '$$$第1集$x#第2集$y#第3集$z',
     }] })
     if (path === '/api/Demo/play') return Response.json({ url: 'https://movie.test/demo.mp4', parse: 0 })
-    if (path === '/api/episodes/titles') return pending
+    if (path === '/api/episodes/titles') {
+      query = new URL(url, 'http://localhost').searchParams
+      return pending
+    }
     return Response.json({})
   })
   pushHistory({ site: 'Demo', vod_id: 'test', ep: '第3集', ep_at: Date.now(), pos: 70, dur: 1800, ep_url: 'c', flag: '一' })
   await router.push({ name: 'play', params: { site: 'Demo' }, query: {
-    vod: 'test', id: 'c', ep: '第3集', name: '测试剧', flag: '一', year: '2024',
+    vod: 'test', id: 'c', ep: '第3集', name: '测试剧', flag: '一',
   } })
   const view = mount({ template: '<router-view />' }, {
     global: { plugins: [pinia, router], stubs: { VideoPlayer: player } },
@@ -48,7 +52,8 @@ it('历史直达第 3 集可先续播，标题仅补进选集，历史、换线�
   expect(media.props('src')).toContain('demo.mp4')
   expect(media.props('currentIndex')).toBe(2)
   media.vm.$emit('loaded', { duration: 1800 })
-  expect(seekTo).toHaveBeenCalled()
+  expect(seekTo).toHaveBeenCalledWith(70)
+  expect(query?.get('year')).toBe('2024')
   expect(media.props('episodes')[2].title).toBeUndefined()
   finish(Response.json({ ok: true, hasTitles: true, episodes: [
     { kind: 'main', ep: 3, part: '', label: '第3集', title: '重逢' },
@@ -60,5 +65,5 @@ it('历史直达第 3 集可先续播，标题仅补进选集，历史、换线�
   expect(listHistory()[0]).toMatchObject({ ep: '第3集', ep_url: 'c', pos: 103 })
   media.vm.$emit('line', '二')
   await flushPromises()
-  expect(router.currentRoute.value.query).toMatchObject({ flag: '二', ep: '第3集', id: 'z' })
+  expect(router.currentRoute.value.query).toMatchObject({ flag: '二', ep: '第3集', id: 'z', year: '2024' })
 })

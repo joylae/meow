@@ -54,9 +54,10 @@ async function library(names: string[], bound = true) {
 describe('片库影片详情层', () => {
   it('从文件名保留副标题且播放仍用文件路径', async () => {
     const first = 'S01E01.冒险的结束.2160p.WEB-DL.mkv'
-    const { view, router } = await library([first, 'S01E02.回家.mkv'])
+    const { view, router } = await library([first, 'S01E02.回家-GROUP.mkv'])
     const choice = view.findAll('button').find(b => b.text().includes('冒险的结束'))!
     expect(choice.text()).not.toContain('2160p')
+    expect(view.text()).not.toContain('-GROUP')
     await choice.trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query).toMatchObject({ ep: '第1集', file: '旅途/' + first })

@@ -21,7 +21,7 @@ public final class DoubanSelfTest {
             c.setRequestProperty("Content-Type", "application/json");
             try (var out = c.getOutputStream()) { out.write(body.toString().getBytes(UTF_8)); }
         }
-        try (var in = c.getInputStream()) {
+        try (var in = c.getResponseCode() == 405 ? c.getErrorStream() : c.getInputStream()) {
             return new JSONObject(new String(in.readAllBytes(), UTF_8));
         } finally {
             c.disconnect();
@@ -34,6 +34,12 @@ public final class DoubanSelfTest {
     }
 
     private static String upstream(String path) {
+        if (path.startsWith("/api/v2/search/anime") && path.contains("旅途")) {
+            return "{animes:[{animeId:4,animeTitle:'旅途(2024)【综艺】from 360'},"
+                    + "{animeId:5,animeTitle:'旅途(2024)【综艺】from tencent'}]}";
+        }
+        if (path.endsWith("bangumi/4")) return "{bangumi:{episodes:[{episodeTitle:'第1期上：首发'},{episodeTitle:'先导片：引子'}]}}";
+        if (path.endsWith("bangumi/5")) return "{bangumi:{episodes:[{episodeTitle:'先导片：引子'},{episodeTitle:'第1期上：首发'}]}}";
         if (path.startsWith("/api/v2/search/anime")) {
             return "{animes:[{animeId:1,animeTitle:'庆余年 第二季(2024)【电视剧】from 360'},"
                     + "{animeId:2,animeTitle:'庆余年 第二季(2024)【电视剧】from tencent'},"
@@ -43,7 +49,7 @@ public final class DoubanSelfTest {
         if (path.endsWith("bangumi/2")) {
             return "{bangumi:{episodes:[{episodeTitle:'【qq】 庆余年第二季 第1集 范闲死讯传遍全城'},"
                     + "{episodeTitle:'【qq】 EP02：闯宫'},{episodeTitle:'【qq】 特别加更：幕后'},"
-                    + "{episodeTitle:'【qq】 第1期上纯享·单人剪辑'}]}}";
+                    + "{episodeTitle:'【qq】 第1期上纯享·单人剪辑'},{episodeTitle:'【qq】 第1期超前彩蛋：幕后'}]}}";
         }
         if (path.startsWith("/j/subject_suggest")) {
             return "[{title:'无关电影',year:'2024',id:'5000'},"
@@ -114,6 +120,10 @@ public final class DoubanSelfTest {
     }
 
     private static void comments() throws Exception {
+        for (String path : List.of("/api/douban/comments", "/api/episodes/titles")) {
+            JSONObject error = request(path, new JSONObject());
+            assert error.getInt("code") == -1 && !error.getString("msg").isEmpty();
+        }
         String url = "/api/douban/comments?";
         JSONObject result = request(url + "id=8888", null);
         JSONObject row = result.getJSONArray("comments").getJSONObject(0);
@@ -141,16 +151,19 @@ public final class DoubanSelfTest {
         JSONArray eps = result.getJSONArray("episodes");
         JSONObject wrongYear = request(url.replace("year=2024", "year=2012"), null);
         assert !wrongYear.getBoolean("hasTitles") && wrongYear.getJSONArray("episodes").length() == 0;
-        assert result.getBoolean("hasTitles") && eps.length() == 4 : result;
+        assert result.getBoolean("hasTitles") && eps.length() == 5 : result;
         assert eps.getJSONObject(0).getString("title").equals("范闲死讯传遍全城") : result;
         assert eps.getJSONObject(0).getInt("ep") == 1;
         assert eps.getJSONObject(1).getString("title").equals("闯宫");
         assert eps.getJSONObject(2).getString("kind").equals("extra");
         assert eps.getJSONObject(3).getString("kind").equals("extra");
+        assert eps.getJSONObject(4).getString("kind").equals("extra");
         assert calls.stream().noneMatch(p -> p.contains("bangumi/3"));
         int before = calls.size();
         request(url, null);
         assert calls.size() == before;
+        JSONObject show = request("/api/episodes/titles?name=" + URLEncoder.encode("旅途", UTF_8) + "&year=2024&count=2", null);
+        assert show.getJSONArray("episodes").getJSONObject(0).getString("kind").equals("pilot") : show;
     }
 
     private static void remote() throws Exception {
@@ -170,6 +183,7 @@ public final class DoubanSelfTest {
 
     public static void main(String[] args) {
         try {
+            if (!DoubanSelfTest.class.desiredAssertionStatus()) throw new IllegalStateException("请使用 java -ea 启用断言");
             HttpServer stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             String local = "http://127.0.0.1:" + stub.getAddress().getPort();
             stub.createContext("/", ex -> {
@@ -189,7 +203,11 @@ public final class DoubanSelfTest {
                     return openConnection(u);
                 }
             });
-            Path data = Files.createTempDirectory("douban-test");
+            Path root = Path.of("").toAbsolutePath();
+            while (root != null && !Files.isDirectory(root.resolve("server/host/src/shared"))) root = root.getParent();
+            if (root == null) throw new IllegalStateException("请在猫窝仓库内运行");
+            Path work = root.resolve("tmp/" + java.time.LocalDate.now() + "-douban");
+            Path data = Files.createTempDirectory(Files.createDirectories(work), "douban-test");
             Files.writeString(data.resolve("policy.json"), new JSONObject().put("danmakuApi", local).toString());
             int port;
             try (ServerSocket s = new ServerSocket(0)) { port = s.getLocalPort(); }
