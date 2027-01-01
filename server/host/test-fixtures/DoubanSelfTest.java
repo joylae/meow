@@ -63,6 +63,18 @@ public final class DoubanSelfTest {
             if (path.contains("&start=0&")) return "{total:2,items:[{id:'6100'}]}";
             return "{total:2,items:[{id:'6101'}]}";
         }
+        if (path.contains("tags=电视剧,家庭")) {
+            int year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
+            String mainland = "card_subtitle:'" + year + " / 中国大陆 / 家庭',";
+            String recent = mainland + "year:'" + year + "',";
+            return "{total:6,items:["
+                    + "{" + recent + "id:'1',title:'无评分无平台',vendor_count:0,rating:{value:0},pic:{normal:'x'}},"
+                    + "{" + mainland + "id:'2',title:'有评分',vendor_count:0,rating:{value:8.1},pic:{normal:'x'}},"
+                    + "{" + recent + "id:'3',title:'有平台',vendor_count:1,pic:{normal:'x'}},"
+                    + "{year:'" + (year-2) + "',card_subtitle:'中国大陆 / 家庭',id:'4',title:'老剧',vendor_count:0,pic:{normal:'x'}},"
+                    + "{year:'" + year + "',card_subtitle:'日本 / 家庭',id:'5',title:'日剧',vendor_count:0,pic:{normal:'x'}},"
+                    + "{card_subtitle:'" + (year-1) + " / 中国大陆 / 家庭',id:'6',title:'去年无平台',vendor_count:0,pic:{normal:'x'}}]}";
+        }
         if (path.contains("tags=电视剧,古装")) {
             if (path.contains("&start=0&")) return "{total:5,items:[{id:'6100',title:'短剧',pic:{normal:'s'}},"
                     + "{id:'6101',title:'短剧二',pic:{normal:'s'}}]}";
@@ -144,6 +156,11 @@ public final class DoubanSelfTest {
         assert costume.getInt("total") == 2 && costume.getInt("pagecount") == 1 : costume;
         assert costume.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("6200");
         assert costume.getJSONArray("list").getJSONObject(1).getString("vod_id").equals("6201");
+        JSONArray family = category("tv", 1, new JSONObject().put("genre", "家庭")).getJSONArray("list");
+        assert family.length() == 4 : family;
+        for (int i = 0; i < family.length(); i++) {
+            assert family.getJSONObject(i).getString("vod_id").equals(String.valueOf(i + 2)) : family;
+        }
         JSONObject shortPage = category("short", 1, new JSONObject());
         assert shortPage.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("6100");
         String shorts = calls.get(calls.size()-1);

@@ -189,6 +189,7 @@ public final class DoubanSource implements NativeSource {
     private static String tvCategory(String path, String shortPath, int page) throws Exception {
         Set<String> seen = new HashSet<>();
         JSONArray list = new JSONArray();
+        int currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
         int kept = 0, start = 0, shortStart = 0, shortTotal = Integer.MAX_VALUE;
         while (true) {
             // 部分短剧没有「短片」类型。按同样的筛选和排序比对 ID，避免首屏拉完整个短剧片单。
@@ -206,7 +207,7 @@ public final class DoubanSource implements NativeSource {
             JSONArray items = data.getJSONArray("items");
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
-                if (item == null || markedShort(item)) continue;
+                if (item == null || excludeFromTv(item, currentYear)) continue;
                 JSONObject vod = toItem(item);
                 if (vod == null || !seen.add(vod.getString("vod_id"))) continue;
                 if (kept / PAGE_SIZE == page - 1) list.put(vod);
@@ -219,7 +220,7 @@ public final class DoubanSource implements NativeSource {
         }
     }
 
-    private static boolean markedShort(JSONObject item) {
+    private static boolean excludeFromTv(JSONObject item, int currentYear) {
         String subtitle = item.optString("card_subtitle");
         if (subtitle.contains("短片") || subtitle.contains("短剧")) return true;
         JSONArray tags = item.optJSONArray("tags");
@@ -227,7 +228,12 @@ public final class DoubanSource implements NativeSource {
             JSONObject tag = tags.optJSONObject(i);
             if (tag != null && tag.optString("name").contains("短剧")) return true;
         }
-        return false;
+        // 大陆新剧中有未标类型的短剧，豆瓣尚无评分和播放平台时先从电视剧隐藏。
+        if (!subtitle.contains("中国大陆") || score(item) > 0 || item.optInt("vendor_count") > 0
+                || item.optBoolean("has_linewatch")) return false;
+        int year = item.optInt("year");
+        if (year == 0) year = parseInt(yearOf(subtitle), 0);
+        return year == currentYear || year == currentYear - 1;
     }
 
     private static String recommend(String tid, JSONObject f) throws Exception {
