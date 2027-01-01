@@ -59,6 +59,29 @@ public final class DoubanSelfTest {
             return "{total:26,interests:[{id:'55',user:{name:'阿青',avatar:'https://test/avatar'},"
                     + "rating:{value:4},vote_count:18,create_time:'2026-01-01',comment:'看完了'}]}";
         }
+        if (path.contains("tags=短剧,古装")) {
+            if (path.contains("&start=0&")) return "{total:2,items:[{id:'6100'}]}";
+            return "{total:2,items:[{id:'6101'}]}";
+        }
+        if (path.contains("tags=电视剧,古装")) {
+            if (path.contains("&start=0&")) return "{total:5,items:[{id:'6100',title:'短剧',pic:{normal:'s'}},"
+                    + "{id:'6101',title:'短剧二',pic:{normal:'s'}}]}";
+            return "{total:5,items:[{id:'6200',title:'长剧',pic:{normal:'s'}},"
+                    + "{id:'6200',title:'长剧',pic:{normal:'s'}},{id:'6201',title:'长剧二',pic:{normal:'s'}}]}";
+        }
+        if (path.contains("tags=短剧")) {
+            return "{total:1,items:[{id:'6100',title:'没有类型标记',pic:{normal:'s'}}]}";
+        }
+        if (path.contains("tags=电视剧")) {
+            StringBuilder items = new StringBuilder();
+            for (int i = 0; i < 22; i++) {
+                items.append(",{id:'").append(7000 + i).append("',title:'剧集',pic:{normal:'x'}}");
+            }
+            return "{total:25,items:[{id:'6100',title:'没有类型标记',pic:{normal:'s'}},"
+                    + "{id:'6101',title:'微剧',card_subtitle:'2026 / 中国大陆 / 爱情 短片',pic:{normal:'s'}},"
+                    + "{id:'6102',title:'有标签',tags:[{name:'豆瓣评分最高大陆微短剧'}],pic:{normal:'s'}}"
+                    + items + "]}";
+        }
         return "{total:42,items:[{id:'8888',title:'剧名',pic:{normal:'https://test/1.jpg'}},"
                 + "{id:'film_genre_31',type:'chart',title:'高分电影榜',pic:{normal:'x'}},{id:'9',title:'无海报'},{id:'8',title:'广告',type:'ad',pic:{normal:'x'}}]}";
     }
@@ -66,8 +89,9 @@ public final class DoubanSelfTest {
     private static void discovery() throws Exception {
         JSONObject home = request("/api/Douban/home", null);
         JSONArray tabs = home.getJSONArray("class");
-        assert tabs.length() == 5 : tabs;
-        String[] names = {"电视剧", "电影", "综艺", "动漫", "榜单"};
+        String[] names = {"电视剧", "电影", "综艺", "动漫", "短剧", "榜单"};
+        assert tabs.length() == names.length : tabs;
+        assert tabs.getJSONObject(4).getString("type_id").equals("short");
         for (int i = 0; i < names.length; i++) {
             assert tabs.getJSONObject(i).getString("type_name").equals(names[i]);
         }
@@ -85,7 +109,7 @@ public final class DoubanSelfTest {
             assert result.getInt("pagecount") == 3;
             assert calls.get(calls.size()-1).contains("/subject_collection/" + ids[i] + "/items?start=20&count=20");
         }
-        for (String id : List.of("tv_hot", "show_hot", "movie_hot", "hot_gaia", "tv_all", "movie_all")) {
+        for (String id : List.of("tv_hot", "show_hot", "movie_hot", "hot_gaia", "movie_all")) {
             assert category(id, 1, new JSONObject()).getJSONArray("list").length() == 1;
         }
         int before = calls.size();
@@ -96,20 +120,40 @@ public final class DoubanSelfTest {
 
     private static void filters() throws Exception {
         JSONObject f = request("/api/Douban/home", null).getJSONObject("filters");
-        for (String id : List.of("tv", "anime", "movie", "show")) {
+        for (String id : List.of("tv", "short", "anime", "movie", "show")) {
             JSONArray groups = f.getJSONArray(id);
             assert groups.length() == 4;
             assert groups.getJSONObject(3).getJSONArray("value").getJSONObject(0).getString("v").isEmpty();
         }
         JSONObject want = new JSONObject().put("genre", "悬疑").put("region", "韩国").put("year", "2025").put("sort", "S");
-        category("tv", 1, want);
+        JSONObject first = category("tv", 1, want);
+        assert first.getInt("total") == 22 && first.getInt("pagecount") == 2 : first;
+        assert first.getJSONArray("list").length() == 20;
+        assert first.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("7000");
         String tv = calls.get(calls.size()-1);
         assert tv.contains("/tv/recommend") && tv.contains("tags=电视剧,悬疑,韩国,2025") && tv.contains("sort=S") : tv;
         assert tv.contains("\"形式\":\"悬疑\"") && tv.contains("\"地区\":\"韩国\"");
         int n = calls.size();
-        category("tv", 1, want);
+        JSONObject second = category("tv_all", 2, want);
+        assert second.getJSONArray("list").length() == 2;
+        assert second.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("7020");
+        assert calls.size() == n;
         category("tv", 1, want.put("year", "2024"));
-        assert calls.size() == n + 1;
+        assert calls.size() == n + 2;
+        JSONObject costume = category("tv", 1, new JSONObject().put("genre", "古装"));
+        assert costume.getInt("total") == 2 && costume.getInt("pagecount") == 1 : costume;
+        assert costume.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("6200");
+        assert costume.getJSONArray("list").getJSONObject(1).getString("vod_id").equals("6201");
+        JSONObject shortPage = category("short", 1, new JSONObject());
+        assert shortPage.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("6100");
+        String shorts = calls.get(calls.size()-1);
+        assert shorts.contains("/tv/recommend?sort=U") && shorts.contains("tags=短剧&start=0") : shorts;
+        category("short", 2, new JSONObject().put("genre", "爱情").put("region", "中国大陆")
+                .put("year", "2026").put("sort", "S"));
+        String filtered = calls.get(calls.size()-1);
+        assert filtered.contains("/tv/recommend?sort=S") && filtered.contains("\"类型\":\"电视剧\"")
+                && filtered.contains("\"形式\":\"短剧\"") && filtered.contains("\"地区\":\"中国大陆\"")
+                && filtered.contains("tags=短剧,爱情,中国大陆,2026&start=20&count=20") : filtered;
         category("anime", 1, new JSONObject().put("genre", "奇幻").put("region", "日本"));
         String anime = calls.get(calls.size()-1);
         assert anime.contains("tags=动画,奇幻,日本") && anime.contains("sort=U") && anime.contains("\"形式\":\"动画\"");

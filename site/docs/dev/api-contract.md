@@ -325,7 +325,9 @@ POST /api/{site}/{action}
 响应字段完全由 spider 决定：`{"page":1,"pagecount":11,"limit":20,"total":219,"list":[…]}`。
 **后端不做分页推算**：spider 不给 `pagecount`，响应里就没有；前端不能靠它以外的字段猜下一页。
 
-豆瓣原生源依次返回 `tv`、`movie`、`show`、`anime`、`rank`。前四个频道接受 `genre`、`region`、`year`、`sort` 组合，榜单只用 `list`。默认值均为空字符串。提交选项的 `v`，例如高分优先用 `S`，新片榜用 `movie_hot`。
+豆瓣原生源依次返回 `tv`、`movie`、`show`、`anime`、`short`（短剧）、`rank`。除榜单只用 `list` 外，其余频道都接受 `genre`、`region`、`year`、`sort` 组合。默认值均为空字符串。提交选项的 `v`，例如高分优先用 `S`，新片榜用 `movie_hot`。
+
+`tv` 和旧入口 `tv_all` 按相同筛选条件排除短剧条目 ID 和带短剧标记的作品，再按每页 20 部分页。尚未读取全部推荐时，`total` 和 `pagecount` 是上限。
 
 ### 3.4 `detail`
 

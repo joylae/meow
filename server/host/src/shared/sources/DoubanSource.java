@@ -4,8 +4,10 @@ import core.Scrape;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 豆瓣（原生实现，**不依赖 spider.jar**）。
@@ -41,12 +43,13 @@ public final class DoubanSource implements NativeSource {
             "https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html";
 
     private static final int PAGE_SIZE = 20;
+    private static final int TV_BATCH_SIZE = 3 * PAGE_SIZE;
     private static final long TTL_MS = 10 * 60 * 1000L;
     /** 失败缓存：只挡"同一个 tab 连点几次"这种重复失败，不长期掩盖源站恢复 */
     private static final long FAIL_TTL_MS = 60 * 1000L;
 
     private static final String[][] TABS = {
-            {"tv", "电视剧"}, {"movie", "电影"}, {"show", "综艺"}, {"anime", "动漫"}, {"rank", "榜单"}
+            {"tv", "电视剧"}, {"movie", "电影"}, {"show", "综艺"}, {"anime", "动漫"}, {"short", "短剧"}, {"rank", "榜单"}
     };
     private static final String[][] RANKS = {
             {"tv_real_time_hotest", "实时热门剧集"}, {"movie_real_time_hotest", "实时热门电影"},
@@ -153,9 +156,11 @@ public final class DoubanSource implements NativeSource {
         int p = Math.max(1, parseInt(page, 1));
         int start = (p - 1) * PAGE_SIZE;
         String path;
-        if ("tv".equals(tid) || "show".equals(tid) || "anime".equals(tid) || "movie".equals(tid)) {
+        if ("tv".equals(tid) || "movie".equals(tid) || "show".equals(tid) || "anime".equals(tid) || "short".equals(tid)) {
             try {
-                path = recommend(tid, filters == null ? new JSONObject() : filters);
+                if (filters == null) filters = new JSONObject();
+                path = recommend(tid, filters);
+                if ("tv".equals(tid)) return tvCategory(path, recommend("short", filters), p);
             } catch (Exception e) {
                 return toCategory("", p);
             }
@@ -176,9 +181,58 @@ public final class DoubanSource implements NativeSource {
         return toCategory(fetch("c:" + path + p, url), p);
     }
 
+    private static JSONObject tvBatch(String path, int start) throws Exception {
+        String query = path + "start=" + start + "&count=" + TV_BATCH_SIZE;
+        return new JSONObject(fetch("batch:" + query, API + query + "&" + KEY));
+    }
+
+    private static String tvCategory(String path, String shortPath, int page) throws Exception {
+        Set<String> seen = new HashSet<>();
+        JSONArray list = new JSONArray();
+        int kept = 0, start = 0, shortStart = 0, shortTotal = Integer.MAX_VALUE;
+        while (true) {
+            // 部分短剧没有「短片」类型。按同样的筛选和排序比对 ID，避免首屏拉完整个短剧片单。
+            while (shortStart < shortTotal && shortStart < start + TV_BATCH_SIZE) {
+                JSONObject shorts = tvBatch(shortPath, shortStart);
+                JSONArray rows = shorts.getJSONArray("items");
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row != null) seen.add(row.optString("id"));
+                }
+                shortStart += rows.length();
+                shortTotal = rows.length() == 0 ? 0 : shorts.optInt("total");
+            }
+            JSONObject data = tvBatch(path, start);
+            JSONArray items = data.getJSONArray("items");
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null || markedShort(item)) continue;
+                JSONObject vod = toItem(item);
+                if (vod == null || !seen.add(vod.getString("vod_id"))) continue;
+                if (kept / PAGE_SIZE == page - 1) list.put(vod);
+                kept++;
+            }
+            start += items.length();
+            int remaining = data.optInt("total") - start;
+            if (items.length() == 0 || remaining <= 0) return categoryResult(list, page, kept);
+            if (kept > (long) page * PAGE_SIZE) return categoryResult(list, page, kept + remaining);
+        }
+    }
+
+    private static boolean markedShort(JSONObject item) {
+        String subtitle = item.optString("card_subtitle");
+        if (subtitle.contains("短片") || subtitle.contains("短剧")) return true;
+        JSONArray tags = item.optJSONArray("tags");
+        for (int i = 0; tags != null && i < tags.length(); i++) {
+            JSONObject tag = tags.optJSONObject(i);
+            if (tag != null && tag.optString("name").contains("短剧")) return true;
+        }
+        return false;
+    }
+
     private static String recommend(String tid, JSONObject f) throws Exception {
         boolean movie = "movie".equals(tid);
-        boolean anime = "anime".equals(tid);
+        String fixedForm = "anime".equals(tid) ? "动画" : "short".equals(tid) ? "短剧" : "";
         String genre = f.optString("genre", "").trim();
         String region = f.optString("region", "").trim();
         String sort = f.optString("sort", "");
@@ -186,11 +240,11 @@ public final class DoubanSource implements NativeSource {
         JSONObject selected = new JSONObject();
         String type = movie ? "" : "show".equals(tid) ? "综艺" : "电视剧";
         if (!movie) selected.put("类型", type);
-        if (anime) selected.put("形式", "动画");
+        if (!fixedForm.isEmpty()) selected.put("形式", fixedForm);
         else if (!genre.isEmpty()) selected.put(movie ? "类型" : "形式", genre);
         if (!region.isEmpty()) selected.put("地区", region);
         // 仅设置类别时，按年份查电视剧仍会混入综艺。
-        StringBuilder tags = new StringBuilder(anime ? "动画" : type);
+        StringBuilder tags = new StringBuilder(fixedForm.isEmpty() ? type : fixedForm);
         for (String tag : new String[]{genre, region, f.optString("year", "").trim()}) {
             if (tag.isEmpty()) continue;
             if (tags.length() > 0) tags.append(',');
@@ -351,6 +405,10 @@ public final class DoubanSource implements NativeSource {
             }
         } catch (Throwable ignored) {
         }
+        return categoryResult(list, p, total);
+    }
+
+    private static String categoryResult(JSONArray list, int p, int total) {
         try {
             JSONObject out = new JSONObject();
             out.put("page", p);
