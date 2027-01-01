@@ -72,6 +72,12 @@ beforeEach(() => {
       if (q.get('id') === '55555') return Response.json({ ok: true, comments: [], total: 0 })
       if (q.get('year') === '1998' || (q.get('id') === '44444' && q.get('page') === '2')) return Response.json({ ok: false, comments: [] })
       const page = Number(q.get('page'))
+      if (q.get('id') === '66666') {
+        const ids = [['1', '2'], ['2'], ['1', '3', '3', '4']][page - 1]
+        return Response.json({ ok: true, total: 44, comments: ids.map(id => ({
+          id, uname: '观众' + id, content: '好看', votes: page,
+        })) })
+      }
       return Response.json({ ok: true, total: 21, comments: [{
         id: String(page), uname: '阿青', rating: 4, votes: 12, avatar: 'https://test/a.png',
         content: q.get('sort') + '第' + page + '页' + '好看'.repeat(100) + '完结',
@@ -144,6 +150,21 @@ describe('豆瓣短评', () => {
     await button('加载更多评论').trigger('click')
     await flushPromises()
     expect(commentQueries.map(q => q.get('page'))).toEqual(['1', '2', '2'])
+  })
+
+  it('热门短评按 ID 保留首次出现的顺序，整页重复后仍能继续翻页', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const { view, button } = await open('Douban', '66666')
+    const panel = view.get('[aria-label="豆瓣短评"]')
+    await button('加载更多评论').trigger('click')
+    await flushPromises()
+    expect(panel.findAll('article')).toHaveLength(2)
+    await button('加载更多评论').trigger('click')
+    await flushPromises()
+    expect(commentQueries.map(q => q.get('page'))).toEqual(['1', '2', '3'])
+    expect(panel.findAll('article strong').map(el => el.text())).toEqual(['观众1', '观众2', '观众3', '观众4'])
+    expect(panel.get('article').text()).toContain('1 有用')
+    expect(panel.text()).not.toContain('加载更多评论')
   })
 
   it('接近底部才加载热门短评，不显示排序按钮，展开和翻页保留已读内容', async () => {

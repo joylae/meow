@@ -16,6 +16,7 @@ interface ShortComment {
 const props = defineProps<{ id?: string; title?: string; year?: string | number; lib?: string; direct?: boolean }>()
 const sentinel = ref<HTMLElement>()
 const comments = ref<ShortComment[]>([])
+const seenIds = new Set<string>()
 const total = ref(0)
 const page = ref(0)
 const expanded = ref<Record<string, boolean>>({})
@@ -42,7 +43,11 @@ async function load() {
     subject = result.subjectId || subject
     page.value = next
     total.value = result.total
-    comments.value.push(...result.comments)
+    for (const comment of result.comments) {
+      if (comment.id && seenIds.has(comment.id)) continue
+      seenIds.add(comment.id)
+      comments.value.push(comment)
+    }
   } catch {
     // 短评源可能限流，保留翻页前的可读内容。
   } finally {
