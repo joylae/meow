@@ -14,6 +14,10 @@
  *
  * 缓存与片库用页签分开（原先是上下堆叠，缓存列表把片库挤到屏幕外）。
  */
+import { useRemoteControls } from '@/stores/webRemote'
+import EpisodeLabel from '@/components/EpisodeLabel.vue'
+import { episodeText, fileEpisode, useEpisodeTitles } from '@/utils/episodeTitles'
+import DoubanComments from '@/components/DoubanComments.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiBase, backendIsLocal } from '@/api'
@@ -282,6 +286,11 @@ watch([dirs, groups], () => {
  *   表现为"另一个库的片子挂了这个库的海报"。
  */
 const posters = ref<Record<string, string>>({})
+const subjects = ref<Record<string, string>>({})
+const activeSubject = computed(() => {
+  const g = activeGroup.value
+  return g ? subjects.value[posterKey(currentLib.value, scrapeTitleOf(g), g.year)] : ''
+})
 
 /**
  * 海报映射跨挂载持久化（2026-11-30 性能批）。
@@ -573,8 +582,11 @@ async function runScrape(
   const next = { ...posters.value }
   items.forEach((m, i) => {
     const w = wanted[i]
-    if (!w || !m.poster) return
-    next[posterKey(lib, w.title, w.year)] = posterUrl(m.poster, 'm')
+    if (!w) return
+    const key = posterKey(lib, w.title, w.year)
+    if (m.ok && m.id && !subjects.value[key]) subjects.value[key] = m.id
+    if (!m.poster) return
+    next[key] = posterUrl(m.poster, 'm')
   })
   posters.value = next
   // TV 壳：把这批海报顺手存进应用私有目录，后端不可达时兜底（见 doMirror）。
@@ -959,10 +971,38 @@ const libEpPage = ref(0)
 const libEpPages = computed(() =>
   Math.max(1, Math.ceil((activeGroup.value?.files.length || 0) / LIB_EP_PAGE_SIZE)),
 )
+const seriesTitle = computed(() => activeGroup.value
+  ? libraryDanmakuTitle(scrapeTitleOf(activeGroup.value) || activeGroup.value.title, trail.value.map(t => t.name))
+  : '')
+const displayEpisodes = useEpisodeTitles(
+  () => activeGroup.value?.files.map(f => ({
+    ...fileEpisode(libraryEpisodeLabel(f), f.path, f.name, seriesTitle.value),
+    ...(f.hls ? { hls: true } : {}),
+  })) || [],
+  () => seriesTitle.value,
+  () => activeGroup.value?.year,
+)
+const titled = computed(() => displayEpisodes.value.some(ep => ep.title))
+useRemoteControls({
+  choices: () => {
+    const g = activeGroup.value
+    if (!g || tab.value === 'cache') return
+    return {
+      list: g.title,
+      items: displayEpisodes.value.map((ep, i) => ({
+        key: ep.url, label: episodeText(ep), pick: () => {
+          activeEp.value = ep.url
+          void playOrTranscode(g.files[i])
+        },
+      })),
+    }
+  },
+})
+
 const libEpSlice = computed(() => {
   const files = activeGroup.value?.files || []
   const start = libEpPage.value * LIB_EP_PAGE_SIZE
-  return files.slice(start, start + LIB_EP_PAGE_SIZE)
+  return files.slice(start, start + LIB_EP_PAGE_SIZE).map((f, i) => ({ ...f, display: displayEpisodes.value[start + i] }))
 })
 watch(activeGroup, () => {
   libEpPage.value = 0
@@ -986,6 +1026,7 @@ async function rescrapeGroup(g: TitleGroup, lib = currentLib.value) {
     // 刮削名（不是卡片名）：`教父 第1部` 要重搜「教父」，否则又会搜成《封神第一部》
     const want = scrapeTitleOf(g)
     const m = await scrapeOne(want, g.year, true, lib)
+    if (m.ok && m.id) subjects.value[posterKey(lib, want, g.year)] = m.id
     if (m.ok && m.poster) {
       posters.value = {
         ...posters.value,
@@ -1028,6 +1069,7 @@ async function unbindGroup(g: TitleGroup, lib = currentLib.value) {
     const ok = await unbindScrape(want, g.year, lib)
     const next = { ...posters.value }
     delete next[posterKey(lib, want, g.year)]
+    if (ok) delete subjects.value[posterKey(lib, want, g.year)]
     posters.value = next
     scrapeMsgOk.value = ok
     // 解除后清掉"这个位置刮过了"的记录，否则再进同一目录不会重刮
@@ -1109,6 +1151,7 @@ function closeMatch() {
 function onManualPicked(meta: ScrapedMeta, candidate: ScrapeCandidate) {
   const t = matchTarget.value
   if (!t) return
+  if (t.kind === 'group' && meta.id) subjects.value[posterKey(t.lib, t.bindTitle, t.bindYear)] = meta.id
   const pic = meta.poster ? posterUrl(meta.poster, 'm') : ''
   if (pic) {
     const key =
@@ -1524,11 +1567,11 @@ function play(filePath: string, hls = false) {
     direct: u,
   }
   if (g) {
-    const showTitle = libraryDanmakuTitle(scrapeTitleOf(g) || g.title, trail.value.map((t) => t.name))
-    query.name = showTitle
+    query.name = seriesTitle.value
+    if (g.year) query.year = String(g.year)
     const cur = g.files.find((x) => x.path === filePath)
     if (cur) query.ep = libraryEpisodeLabel(cur)
-    query.list = JSON.stringify(g.files.map((x) => ({ name: libraryEpisodeLabel(x), url: x.path, ...(x.hls ? { hls: true } : {}) })))
+    query.list = JSON.stringify(displayEpisodes.value)
     /*
      * 片库也要进历史/续播（2026-11-23）：
      *   · vod = `库id|剧目录`，作为这部片稳定的历史键（file 只是单集坐标）
@@ -1991,7 +2034,10 @@ onBeforeUnmount(() => {
           ★ 不给 tabindex / data-tv-scroll：同 DetailView，加了会变成焦点停靠点。
         -->
         <div class="mt-3 max-h-[52vh] overflow-y-auto pb-2 pr-1">
-          <div class="grid grid-cols-4 gap-2 max-sm:gap-1.5 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10">
+          <div
+            class="grid gap-2 max-sm:gap-1.5"
+            :class="titled ? 'grid-cols-1 sm:grid-cols-2 landscape:grid-cols-2 lg:grid-cols-3' : 'grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10'"
+          >
             <button
               v-for="f in libEpSlice"
               :key="f.path"
@@ -2001,17 +2047,25 @@ onBeforeUnmount(() => {
                   ? 'bg-accent/20 text-accent'
                   : 'bg-card text-ink-2 hover:bg-accent/20 hover:text-accent'
               "
-              :title="f.name + (looksHeavy(f.name) ? '（疑似大编码，播不了会自动转码）' : '') + ' — 长按/右键可下载'"
+              :title="(titled ? episodeText(f.display) : f.name) + (looksHeavy(f.name) ? '（疑似大编码，播不了会自动转码）' : '') + ' — 长按/右键可下载'"
               @click="((activeEp = f.path), haptic(8), playOrTranscode(f))"
               @contextmenu.prevent="downloadFile(f)"
             >
-              {{ episodeLabel(f) }}
+              <EpisodeLabel v-if="titled" :episode="f.display" />
+              <template v-else>{{ episodeLabel(f) }}</template>
               <span v-if="transcoding[f.path]" class="mt-0.5 block truncate text-[10px] text-accent">
                 {{ transcoding[f.path] }}
               </span>
             </button>
           </div>
         </div>
+        <DoubanComments
+          :key="posterKey(currentLib, scrapeTitleOf(activeGroup), activeGroup.year) + '|' + activeSubject"
+          :id="activeSubject"
+          :lib="currentLib"
+          :title="scrapeTitleOf(activeGroup)"
+          :year="activeGroup.year"
+        />
       </template>
 
       <!-- ────────── 搜索结果 ────────── -->

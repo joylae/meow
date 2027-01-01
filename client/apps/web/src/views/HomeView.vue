@@ -57,8 +57,7 @@ const filterGroups = computed<FilterGroup[]>(() => {
   if (!tid) return []
   return allFilters.value[tid] || []
 })
-/** 首页筛选默认只铺 2 行，每行最多 8 个选项；超出收进「更多筛选」弹框（方案 1）。 */
-const FILTER_INLINE_ROWS = 2
+const FILTER_INLINE_ROWS = 4
 const FILTER_INLINE_OPTIONS = 8
 const visibleFilterGroups = computed(() => filterGroups.value.slice(0, FILTER_INLINE_ROWS))
 const hiddenFilterGroupCount = computed(() =>

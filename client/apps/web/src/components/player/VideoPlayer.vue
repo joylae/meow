@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import EpisodeLabel from '@/components/EpisodeLabel.vue'
+import type { Episode } from '@/api/types'
+import { episodeText } from '@/utils/episodeTitles'
 import { useRemoteControls } from '@/stores/webRemote'
 import { useWebVod } from './webVod'
 import { isBigScreenLandscape, isLandscapeViewport, showPlayerBackButton } from '@/compat/deviceForm'
@@ -277,7 +280,7 @@ const props = withDefaults(defineProps<{
    */
   mutedFallback?: boolean
   /** 同线路剧集列表，用于上一集/下一集/选集 */
-  episodes?: Array<{ name: string; url: string }>
+  episodes?: Episode[]
   /** 短剧沉浸模式：触屏上下滑切上一集/下一集（否则保持左右分区调亮度/音量） */
   shortSwipe?: boolean
   /**
@@ -502,6 +505,14 @@ const emit = defineEmits<{
 const canSwitch = computed(
   () => (props.episodes?.length ?? 0) > 1 && (props.currentIndex ?? -1) >= 0,
 )
+const titled = computed(() => props.episodes?.some(ep => ep.title))
+const heading = computed(() => {
+  const ep = props.episodes?.[props.currentIndex ?? -1]
+  const title = props.title || ''
+  if (!ep?.title) return title
+  const suffix = ' · ' + ep.name
+  return title.endsWith(suffix) ? title.slice(0, -ep.name.length) + episodeText(ep) : title + ' · ' + ep.title
+})
 const hasPrev = computed(() => canSwitch.value && (props.currentIndex ?? 0) > 0)
 const hasNext = computed(
   () => canSwitch.value && (props.currentIndex ?? 0) < (props.episodes?.length ?? 0) - 1,
@@ -4393,8 +4404,14 @@ function goBackFromPlayer() {
 }
 
 if (!props.feedMode) useRemoteControls({
+  choices: () => props.episodes?.length ? {
+    list: '选集',
+    items: props.episodes.map((ep, i) => ({
+      key: ep.url, label: episodeText(ep), pick: () => gotoEp(i),
+    })),
+  } : undefined,
   media: () => ({
-    kind: 'video', title: props.title || '点播', playing: playing.value,
+    kind: 'video', title: heading.value || '点播', playing: playing.value,
     position: currentTime.value, duration: duration.value,
     volume: muted.value ? 0 : Math.round(volume.value * 100),
   }),
@@ -8589,7 +8606,8 @@ function anchorTo(target: Panel, ev?: Event) {
   const host = wrapEl.getBoundingClientRect()
   // 拿不到按钮（例如从「更多」菜单里间接打开弹幕设置）就退回右侧对齐
   const btnRect = btn?.getBoundingClientRect()
-  const width = Math.min(PANEL_REM[target] * rootFontSize(), host.width - pad * 2)
+  const rem = target === 'ep' && titled.value ? 32 : PANEL_REM[target]
+  const width = Math.min(rem * rootFontSize(), host.width - pad * 2)
   let left: number
   if (btnRect) {
     // 默认：面板左边缘对齐按钮左边缘
@@ -11937,7 +11955,7 @@ defineExpose({
         @pointerdown="beginWindowDrag"
         @dblclick="toggleMaximizeOnDblClick"
       >
-        <div class="truncate text-[14px] font-medium sm:text-[15px]">{{ title }}</div>
+        <div class="truncate text-[14px] font-medium sm:text-[15px]" :title="heading">{{ heading }}</div>
         <!--
           副标题提到 ink-2（白 72%）而不是 ink-3（白 55%）：顶栏这行压在
           视频画面上，亮场景下 55% 白算出来只有 ≈1.9:1（2026-11-24 实报
@@ -13603,7 +13621,8 @@ defineExpose({
     <div
       v-if="showEpPanel"
       data-panel="ep"
-      class="absolute bottom-20 z-40 flex max-h-[calc(100%-6rem)] w-[22rem] max-w-[calc(100%-1rem)] flex-col rounded-xl border border-white/10 bg-black/80 p-3 text-ink backdrop-blur-md"
+      :class="titled ? 'w-[32rem]' : 'w-[22rem]'"
+      class="absolute bottom-20 z-40 flex max-h-[calc(100%-6rem)] max-w-[calc(100%-1rem)] flex-col rounded-xl border border-white/10 bg-black/80 p-3 text-ink backdrop-blur-md"
       :style="panelStyle('ep')"
       data-tv-scope
       @click.stop
@@ -13616,18 +13635,20 @@ defineExpose({
         <button class="hit-44 grid h-9 w-9 place-items-center text-ink-3 hover:text-ink" @click="showEpPanel = false">✕</button>
       </div>
       <div
-        class="grid min-h-0 flex-1 auto-rows-min grid-cols-5 gap-1.5 overflow-y-auto"
+        class="grid min-h-0 flex-1 auto-rows-min gap-1.5 overflow-y-auto"
+        :class="titled ? 'grid-cols-1' : 'grid-cols-5'"
       >
         <button
           v-for="(ep, i) in episodes"
           :key="i"
-          class="relative min-h-11 truncate rounded-md px-1 text-[12px] transition"
-          :class="epCellClass(i)"
+          class="relative min-h-11 rounded-md text-[12px] transition"
+          :class="[epCellClass(i), titled ? 'px-3 py-2' : 'truncate px-1']"
           :aria-current="i === currentIndex ? 'true' : undefined"
-          :title="isNewEpIdx(i) ? `${ep.name} · 自上次看新增` : ep.name"
+          :title="episodeText(ep) + (isNewEpIdx(i) ? ' · 自上次看新增' : '')"
           @click="gotoEp(i)"
         >
-          {{ ep.name }}
+          <EpisodeLabel v-if="titled" :episode="ep" full />
+          <template v-else>{{ ep.name }}</template>
           <!--
             新集红点：对齐主题色（--color-accent 走 token，换肤跟着变）。
             不用 bg-hot —— hot 是写死的告警红，"有新集"不是错误，

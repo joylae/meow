@@ -1,3 +1,4 @@
+import { controlMedia, screenState } from '@/stores/webRemote'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import VideoPlayer from '../src/components/player/VideoPlayer.vue'
@@ -31,6 +32,25 @@ function fakeMedia(wrapper: ReturnType<typeof mountPlayer>, duration = 2400) {
 }
 
 describe('VideoPlayer 契约', () => {
+  it('显示当前标题，抽屉和手机都可以从 46 集中直选', async () => {
+    const episodes = Array.from({ length: 46 }, (_, i) => ({ name: '第' + (i + 1) + '集', title: '旅途' + (i + 1), url: 'v' + i }))
+    const w = mountPlayer({ title: '测试剧 · 第1集', episodes, currentIndex: 0 })
+    try {
+      expect(w.text()).toContain('测试剧 · 第1集 · 旅途1')
+      await w.get('[title="选集"]').trigger('click')
+      const button = w.get('[title="第33集 · 旅途33"]')
+      expect(button.text()).toContain('旅途33')
+      await button.trigger('click')
+      const list = screenState().choices!
+      expect(list).toHaveLength(46)
+      expect(list[45].label).toBe('第46集 · 旅途46')
+      controlMedia('pick', list[45].id)
+      expect(w.emitted('switch')).toEqual([[32], [45]])
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('暴露 seekTo / getTime / restart', () => {
     const w = mountPlayer()
     const vm = w.vm as any

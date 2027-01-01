@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import EpisodeLabel from '@/components/EpisodeLabel.vue'
+import { episodeText, useEpisodeTitles } from '@/utils/episodeTitles'
+import DoubanComments from '@/components/DoubanComments.vue'
 import { useRemoteControls } from '@/stores/webRemote'
 import { useRating } from '@/utils/rating'
 import { isScoreRemarks } from '@/utils/remarks'
@@ -180,6 +183,11 @@ const isBiliSite = computed(() => {
   const s = store.sites.find((x) => x.key === site)
   const api = String(s?.api || '')
   return api.startsWith('bili:') || api === 'builtin:bili'
+})
+const showDoubanComments = computed(() => {
+  const api = store.sites.find(s => s.key === site)?.api || ''
+  return !isBiliSite.value && site !== '红果' && api !== 'builtin:hongguo'
+    && !/^(live|dyn):/.test(site) && !/^(live|dyn):/.test(id)
 })
 const commentsRef = ref<BiliReply[]>([])
 const commentsTotal = ref(0)
@@ -1611,7 +1619,7 @@ function play(ep: { name: string; url: string }) {
       // 只喂弹幕打分，不参与别的判断；源站没给就传空串。
       year: item.value?.vod_year || '',
       // 把整条线路的剧集带过去，播放页据此自动连播
-      list: JSON.stringify(line?.episodes || []),
+      list: JSON.stringify(displayEpisodes.value),
     },
   })
 }
@@ -1619,8 +1627,8 @@ function play(ep: { name: string; url: string }) {
 useRemoteControls({
   choices: () => ({
     list: item.value?.vod_name || '选集',
-    items: (lines.value[activeLine.value]?.episodes || []).slice(0, 32).map(ep => ({
-      key: ep.url, label: ep.name, pick: () => play(ep),
+    items: displayEpisodes.value.map(ep => ({
+      key: ep.url, label: episodeText(ep), pick: () => play(ep),
     })),
   }),
 })
@@ -2000,9 +2008,14 @@ const epRange = computed(() => {
   return { start, end: Math.min(start + EP_PAGE_SIZE, epCount.value) }
 })
 /** 当前分段里的剧集 */
+const displayEpisodes = useEpisodeTitles(
+  () => lines.value[activeLine.value]?.episodes || [],
+  () => item.value?.vod_name || '',
+  () => item.value?.vod_year,
+)
+const titled = computed(() => displayEpisodes.value.some(ep => ep.title))
 const epSlice = computed(() => {
-  const all = lines.value[activeLine.value]?.episodes || []
-  return all.slice(epRange.value.start, epRange.value.end)
+  return displayEpisodes.value.slice(epRange.value.start, epRange.value.end)
 })
 
 /**
@@ -2685,24 +2698,24 @@ onBeforeUnmount(() => {
             <div
               class="grid gap-2 max-sm:gap-1.5"
               :class="
-                epLongNames
+                titled ? 'grid-cols-1 sm:grid-cols-2 landscape:grid-cols-2 lg:grid-cols-3' : epLongNames
                   ? /* 老内核（Chrome 66）不认 CSS min()/calc() 的网格轨道，inline style 会被丢弃；
                        横屏至少两列靠这个类兜底，新内核的 inline style 再把它细化到 2~6 列 */
                     'landscape:grid-cols-2'
                   : 'grid-cols-3 max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8'
               "
-              :style="epGridStyle"
+              :style="titled ? undefined : epGridStyle"
             >
               <button
                 v-for="(ep, epIdx) in epSlice"
                 :key="ep.name + ep.url"
                 class="relative rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
-                :title="isNewEp(epRange.start + epIdx) ? `${ep.name} · 自上次看新增` : ep.name"
+                :title="episodeText(ep) + (isNewEp(epRange.start + epIdx) ? ' · 自上次看新增' : '')"
                 @click="haptic(8); play(ep)"
                 @focus="revealEpLabel"
               >
-                <!-- 长集名不截断：格子按最宽自适应；仍放不下时可横滚，聚焦自动居中 -->
-                <span class="ep-label no-scrollbar block overflow-x-auto whitespace-nowrap">{{ ep.name }}</span>
+                <EpisodeLabel v-if="titled" :episode="ep" />
+                <span v-else class="ep-label no-scrollbar block overflow-x-auto whitespace-nowrap">{{ ep.name }}</span>
                 <!-- 新集数红点：格子小（一行 8 个），点比角标省地方 -->
                 <span
                   v-if="isNewEp(epRange.start + epIdx)"
@@ -3633,6 +3646,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+      <DoubanComments v-if="site === 'Douban'" :id="id.replace(/^msearch:/, '')" direct />
+      <DoubanComments v-else-if="showDoubanComments && item" :title="item.vod_name" :year="item.vod_year" />
     </template>
   </div>
 

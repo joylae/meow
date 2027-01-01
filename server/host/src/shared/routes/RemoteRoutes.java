@@ -46,7 +46,9 @@ public final class RemoteRoutes {
         }
         JSONObject body;
         try {
-            body = new JSONObject(Api.read(ex.getRequestBody(), 32 * 1024));
+            // 大屏同步整季选集和中文分集标题，普通遥控指令仍使用小请求上限。
+            int limit = "/api/remote/poll".equals(path) ? 512 * 1024 : 32 * 1024;
+            body = new JSONObject(Api.read(ex.getRequestBody(), limit));
         } catch (IOException e) {
             Api.sendError(ex, 413, "遥控请求过大");
             return;
@@ -105,7 +107,7 @@ public final class RemoteRoutes {
                 if (r.phone == null && r.id == null) return ok.put("paired", false);
                 r.seen = now;
                 JSONObject state = body.optJSONObject("state");
-                if (state != null && state.toString().length() <= 16000) r.state = state;
+                if (state != null) r.state = state;
                 long ack = body.optLong("ack", 0);
                 // 轮询响应可能丢失。收到大屏确认才移除，断线前的按键不能在重连时补发。
                 while (!r.commands.isEmpty()) {

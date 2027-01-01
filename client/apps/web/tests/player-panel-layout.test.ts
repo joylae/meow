@@ -25,7 +25,7 @@ describe('选集面板：行高不能被压扁', () => {
   it('grid 用 auto-rows-min（min-content 兜住行高，压缩改滚动）', () => {
     const gridLine = src
       .split(String.fromCharCode(10))
-      .find((l) => l.includes('grid-cols-5') && l.includes('overflow-y-auto')) || ''
+      .find((l) => l.includes('auto-rows-min') && l.includes('overflow-y-auto')) || ''
     expect(gridLine).toContain('auto-rows-min')
     // min-h-0 + flex-1 必须保留：面板 max-h 生效时把剩余高度给 grid
     expect(gridLine).toContain('min-h-0')
@@ -55,7 +55,8 @@ describe('面板收边：宽度必须与模板同单位（rem）', () => {
     // 模板里对应的宽度类必须还在（对不上就说明有人改了宽度忘了改常量）
     // ★ 不能写 min()：Chrome 66（投影仪）不支持 CSS min()，整条声明会被丢弃
     //   → 宽度回到 auto、右侧溢出。w + max-w 等价且是老特性。
-    expect(src).toContain('w-[22rem] max-w-[calc(100%-1rem)]')
+    expect(src).toContain("titled ? 'w-[32rem]' : 'w-[22rem]'")
+    expect(src).toContain("target === 'ep' && titled.value ? 32 : PANEL_REM[target]")
     expect(src).toContain('w-[19rem] max-w-[calc(100%-1rem)]')
     expect(src).toContain('w-44')
     expect(src).toContain('w-[20rem]')

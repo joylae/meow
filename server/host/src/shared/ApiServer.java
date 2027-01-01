@@ -2963,6 +2963,28 @@ public class ApiServer {
                 return;
             }
             // 刮削：按片名补海报/年份/豆瓣 id
+            if ("/api/douban/comments".equals(path) || "/api/episodes/titles".equals(path)) {
+                if (!"GET".equals(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"ok\":false}");
+                    return;
+                }
+                Map<String, String> q = query(ex);
+                if ("/api/episodes/titles".equals(path)) {
+                    sendJson(ex, 200, episodeTitles(q).toString());
+                    return;
+                }
+                String id = trimToEmpty(q.get("id"));
+                String title = trimToEmpty(q.get("title"));
+                if (!id.matches("[0-9]{4,12}") && !title.isEmpty()) {
+                    String year = trimToEmpty(q.get("year"));
+                    JSONObject meta = core.Scrape.lookup(q.get("lib"), title,
+                            year.matches("[0-9]{4}") ? Integer.parseInt(year) : 0, false);
+                    if (meta.optBoolean("ok")) id = meta.optString("id", "");
+                }
+                int page = Math.max(1, Math.min(50, parseIntSafe(q.get("page"), 1)));
+                sendJson(ex, 200, sources.DoubanSource.comments(id, q.get("sort"), page).toString());
+                return;
+            }
             if ("/api/scrape/search".equals(path)) {
                 handleScrapeSearch(ex);
                 return;
@@ -18753,6 +18775,99 @@ public class ApiServer {
         }
     }
 
+    private static JSONArray searchAnime(String host, String name, int year) throws Exception {
+        String aKey = "an|" + host + "|" + name + "|y" + year;
+        JSONArray animes = null;
+        String aCached = DM_ANIME_CACHE.get(aKey);
+        if (aCached != null) {
+            try {
+                animes = new JSONArray(aCached);
+            } catch (Exception ignored) {
+                animes = null;
+            }
+        }
+        if (animes == null || animes.length() == 0) {
+            animes = null;
+            for (String kw : keywordVariants(name)) {
+                String u = host + "/api/v2/search/anime?keyword=" + URLEncoder.encode(kw, "UTF-8");
+                String find = fetchDanmakuAggText(host, u, 12_000);
+                if (find == null || !find.trim().startsWith("{")) continue;
+                JSONArray a = new JSONObject(find).optJSONArray("animes");
+                if (a == null || a.length() == 0) continue;
+                animes = a;
+                break;
+            }
+            if (animes != null && animes.length() > 0) {
+                DM_ANIME_CACHE.put(aKey, animes.toString(), 30 * 60_000L);
+            }
+        }
+        return animes;
+    }
+
+    private static JSONArray bangumiEpisodes(String host, String animeId) throws Exception {
+        String bKey = "bg|" + host + "|" + animeId;
+        String bg = DM_BANGUMI_CACHE.get(bKey);
+        if (bg == null) {
+            bg = fetchDanmakuAggText(host, host + "/api/v2/bangumi/" + URLEncoder.encode(animeId, "UTF-8"),
+                    12_000);
+            if (bg == null) return null;
+            DM_BANGUMI_CACHE.put(bKey, bg, 30 * 60_000L);
+        }
+        JSONObject bo = new JSONObject(bg).optJSONObject("bangumi");
+        if (bo == null) return null;
+        return bo.optJSONArray("episodes");
+    }
+
+    private static JSONObject episodeTitles(Map<String, String> q) throws Exception {
+        String name = trimToEmpty(q.get("name"));
+        int year = parseIntSafe(q.get("year"), 0);
+        int count = parseIntSafe(q.get("count"), 0);
+        JSONArray best = new JSONArray();
+        int most = 0;
+        boolean available = false;
+        for (String host : danmakuHosts()) {
+            if (name.isEmpty() || !isCustomDanmakuHost(host) || isDanmakuTemplate(host)) continue;
+            JSONArray candidates;
+            try {
+                candidates = searchAnime(host, name, year);
+                available = true;
+            } catch (Exception unavailable) {
+                continue;
+            }
+            if (candidates == null) continue;
+            List<JSONObject> matches = new ArrayList<>();
+            for (int i = 0; i < candidates.length(); i++) {
+                JSONObject o = candidates.optJSONObject(i);
+                if (o == null || o.optString("animeId").isEmpty()) continue;
+                String title = animeTitleOf(o);
+                int gotYear = parseYearOf(title);
+                if (gotYear == 0) gotYear = parseYearOf(o.optString("startDate"));
+                if (core.DanmakuRank.isKnownWrongYear(gotYear, year)
+                        || core.DanmakuRank.titleTier(name, title) != 0
+                        || core.DanmakuRank.isDerivativeCandidate(name, title, title)
+                        || core.DanmakuRank.extractSeasonNo(name) != core.DanmakuRank.extractSeasonNo(title)) continue;
+                matches.add(o);
+            }
+            matches.sort((a, b) -> Integer.compare(danmakuCandidateScore(name, b, count, year),
+                    danmakuCandidateScore(name, a, count, year)));
+            for (int i = 0; i < Math.min(4, matches.size()); i++) {
+                try {
+                    JSONArray raw = bangumiEpisodes(host, matches.get(i).optString("animeId"));
+                    if (raw == null) continue;
+                    core.EpisodeTitles parsed = new core.EpisodeTitles(name, raw);
+                    if (parsed.titled > most) {
+                        best = parsed.episodes;
+                        most = parsed.titled;
+                    }
+                } catch (Exception ignored) {
+                    // 单个平台详情失败时，后续候选仍可能有完整标题。
+                }
+            }
+            if (most > 0) break;
+        }
+        return new JSONObject().put("ok", available).put("hasTitles", most > 0).put("episodes", best);
+    }
+
     private static String fetchDanmakuByProtocol(String host, String name, int episode, int year,
             String part) {
         return fetchDanmakuByProtocol(host, name, episode, year, part, null);
@@ -18761,33 +18876,7 @@ public class ApiServer {
     private static String fetchDanmakuByProtocol(String host, String name, int episode, int year,
             String part, DmPick pick) {
         try {
-            // 1) 搜动画，关键词做几种归一化后逐个试（去括号年份 / 去第N季 / 去括号内容）
-            //    命中结果缓存 30 分钟：同一部剧切集时省掉这次请求（见 DM_ANIME_CACHE 注释）
-            String aKey = "an|" + host + "|" + name + "|y" + year;
-            JSONArray animes = null;
-            String aCached = DM_ANIME_CACHE.get(aKey);
-            if (aCached != null) {
-                try {
-                    animes = new JSONArray(aCached);
-                } catch (Exception ignored) {
-                    animes = null;
-                }
-            }
-            if (animes == null || animes.length() == 0) {
-                animes = null;
-                for (String kw : keywordVariants(name)) {
-                    String u = host + "/api/v2/search/anime?keyword=" + URLEncoder.encode(kw, "UTF-8");
-                    String find = fetchDanmakuAggText(host, u, 12_000);
-                    if (find == null || !find.trim().startsWith("{")) continue;
-                    JSONArray a = new JSONObject(find).optJSONArray("animes");
-                    if (a == null || a.length() == 0) continue;
-                    animes = a;
-                    break;
-                }
-                if (animes != null && animes.length() > 0) {
-                    DM_ANIME_CACHE.put(aKey, animes.toString(), 30 * 60_000L);
-                }
-            }
+            JSONArray animes = searchAnime(host, name, year);
             if (animes == null) return null;
 
             /*
@@ -18878,19 +18967,7 @@ public class ApiServer {
     /** 取某部番的某一集弹幕（弹弹play 三段的后两段）。 */
     private static String fetchDanmakuForAnime(String host, String animeId, int episode, String part) {
         try {
-            // bangumi（episodes 列表）同样缓存：它对同一 animeId 是稳定的，
-            // 缓存后切集只需打 comment 一次，避免撞 danmu_api 的 3 次/分钟限流。
-            String bKey = "bg|" + host + "|" + animeId;
-            String bg = DM_BANGUMI_CACHE.get(bKey);
-            if (bg == null) {
-                bg = fetchDanmakuAggText(host, host + "/api/v2/bangumi/" + URLEncoder.encode(animeId, "UTF-8"),
-                        12_000);
-                if (bg == null) return null;
-                DM_BANGUMI_CACHE.put(bKey, bg, 30 * 60_000L);
-            }
-            JSONObject bo = new JSONObject(bg).optJSONObject("bangumi");
-            if (bo == null) return null;
-            JSONArray eps = bo.optJSONArray("episodes");
+            JSONArray eps = bangumiEpisodes(host, animeId);
             if (eps == null || eps.length() == 0) return null;
             /*
              * ★ 不能把越界集号夹到最后一集（2026-11-27 修）。

@@ -111,8 +111,8 @@ describe('首页筛选快照与切源隔离', () => {
 })
 
 describe('首页筛选收纳（方案 1）', () => {
-  it('默认最多 2 行、每行最多 8 项，额外项走更多筛选弹框', () => {
-    expect(view).toContain('const FILTER_INLINE_ROWS = 2')
+  it('默认最多 4 行、每行最多 8 项，额外项走更多筛选弹框', () => {
+    expect(view).toContain('const FILTER_INLINE_ROWS = 4')
     expect(view).toContain('const FILTER_INLINE_OPTIONS = 8')
     expect(view).toContain('filterGroups.value.slice(0, FILTER_INLINE_ROWS)')
     expect(view).toContain('g.value.slice(0, FILTER_INLINE_OPTIONS)')

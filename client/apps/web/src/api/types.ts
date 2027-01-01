@@ -208,6 +208,8 @@ export interface PlayLine {
 export interface Episode {
   name: string
   url: string
+  title?: string
+  badge?: string
 }
 
 /** 聚合搜索里的一个来源 */

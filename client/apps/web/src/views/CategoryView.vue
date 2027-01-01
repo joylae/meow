@@ -136,7 +136,10 @@ async function loadClasses(silent = false) {
   }
 }
 
+let generation = 0
 async function loadFirst(silent = false) {
+  const current = ++generation
+  loadingMore.value = false
   if (!site.value || !activeTid.value) return
   if (!silent) {
     loading.value = true
@@ -147,6 +150,7 @@ async function loadFirst(silent = false) {
   }
   try {
     const r = await fetchCategory(site.value, activeTid.value, 1, filterValues.value)
+    if (current !== generation) return
     const got = r.list || []
     // 静默刷新拿到空（源抖动）不要清掉旧片单
     if (silent && !got.length) return
@@ -163,20 +167,22 @@ async function loadFirst(silent = false) {
     }
     catSave()
   } catch (e: any) {
-    if (!silent) {
+    if (current === generation && !silent) {
       error.value = showSourceErrorToast(e, { fallback: '加载分类失败，请稍后重试' })
     }
   } finally {
-    loading.value = false
+    if (current === generation) loading.value = false
   }
 }
 
 async function loadMore() {
   if (loading.value || loadingMore.value || !hasMore.value) return
+  const current = generation
   loadingMore.value = true
   const next = page.value + 1
   try {
     const r = await fetchCategory(site.value, activeTid.value, next, filterValues.value)
+    if (current !== generation) return
     const got = r.list || []
     // 去重：部分源翻页会重复返回上一页内容（首页同款处理）
     const seen = new Set(list.value.map((x) => x.vod_id))
@@ -185,11 +191,13 @@ async function loadMore() {
     pagecount.value = Number(r.pagecount || 0)
     catSave()
   } catch (e: any) {
-    error.value = showSourceErrorToast(e, { fallback: '加载更多失败，请稍后重试' })
+    if (current === generation) error.value = showSourceErrorToast(e, { fallback: '加载更多失败，请稍后重试' })
   } finally {
-    loadingMore.value = false
-    await nextTick()
-    if (needsFill()) loadMore()
+    if (current === generation) {
+      loadingMore.value = false
+      await nextTick()
+      if (needsFill()) loadMore()
+    }
   }
 }
 
@@ -237,7 +245,7 @@ onMounted(async () => {
   // 有上次现场就先铺（返回体感），再静默刷新
   const had = catRestore()
   await loadClasses(had)
-  await loadFirst(had)
+  if (!had || page.value <= 1) await loadFirst(had)
   await nextTick()
   if (needsFill()) loadMore()
 })
@@ -295,10 +303,6 @@ watch(site, async () => {
       </button>
     </div>
 
-    <!--
-      筛选条（2026-11-30）：每组一行横滑胶囊，首项「全部」= 清空该组。
-      只有源真的返回 filters 才渲染（豆瓣等无筛选的源整块不出现）。
-    -->
     <div v-if="filterGroups.length" class="mt-3 space-y-1.5">
       <div v-for="g in filterGroups" :key="g.key" class="flex items-center gap-2">
         <span class="w-10 shrink-0 text-[11px] text-ink-3">{{ g.name }}</span>
@@ -306,6 +310,8 @@ watch(site, async () => {
           class="no-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-0.5 [mask-image:linear-gradient(to_right,#000_90%,transparent)]"
         >
           <button
+            v-if="g.value[0]?.v !== ''"
+            :aria-pressed="!filterValues[g.key]"
             type="button"
             class="shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition"
             :class="
@@ -320,10 +326,11 @@ watch(site, async () => {
           <button
             v-for="o in g.value"
             :key="o.v"
+            :aria-pressed="(filterValues[g.key] || '') === o.v"
             type="button"
             class="shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition"
             :class="
-              filterValues[g.key] === o.v
+              (filterValues[g.key] || '') === o.v
                 ? 'border-accent bg-accent/15 font-medium text-accent'
                 : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
             "

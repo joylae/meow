@@ -1,3 +1,4 @@
+import { controlMedia, screenState } from '@/stores/webRemote'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -32,6 +33,7 @@ const details: Record<string, VodItem> = {
 let groups: ReturnType<typeof group>[]
 let done: boolean
 let requests: string[]
+let commentQueries: URLSearchParams[]
 
 beforeEach(() => {
   localStorage.clear()
@@ -39,6 +41,7 @@ beforeEach(() => {
   groups = [group('Real', 'real1'), group('Later', 'later')]
   done = true
   requests = []
+  commentQueries = []
   vi.stubGlobal('fetch', async (url: string) => {
     const path = new URL(url, 'http://localhost').pathname
     requests.push(path)
@@ -47,6 +50,28 @@ beforeEach(() => {
       if (site === 'Failed') throw new Error('超时')
       const v = details[site]
       return Response.json({ list: v ? [v] : [] })
+    }
+    if (path === '/api/episodes/titles') {
+      const name = new URL(url, 'http://localhost').searchParams.get('name')
+      if (name === '综艺') return Response.json({ ok: true, hasTitles: true, episodes: [
+        { kind: 'pilot', ep: 0, part: '上', label: '先导片上', title: '开场' },
+        { kind: 'pilot', ep: 0, part: '下', label: '先导片下', title: '相识' },
+        { kind: 'extra', ep: 1, part: '', label: '花絮', title: '幕后' },
+        { kind: 'main', ep: 1, part: '上', label: '第1期上', title: '出发' },
+        { kind: 'main', ep: 1, part: '下', label: '第1期下', title: '到达' },
+      ] })
+      return Response.json({ ok: false, episodes: [] })
+    }
+    if (path === '/api/douban/comments') {
+      const q = new URL(url, 'http://localhost').searchParams
+      commentQueries.push(q)
+      if (q.get('id') === '55555') return Response.json({ ok: true, comments: [], total: 0 })
+      if (q.get('year') === '1998' || (q.get('id') === '44444' && q.get('sort') === 'latest')) return Response.json({ ok: false, comments: [] })
+      const page = Number(q.get('page'))
+      return Response.json({ ok: true, total: 21, comments: [{
+        id: String(page), uname: '阿青', rating: 4, votes: 12, avatar: 'https://test/a.png',
+        content: q.get('sort') + '第' + page + '页' + '好看'.repeat(100) + '完结',
+      }] })
     }
     if (path === '/api/douban/credits') return Response.json({ genre: '剧情' })
     if (path === '/api/search') return Response.json({ taskId: 'test' })
@@ -64,6 +89,7 @@ async function open(site = 'Douban', id = douban.vod_id) {
   useAppStore(pinia).sites = [
     { key: 'Douban', name: '豆瓣', api: 'builtin:douban' },
     { key: 'Real', name: '干饭', api: 'csp_Real' },
+    { key: 'bili', name: '哔哩哔哩', api: 'builtin:bili' },
   ]
   const router = createRouter({
     history: createMemoryHistory(),
@@ -81,6 +107,121 @@ async function open(site = 'Douban', id = douban.vod_id) {
   const button = (text: string) => view.findAll('button').find(b => b.text().includes(text))!
   return { view, router, button }
 }
+
+describe('豆瓣短评', () => {
+  it('普通点播按片名和年份反查，未命中不显示面板', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const { view } = await open('Old', 'old')
+    expect(commentQueries[0].get('title')).toBe(playable.vod_name)
+    expect(commentQueries[0].get('year')).toBe('1998')
+    expect(view.text()).not.toContain('豆瓣短评')
+  })
+
+  it('豆瓣条目零短评时显示空状态', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const { view } = await open('Douban', '55555')
+    expect(view.text()).toContain('暂无短评')
+  })
+
+  it('B 站保留原评论区，不反查豆瓣', async () => {
+    details.bili = { ...playable, vod_id: 'bili:video:123' }
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const { view } = await open('bili', 'bili:video:123')
+    expect(view.text()).toContain('评论')
+    expect(commentQueries).toHaveLength(0)
+  })
+
+  it('最新短评不可用时保留热门内容，提示本次切换未生效', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const { view, button } = await open('Douban', '44444')
+    await button('最新').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('hot第1页')
+    expect(button('热门').attributes('aria-pressed')).toBe('true')
+    expect(view.text()).toContain('最新短评暂不可用')
+  })
+
+  it('接近底部才查询当前条目，可展开、翻页、切换最新', async () => {
+    let enter!: () => void
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(cb: IntersectionObserverCallback) {
+        enter = () => cb([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      observe() {}
+      disconnect() {}
+    })
+    const { view, button } = await open()
+    expect(commentQueries).toHaveLength(0)
+    enter()
+    await flushPromises()
+    expect(commentQueries[0].get('id')).toBe('12345')
+    expect(view.text()).toContain('hot第1页')
+    expect(view.text()).not.toContain('完结')
+    expect(view.get('article img').attributes('src')).toContain('/api/proxy/image?')
+    expect(view.get('article').attributes('tabindex')).toBeUndefined()
+    await button('展开全文').trigger('click')
+    expect(view.text()).toContain('完结')
+    await button('加载更多评论').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('hot第2页')
+    await button('最新').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('latest第1页')
+    expect(view.text()).not.toContain('hot第2页')
+  })
+})
+
+describe('分集标题', () => {
+  it('先导片与上下期仅在连续等长时按位置匹配，切线后重新对齐', async () => {
+    details.Show = {
+      ...playable, vod_name: '综艺', vod_play_from: '完整$$$缺集$$$分段',
+      vod_play_url: '第01集$a#第02集$b#第03集$c#第04集$d$$$第01集$x#第02集$y#第03集$z$$$第1期上$i#第1期下$j',
+    }
+    const { view, router, button } = await open('Show', 'show')
+    expect(view.text()).toContain('开场')
+    expect(view.text()).not.toContain('幕后')
+    await button('缺集').trigger('click')
+    await flushPromises()
+    expect(view.text()).not.toContain('开场')
+    expect(view.text()).not.toContain('出发')
+    await button('分段').trigger('click')
+    await flushPromises()
+    await button('到达').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject({ ep: '第1期下', id: 'j' })
+  })
+
+  it('编号断档时即使总数相等，也不按下标贴入先导片标题', async () => {
+    details.Gap = { ...playable, vod_name: '综艺', vod_play_from: '标清', vod_play_url: '第1集$a#第2集$b#第4集$c#第5集$d' }
+    const { view } = await open('Gap', 'gap')
+    expect(requests).toContain('/api/episodes/titles')
+    expect(view.text()).not.toContain('开场')
+    expect(view.text()).not.toContain('出发')
+  })
+
+  it('手机可从详情直接播放第 33 集', async () => {
+    details.Long = { ...playable, vod_play_from: '高清', vod_play_url: Array.from({ length: 46 }, (_, i) =>
+      '第' + (i + 1) + '集 出发$v' + (i + 1)).join('#') }
+    const { router } = await open('Long', 'long')
+    const list = screenState().choices!
+    expect(list).toHaveLength(46)
+    expect(list[32].label).toBe('第33集 · 出发')
+    controlMedia('pick', list[32].id)
+    await flushPromises()
+    expect(router.currentRoute.value.query.id).toBe('v33')
+    expect(JSON.parse(String(router.currentRoute.value.query.list))[32].title).toBe('出发')
+  })
+
+  it('直接展示已有标题，保留播放使用的原名', async () => {
+    details.Named = { ...playable, vod_play_from: '高清', vod_play_url: '第1集 冒险的结束$a#第2集 旅途$b' }
+    const { view, router } = await open('Named', 'named')
+    expect(view.text()).toContain('冒险的结束')
+    expect(requests).not.toContain('/api/episodes/titles')
+    await view.get('[title="第1集 · 冒险的结束"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject({ ep: '第1集 冒险的结束', id: 'a' })
+  })
+})
 
 describe('豆瓣详情自动匹配播放源', () => {
   it('保留豆瓣资料，首个匹配源提供线路、选集、收藏与播放身份', async () => {

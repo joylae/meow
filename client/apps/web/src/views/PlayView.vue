@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { Episode } from '@/api/types'
+import { useEpisodeTitles } from '@/utils/episodeTitles'
 import VideoPlayer from '@/components/player/VideoPlayer.vue'
 import BiliAiSummaryPanel from '@/components/bili/BiliAiSummaryPanel.vue'
 import BiliCommentsPanel from '@/components/bili/BiliCommentsPanel.vue'
@@ -305,7 +307,7 @@ function safeDecode(s: string): string {
 }
 
 /** 同线路的剧集列表，由详情页带过来（JSON），用于自动连播 */
-const playlist = ref<Array<{ name: string; url: string }>>(
+const playlist = ref<Episode[]>(
   parsePlaylist(route.query.list as string | undefined),
 )
 
@@ -314,14 +316,19 @@ const lines = ref<Array<{ name: string; episodes: Array<{ name: string; url: str
 /** 补剧集表时记录当前线路的剧集，切线路后要替换 playlist */
 let linesLoaded = false
 
-function parsePlaylist(raw?: string): Array<{ name: string; url: string }> {
+function parsePlaylist(raw?: string): Episode[] {
   if (!raw) return []
   try {
     const arr = JSON.parse(raw)
     if (!Array.isArray(arr)) return []
     return arr
       .filter((x) => x && typeof x.url === 'string')
-      .map((x) => ({ name: String(x.name ?? ''), url: safeDecode(x.url) }))
+      .map((x) => ({
+        name: String(x.name ?? ''), url: safeDecode(x.url),
+        ...(typeof x.title === 'string' && x.title ? { title: x.title } : {}),
+        ...(typeof x.badge === 'string' && x.badge ? { badge: x.badge } : {}),
+        ...(x.hls ? { hls: true } : {}),
+      }))
   } catch {
     return []
   }
@@ -3189,7 +3196,7 @@ function switchEpisode(i: number) {
         vod: vodId || undefined,
         id: file || undefined,
         pic: metaPic.value || undefined,
-        list: playlist.value.length ? JSON.stringify(playlist.value) : undefined,
+        list: playlist.value.length ? JSON.stringify(displayEpisodes.value) : undefined,
       },
     })
     return
@@ -3207,7 +3214,7 @@ function switchEpisode(i: number) {
       area: (route.query.area as string) || undefined,
       pic: metaPic.value || undefined,
       // 有 list 就继续带，避免每次切集都要重新拉 detail
-      list: playlist.value.length ? JSON.stringify(playlist.value) : undefined,
+      list: playlist.value.length ? JSON.stringify(displayEpisodes.value) : undefined,
     },
   })
 }
@@ -6698,6 +6705,11 @@ function flushToHistory(final: boolean, info?: { pos: number; dur: number }) {
  */
 const metaPic = ref((route.query.pic as string) || '')
 const metaName = ref('')
+const displayEpisodes = useEpisodeTitles(
+  () => playlist.value,
+  () => title || metaName.value,
+  () => titleYear || cachedYear.value,
+)
 const metaRemarks = ref('')
 
 /** 写历史时用的片名：详情补回来的优先，它比 URL 里的 name 可靠。 */
@@ -7963,7 +7975,7 @@ onBeforeUnmount(() => {
       :series-year="titleYear || cachedYear"
       :prefetch-info="prefetchState"
       :title="`${displayTitle()}${epName ? ' · ' + epName : ''}`"
-      :episodes="playlist"
+      :episodes="displayEpisodes"
       :current-index="currentIndex"
       :short-swipe="isShortMode"
       :media-probe="mediaProbe"
