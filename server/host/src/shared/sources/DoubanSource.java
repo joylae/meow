@@ -161,7 +161,11 @@ public final class DoubanSource implements NativeSource {
                 if (filters == null) filters = new JSONObject();
                 path = recommend(tid, filters);
                 if ("tv".equals(tid) || "short".equals(tid)) {
-                    String shortPath = "tv".equals(tid) ? recommend("short", filters) : null;
+                    String shortPath = null;
+                    if ("tv".equals(tid)) {
+                        path += "playable=1&";
+                        shortPath = recommend("short", filters) + "playable=1&";
+                    }
                     return tvCategory(path, shortPath, p, filters.optString("year").trim());
                 }
             } catch (Exception e) {
@@ -193,12 +197,14 @@ public final class DoubanSource implements NativeSource {
         Set<String> seen = new HashSet<>();
         JSONArray list = new JSONArray();
         boolean exactYear = year.matches("[0-9]{4}");
-        boolean supplement = false;
-        int currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
         int kept = 0, start = 0, shortStart = 0, shortTotal = shortPath == null ? 0 : Integer.MAX_VALUE;
         while (true) {
-            // 部分短剧没有「短片」类型。按同样的筛选和排序比对 ID，避免首屏拉完整个短剧片单。
-            while (shortStart < shortTotal && shortStart < start + TV_BATCH_SIZE) {
+            JSONObject data = tvBatch(path, start);
+            JSONArray items = data.getJSONArray("items");
+            if (items.length() == 0) return categoryResult(list, page, kept);
+            start += items.length();
+            // 有播放平台的短剧也可能没有类型标记，按同样的筛选和排序比对 ID。
+            while (shortStart < shortTotal && shortStart < start) {
                 JSONObject shorts = tvBatch(shortPath, shortStart);
                 JSONArray rows = shorts.getJSONArray("items");
                 for (int i = 0; i < rows.length(); i++) {
@@ -208,17 +214,9 @@ public final class DoubanSource implements NativeSource {
                 shortStart += rows.length();
                 shortTotal = rows.length() == 0 ? 0 : shorts.optInt("total");
             }
-            JSONObject data;
-            try {
-                data = tvBatch(path, start);
-            } catch (Exception e) {
-                if (supplement) return categoryResult(list, page, kept);
-                throw e;
-            }
-            JSONArray items = data.getJSONArray("items");
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
-                if (item == null || (shortPath != null && excludeFromTv(item, currentYear))) continue;
+                if (item == null || (shortPath != null && isShortDrama(item))) continue;
                 JSONObject vod = toItem(item);
                 if (vod == null || !seen.add(vod.getString("vod_id"))) continue;
                 // 豆瓣按首播排序时，年份标签仍可能召回其他年份的待播剧。
@@ -226,23 +224,13 @@ public final class DoubanSource implements NativeSource {
                 if (kept / PAGE_SIZE == page - 1) list.put(vod);
                 kept++;
             }
-            start += items.length();
             int remaining = data.optInt("total") - start;
-            if (items.length() == 0 || remaining <= 0) {
-                // 按首播排序时，豆瓣前 500 条可能几乎全是短剧。保留已有结果，再从有平台的片单补齐。
-                if (shortPath == null || !exactYear || supplement || kept >= PAGE_SIZE || kept == start) {
-                    return categoryResult(list, page, kept);
-                }
-                supplement = true;
-                path += "playable=1&";
-                start = 0;
-                continue;
-            }
+            if (remaining <= 0) return categoryResult(list, page, kept);
             if (kept > (long) page * PAGE_SIZE) return categoryResult(list, page, kept + remaining);
         }
     }
 
-    private static boolean excludeFromTv(JSONObject item, int currentYear) {
+    private static boolean isShortDrama(JSONObject item) {
         String subtitle = item.optString("card_subtitle");
         if (subtitle.contains("短片") || subtitle.contains("短剧")) return true;
         JSONArray tags = item.optJSONArray("tags");
@@ -250,12 +238,7 @@ public final class DoubanSource implements NativeSource {
             JSONObject tag = tags.optJSONObject(i);
             if (tag != null && tag.optString("name").contains("短剧")) return true;
         }
-        // 大陆新剧中有未标类型的短剧，豆瓣尚无评分和播放平台时先从电视剧隐藏。
-        if (!subtitle.contains("中国大陆") || score(item) > 0 || item.optInt("vendor_count") > 0
-                || item.optBoolean("has_linewatch")) return false;
-        int year = item.optInt("year");
-        if (year == 0) year = parseInt(yearOf(subtitle), 0);
-        return year == currentYear || year == currentYear - 1;
+        return false;
     }
 
     private static String recommend(String tid, JSONObject f) throws Exception {

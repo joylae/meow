@@ -29,8 +29,14 @@ public final class DoubanSelfTest {
     }
 
     private static JSONObject category(String id, int page, JSONObject filters) throws Exception {
-        return request("/api/Douban/category", new JSONObject().put("id", id)
+        int before = calls.size();
+        JSONObject result = request("/api/Douban/category", new JSONObject().put("id", id)
                 .put("page", String.valueOf(page)).put("filters", filters));
+        boolean tv = "tv".equals(id) || "tv_all".equals(id);
+        for (String path : calls.subList(before, calls.size())) {
+            assert path.contains("&playable=1&") == tv : path;
+        }
+        return result;
     }
 
     private static String upstream(String path) {
@@ -59,32 +65,21 @@ public final class DoubanSelfTest {
             return "{total:26,interests:[{id:'55',user:{name:'阿青',avatar:'https://test/avatar'},"
                     + "rating:{value:4},vote_count:18,create_time:'2026-01-01',comment:'看完了'}]}";
         }
-        if (path.contains("tags=电视剧,2026") && path.contains("playable=1")) {
-            return "{total:3,items:[{id:'6502',title:'当年作品',year:'2026',pic:{normal:'s'}},"
-                    + "{id:'6503',title:'补充作品',year:'2026',pic:{normal:'s'}},"
+        if (path.contains("tags=电视剧,2026")) {
+            return "{total:4,items:[{id:'6500',title:'待播',year:'2030',pic:{normal:'s'}},"
+                    + "{id:'6502',title:'当年作品',year:'2026',pic:{normal:'s'}},"
+                    + "{id:'6503',title:'另一部剧',year:'2026',pic:{normal:'s'}},"
                     + "{id:'6501',title:'短剧',year:'2026',pic:{normal:'s'}}]}";
         }
-        if (path.contains("tags=短剧,2026") || path.contains("tags=电视剧,2026")) {
-            String id = path.contains("tags=短剧") ? "6501" : "6502";
-            return "{total:2,items:[{id:'6500',title:'待播',year:'2030',pic:{normal:'s'}},"
-                    + "{id:'" + id + "',title:'当年作品',card_subtitle:'2026 / 韩国 / 剧情',pic:{normal:'s'}}]}";
+        if (path.contains("tags=短剧,2026")) {
+            return "{total:2,items:[{id:'6504',title:'待播短剧',year:'2030',pic:{normal:'s'}},"
+                    + "{id:'6501',title:'短剧',card_subtitle:'2026 / 韩国 / 剧情',pic:{normal:'s'}}]}";
         }
         if (path.contains("tags=短剧,古装")) {
             if (path.contains("&start=0&")) return "{total:2,items:[{id:'6100'}]}";
             return "{total:2,items:[{id:'6101'}]}";
         }
-        if (path.contains("tags=电视剧,家庭")) {
-            int year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
-            String mainland = "card_subtitle:'" + year + " / 中国大陆 / 家庭',";
-            String recent = mainland + "year:'" + year + "',";
-            return "{total:6,items:["
-                    + "{" + recent + "id:'1',title:'无评分无平台',vendor_count:0,rating:{value:0},pic:{normal:'x'}},"
-                    + "{" + mainland + "id:'2',title:'有评分',vendor_count:0,rating:{value:8.1},pic:{normal:'x'}},"
-                    + "{" + recent + "id:'3',title:'有平台',vendor_count:1,pic:{normal:'x'}},"
-                    + "{year:'" + (year-2) + "',card_subtitle:'中国大陆 / 家庭',id:'4',title:'老剧',vendor_count:0,pic:{normal:'x'}},"
-                    + "{year:'" + year + "',card_subtitle:'日本 / 家庭',id:'5',title:'日剧',vendor_count:0,pic:{normal:'x'}},"
-                    + "{card_subtitle:'" + (year-1) + " / 中国大陆 / 家庭',id:'6',title:'去年无平台',vendor_count:0,pic:{normal:'x'}}]}";
-        }
+        if (path.contains("tags=电视剧,家庭")) return "{total:0,items:[]}";
         if (path.contains("tags=电视剧,古装")) {
             if (path.contains("&start=0&")) return "{total:5,items:[{id:'6100',title:'短剧',pic:{normal:'s'}},"
                     + "{id:'6101',title:'短剧二',pic:{normal:'s'}}]}";
@@ -148,13 +143,16 @@ public final class DoubanSelfTest {
             assert groups.getJSONObject(3).getJSONArray("value").getJSONObject(0).getString("v").isEmpty();
         }
         JSONObject want = new JSONObject().put("genre", "悬疑").put("region", "韩国").put("year", "2025").put("sort", "S");
+        int before = calls.size();
         JSONObject first = category("tv", 1, want);
         assert first.getInt("total") == 22 && first.getInt("pagecount") == 2 : first;
         assert first.getJSONArray("list").length() == 20;
         assert first.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("7000");
-        String tv = calls.get(calls.size()-1);
+        assert calls.size() == before + 2;
+        String tv = calls.get(before);
         assert tv.contains("/tv/recommend") && tv.contains("tags=电视剧,悬疑,韩国,2025") && tv.contains("sort=S") : tv;
         assert tv.contains("\"形式\":\"悬疑\"") && tv.contains("\"地区\":\"韩国\"");
+        assert calls.get(before + 1).contains("tags=短剧,悬疑,韩国,2025");
         int n = calls.size();
         JSONObject second = category("tv_all", 2, want);
         assert second.getJSONArray("list").length() == 2;
@@ -166,11 +164,10 @@ public final class DoubanSelfTest {
         assert costume.getInt("total") == 2 && costume.getInt("pagecount") == 1 : costume;
         assert costume.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("6200");
         assert costume.getJSONArray("list").getJSONObject(1).getString("vod_id").equals("6201");
-        JSONArray family = category("tv", 1, new JSONObject().put("genre", "家庭")).getJSONArray("list");
-        assert family.length() == 4 : family;
-        for (int i = 0; i < family.length(); i++) {
-            assert family.getJSONObject(i).getString("vod_id").equals(String.valueOf(i + 2)) : family;
-        }
+        n = calls.size();
+        JSONObject empty = category("tv_all", 1, new JSONObject().put("genre", "家庭").put("year", "2026"));
+        assert empty.getJSONArray("list").length() == 0 && empty.getInt("total") == 0 : empty;
+        assert calls.size() == n + 1;
         JSONObject shortPage = category("short", 1, new JSONObject());
         assert shortPage.getJSONArray("list").getJSONObject(0).getString("vod_id").equals("6100");
         String shorts = calls.get(calls.size()-1);
@@ -182,7 +179,9 @@ public final class DoubanSelfTest {
                 && filtered.contains("\"形式\":\"短剧\"") && filtered.contains("\"地区\":\"中国大陆\"")
                 && filtered.contains("tags=短剧,爱情,中国大陆,2026&start=0") : filtered;
         for (String channel : List.of("tv", "short")) {
+            before = calls.size();
             JSONObject exact = category(channel, 1, new JSONObject().put("year", "2026"));
+            assert calls.size() == before + ("tv".equals(channel) ? 2 : 1);
             assert exact.getInt("total") == ("tv".equals(channel) ? 2 : 1) : exact;
             assert exact.getJSONArray("list").getJSONObject(0).getString("vod_year").equals("2026");
             if ("tv".equals(channel)) assert exact.getJSONArray("list").getJSONObject(1).getString("vod_id").equals("6503");
