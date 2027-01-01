@@ -92,7 +92,10 @@ describe('片库影片详情层', () => {
     expect(calls.some(u => u.pathname === '/api/douban/comments')).toBe(false)
     enter()
     await flushPromises()
-    expect(calls.find(u => u.pathname === '/api/douban/comments')?.searchParams.get('id')).toBe('34567')
+    const q = calls.find(u => u.pathname === '/api/douban/comments')?.searchParams
+    expect(q?.get('id')).toBe('34567')
+    expect(q?.get('sort')).toBe('hot')
+    expect(view.get('[aria-label="豆瓣短评"]').text()).not.toContain('最新')
     expect(view.text()).toContain('手动绑定的作品')
   })
 })

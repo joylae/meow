@@ -18,19 +18,17 @@ const sentinel = ref<HTMLElement>()
 const comments = ref<ShortComment[]>([])
 const total = ref(0)
 const page = ref(0)
-const sort = ref('hot')
 const expanded = ref<Record<string, boolean>>({})
 const busy = ref(false)
-const unavailable = ref('')
 let subject = props.id
 let observer: IntersectionObserver | undefined
 
-async function load(order = sort.value, next = 1) {
+async function load() {
   if (busy.value) return
   busy.value = true
-  unavailable.value = ''
   try {
-    const q = new URLSearchParams({ sort: order, page: String(next) })
+    const next = page.value + 1
+    const q = new URLSearchParams({ sort: 'hot', page: String(next) })
     if (subject) q.set('id', subject)
     else if (props.title) {
       q.set('title', props.title)
@@ -42,15 +40,12 @@ async function load(order = sort.value, next = 1) {
     )
     if (!result.ok) return
     subject = result.subjectId || subject
-    sort.value = order
     page.value = next
     total.value = result.total
-    comments.value = next === 1 ? result.comments : comments.value.concat(result.comments)
-    if (next === 1) expanded.value = {}
+    comments.value.push(...result.comments)
   } catch {
-    // 短评源可能限流，保留切换或翻页前的可读内容。
+    // 短评源可能限流，保留翻页前的可读内容。
   } finally {
-    if (page.value && sort.value !== order) unavailable.value = order === 'latest' ? '最新短评暂不可用' : '热门短评暂不可用'
     busy.value = false
   }
 }
@@ -89,19 +84,7 @@ onBeforeUnmount(stop)
 <template>
   <div ref="sentinel" />
   <section v-if="page && (direct || total || comments.length)" class="mt-6 space-y-3" aria-label="豆瓣短评">
-    <div class="flex items-center gap-2">
-      <h2 class="mr-auto font-semibold">豆瓣短评 <span class="text-sm text-ink-3">{{ total }}</span></h2>
-      <button
-        v-for="order in ['hot', 'latest']"
-        :key="order"
-        type="button"
-        class="rounded-full px-3 py-1 text-sm"
-        :class="sort === order ? 'bg-accent/15 text-accent' : 'text-ink-2 hover:bg-card'"
-        :aria-pressed="sort === order"
-        @click="sort !== order && load(order)"
-      >{{ order === 'hot' ? '热门' : '最新' }}</button>
-    </div>
-    <p v-if="unavailable" role="status" class="text-sm text-ink-3">{{ unavailable }}</p>
+    <h2 class="font-semibold">豆瓣短评 <span class="text-sm text-ink-3">{{ total }}</span></h2>
     <p v-if="!total && !comments.length" class="text-sm text-ink-3">暂无短评</p>
     <article v-for="c in comments" :key="c.id" class="flex gap-3 rounded-panel bg-card p-4 max-sm:p-3">
       <img v-if="c.avatar" :src="proxyImage(c.avatar)" alt="" loading="lazy" class="h-9 w-9 shrink-0 rounded-full">
@@ -119,7 +102,7 @@ onBeforeUnmount(stop)
         </button>
       </div>
     </article>
-    <button v-if="page < 50 && page * 20 < total" type="button" class="w-full rounded-md bg-card py-2 text-sm text-accent" @click="load(sort, page + 1)">
+    <button v-if="page < 50 && page * 20 < total" type="button" class="w-full rounded-md bg-card py-2 text-sm text-accent" @click="load">
       {{ busy ? '加载中…' : '加载更多评论' }}
     </button>
   </section>

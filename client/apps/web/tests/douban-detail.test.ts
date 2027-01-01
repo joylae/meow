@@ -70,7 +70,7 @@ beforeEach(() => {
       const q = new URL(url, 'http://localhost').searchParams
       commentQueries.push(q)
       if (q.get('id') === '55555') return Response.json({ ok: true, comments: [], total: 0 })
-      if (q.get('year') === '1998' || (q.get('id') === '44444' && q.get('sort') === 'latest')) return Response.json({ ok: false, comments: [] })
+      if (q.get('year') === '1998' || (q.get('id') === '44444' && q.get('page') === '2')) return Response.json({ ok: false, comments: [] })
       const page = Number(q.get('page'))
       return Response.json({ ok: true, total: 21, comments: [{
         id: String(page), uname: '阿青', rating: 4, votes: 12, avatar: 'https://test/a.png',
@@ -135,17 +135,18 @@ describe('豆瓣短评', () => {
     expect(commentQueries).toHaveLength(0)
   })
 
-  it('最新短评不可用时保留热门内容，提示本次切换未生效', async () => {
+  it('短评翻页失败时保留已读内容，仍可重试同一页', async () => {
     vi.stubGlobal('IntersectionObserver', undefined)
     const { view, button } = await open('Douban', '44444')
-    await button('最新').trigger('click')
+    await button('加载更多评论').trigger('click')
     await flushPromises()
     expect(view.text()).toContain('hot第1页')
-    expect(button('热门').attributes('aria-pressed')).toBe('true')
-    expect(view.text()).toContain('最新短评暂不可用')
+    await button('加载更多评论').trigger('click')
+    await flushPromises()
+    expect(commentQueries.map(q => q.get('page'))).toEqual(['1', '2', '2'])
   })
 
-  it('接近底部才查询当前条目，可展开、翻页、切换最新', async () => {
+  it('接近底部才加载热门短评，不显示排序按钮，展开和翻页保留已读内容', async () => {
     let enter!: () => void
     vi.stubGlobal('IntersectionObserver', class {
       constructor(cb: IntersectionObserverCallback) {
@@ -159,6 +160,8 @@ describe('豆瓣短评', () => {
     enter()
     await flushPromises()
     expect(commentQueries[0].get('id')).toBe('12345')
+    const panel = view.get('[aria-label="豆瓣短评"]')
+    expect(panel.findAll('button').map(b => b.text())).toEqual(['展开全文', '加载更多评论'])
     expect(view.text()).toContain('hot第1页')
     expect(view.text()).not.toContain('完结')
     expect(view.get('article img').attributes('src')).toContain('/api/proxy/image?')
@@ -167,11 +170,10 @@ describe('豆瓣短评', () => {
     expect(view.text()).toContain('完结')
     await button('加载更多评论').trigger('click')
     await flushPromises()
-    expect(view.text()).toContain('hot第2页')
-    await button('最新').trigger('click')
-    await flushPromises()
-    expect(view.text()).toContain('latest第1页')
-    expect(view.text()).not.toContain('hot第2页')
+    expect(commentQueries.map(q => q.get('sort'))).toEqual(['hot', 'hot'])
+    expect(panel.text()).toContain('hot第1页')
+    expect(panel.text()).toContain('完结')
+    expect(panel.text()).toContain('hot第2页')
   })
 })
 

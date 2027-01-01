@@ -372,7 +372,7 @@ POST /api/{site}/{action}
 
 ### 3.8 豆瓣短评和分集标题
 
-- `GET /api/douban/comments` 接受豆瓣 `id`，缺省时用 `title` 和可选的 `year`、片库 `lib` 反查。可选 `sort=hot|latest`，`page` 从 1 到 50，每页 20 条。返回 `ok, subjectId, total, sort, page, comments`，单条短评含 `id, uname, avatar, rating, votes, time, location, content`。未匹配或上游拒绝时返回 `ok=false` 和空列表。
+- `GET /api/douban/comments` 接受豆瓣 `id`，缺省时用 `title` 和可选的 `year`、片库 `lib` 反查。页面只请求默认的热门排序 `sort=hot`。接口保留 `sort=latest` 以兼容旧客户端，读取最新短评需要豆瓣授权。`page` 从 1 到 50，每页 20 条。返回 `ok, subjectId, total, sort, page, comments`，单条短评含 `id, uname, avatar, rating, votes, time, location, content`。未匹配或上游拒绝时返回 `ok=false` 和空列表。
 - `GET /api/episodes/titles` 接受 `name` 和可选的 `year, count`。返回 `ok, hasTitles, episodes`。每项有 `kind`（`main`、`pilot` 或 `extra`）、`ep, part, label, title`。未配置可用的弹幕聚合服务或无有效标题时，`hasTitles=false`。
 
 ---
